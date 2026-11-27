@@ -144,8 +144,8 @@ void        led_ShapePrefabDetachRenderMesh(struct led *led, const utf8 id);
 led ds_BodyPrefab API
 ==========================
 */
-/* Allocate prefab with the given id. On failure, return (NULL, U32_MAX). */
-struct slot led_RigidBodyPrefabAdd(struct led *led, const utf8 id, const u32 dynamic);
+/* Allocate prefab with the given id and motion (DS_MOTION_STATIC, DS_MOTION_DYNAMIC or DS_MOTION_KINEMATIC). On failure, return (NULL, U32_MAX). */
+struct slot led_RigidBodyPrefabAdd(struct led *led, const utf8 id, const u32 motion);
 /* Remove prefab if it exists and is not being referenced; otherwise no-op.  */
 void        led_RigidBodyPrefabRemove(struct led *led, const utf8 id);
 /* Return prefab with the given id if it exist; otherwise return (STUB_ADDRESS, STUB_INDEX).  */

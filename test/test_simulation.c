@@ -1959,6 +1959,141 @@ static struct test_Output ServerBodyVelocityTest(struct test_Environment *env)
 	return output;
 }
 
+/*
+ * A kinematic slab through the commands, recorded and replayed: BodyAdd gives it its velocity (1 m/s along x) with
+ * a box riding on it, BodyVelocitySet reverses it after 30 ticks; it is half a metre out, then back at its start.
+ * BodyVelocitySet on a static body is accepted and changes nothing; for an unknown entity, or with a NaN, it is
+ * rejected. The replay ends on the same hash with every tick hash matched.
+ */
+static struct test_Output ServerKinematicVelocityTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 32, GROWABLE);
+    const struct c_Shape slab_hull = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(env->mem_1, V3(2.0f, 0.25f, 2.0f)) };
+    const struct c_Shape box_hull = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(env->mem_1, V3(0.5f, 0.5f, 0.5f)) };
+    const struct slot slab_shape = c_ShapeDBAdd(&cshape_db, Utf8Inline("slab"), &slab_hull);
+    const struct slot box_shape = c_ShapeDBAdd(&cshape_db, Utf8Inline("box"), &box_hull);
+
+    ds_SDB(ds_ShapePrefab) shape_prefab_db = { 0 };
+    ds_SDBAlloc(NULL, shape_prefab_db, 32, GROWABLE);
+    struct ds_ShapePrefab *slab_prefab = ds_SDBAdd(env->mem_1, shape_prefab_db, Utf8Inline("slab_shape")).address;
+    struct ds_ShapePrefab *box_prefab = ds_SDBAdd(env->mem_1, shape_prefab_db, Utf8Inline("box_shape")).address;
+    slab_prefab->cshape = slab_shape.index; slab_prefab->density = 1.0f; slab_prefab->friction = 0.5f; slab_prefab->restitution = 0.0f;
+    box_prefab->cshape = box_shape.index; box_prefab->density = 1.0f; box_prefab->friction = 0.5f; box_prefab->restitution = 0.0f;
+
+    ds_SDB(ds_BodyPrefab) prefab_db = { 0 };
+    ds_SDBAlloc(NULL, prefab_db, 32, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db, .body_prefab_db = &prefab_db, .shape_prefab_db = &shape_prefab_db };
+    ((struct ds_BodyPrefab *) ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("static")).address)->motion = DS_MOTION_STATIC;
+    ((struct ds_BodyPrefab *) ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("dynamic")).address)->motion = DS_MOTION_DYNAMIC;
+    ((struct ds_BodyPrefab *) ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("kinematic")).address)->motion = DS_MOTION_KINEMATIC;
+
+    struct ds_SimConfig config = ds_SimConfigDefault();
+    config.dynamics.initial_size = 32;
+    const u64 period = config.us_system_tick[SIM_SYSTEM_DYNAMICS];
+
+    /* entity 1: the kinematic slab; 2: the box on it; 3: a static slab far below */
+    ds_CPool(ds_SimCmd) cmds;
+    ds_CPoolAlloc(env->mem_1, cmds, 8, NOT_GROWABLE);
+    const ds_Transform identity = ds_TransformIdentity();
+    const struct ds_SimCmd scene[] =
+    {
+        { .type = SIM_CMD_BODY_ADD, .body_add = { .prefab = Utf8Inline("kinematic"), .t_world = { .rotation = QIdentity(), .position = V3F64(0.0, 0.0, 0.0) }, .linear_velocity = V3(1.0f, 0.0f, 0.0f), .entity = 1 } },
+        { .type = SIM_CMD_SHAPE_ADD, .shape_add = { .prefab = Utf8Inline("slab_shape"), .t_local = identity, .entity = 1 } },
+        { .type = SIM_CMD_BODY_ADD, .body_add = { .prefab = Utf8Inline("dynamic"), .t_world = { .rotation = QIdentity(), .position = V3F64(0.0, 0.76, 0.0) }, .entity = 2 } },
+        { .type = SIM_CMD_SHAPE_ADD, .shape_add = { .prefab = Utf8Inline("box_shape"), .t_local = identity, .entity = 2 } },
+        { .type = SIM_CMD_BODY_ADD, .body_add = { .prefab = Utf8Inline("static"), .t_world = { .rotation = QIdentity(), .position = V3F64(0.0, -20.0, 0.0) }, .entity = 3 } },
+        { .type = SIM_CMD_SHAPE_ADD, .shape_add = { .prefab = Utf8Inline("slab_shape"), .t_local = identity, .entity = 3 } },
+    };
+    for (u32 i = 0; i < sizeof(scene) / sizeof(scene[0]); ++i)
+    {
+        ds_CPoolPushValue(cmds, scene[i]);
+    }
+
+    const struct ds_SimCmd reverse = { .type = SIM_CMD_BODY_VELOCITY_SET, .body_velocity_set = { .entity = 1, .linear_velocity = V3(-1.0f, 0.0f, 0.0f), .angular_velocity = V3Zero() } };
+    const struct ds_SimCmd on_static = { .type = SIM_CMD_BODY_VELOCITY_SET, .body_velocity_set = { .entity = 3, .linear_velocity = V3(0.0f, 5.0f, 0.0f), .angular_velocity = V3Zero() } };
+    const struct ds_SimCmd unknown = { .type = SIM_CMD_BODY_VELOCITY_SET, .body_velocity_set = { .entity = 9, .linear_velocity = V3(1.0f, 0.0f, 0.0f), .angular_velocity = V3Zero() } };
+    struct ds_SimCmd bad = reverse;
+    bad.body_velocity_set.angular_velocity.z = (b32) { .u = 0x7fc00000u }.f;
+    TEST_EQUAL(1, ds_SimCmdFormVerify(&reverse));
+    TEST_EQUAL(0, ds_SimCmdFormVerify(&bad));
+
+    /* record */
+    struct ds_Server srv;
+    ds_ServerAlloc(&srv, 16*1024*1024, 2);
+    const ds_SimId id = ds_SimHostAdd(&srv, &config, SIM_MODE_RECORD, "agent_test_kinematic.bin", "agent_test_kinematic_hash.bin", &external);
+    struct ds_SimHost *host = ds_SimHostLookup(&srv, id).address;
+    ds_CPoolPushValue(srv.payload_pool, ds_SimCmdPayloadPushAll(&srv.frame, id, &cmds));
+    ds_ServerTick(&srv, 0);
+    TEST_EQUAL(0, host->sim.dynamics.frames_completed);
+
+    const struct ds_SolverSet *active = host->sim.dynamics.solver_set_pool.buf + SOLVER_SET_ACTIVE;
+    const struct ds_Body *slab = ds_BodyLookup(&host->sim.dynamics, ds_GameBodyByEntity(&host->sim.game, &host->sim.dynamics, 1)).address;
+    TEST_TRUE(slab != NULL);
+    TEST_EQUAL(SOLVER_SET_ACTIVE, slab->set);
+    TEST_TRUE(active->body_compute_pool.buf[slab->sim].linear_velocity.x == 1.0f);
+
+    for (u32 frame = 0; frame < 30; ++frame)
+    {
+        ds_ServerTick(&srv, 1000 * period);
+    }
+    TEST_EQUAL(30, host->sim.dynamics.frames_completed);
+    slab = ds_BodyLookup(&host->sim.dynamics, ds_GameBodyByEntity(&host->sim.game, &host->sim.dynamics, 1)).address;
+    TEST_EQUAL(SOLVER_SET_ACTIVE, slab->set);
+    const f64 x_out = active->body_sim_pool.buf[slab->sim].world.position.x;
+    TEST_TRUE(0.4999 < x_out && x_out < 0.5001);
+
+    ds_CPoolFlush(cmds);
+    ds_CPoolPushValue(cmds, reverse);
+    ds_CPoolPushValue(cmds, on_static);
+    ds_CPoolPushValue(cmds, unknown);
+    ds_CPoolPushValue(srv.payload_pool, ds_SimCmdPayloadPushAll(&srv.frame, id, &cmds));
+    for (u32 frame = 0; frame < 30; ++frame)
+    {
+        ds_ServerTick(&srv, 1000 * period);
+    }
+    TEST_EQUAL(60, host->sim.dynamics.frames_completed);
+    slab = ds_BodyLookup(&host->sim.dynamics, ds_GameBodyByEntity(&host->sim.game, &host->sim.dynamics, 1)).address;
+    TEST_EQUAL(SOLVER_SET_ACTIVE, slab->set);
+    TEST_TRUE(active->body_compute_pool.buf[slab->sim].linear_velocity.x == -1.0f);
+    const f64 x_back = active->body_sim_pool.buf[slab->sim].world.position.x;
+    TEST_TRUE(-0.0001 < x_back && x_back < 0.0001);
+
+    /* the box rode along; the static slab did not move */
+    const struct ds_Body *box = ds_BodyLookup(&host->sim.dynamics, ds_GameBodyByEntity(&host->sim.game, &host->sim.dynamics, 2)).address;
+    TEST_EQUAL(SOLVER_SET_ACTIVE, box->set);
+    TEST_EQUAL(slab->island, box->island);
+    const v3f64 box_position = active->body_sim_pool.buf[box->sim].world.position;
+    TEST_TRUE(0.7 < box_position.y && box_position.y < 0.8 && -1.5 < box_position.x && box_position.x < 1.5);
+    const struct ds_Body *ground = ds_BodyLookup(&host->sim.dynamics, ds_GameBodyByEntity(&host->sim.game, &host->sim.dynamics, 3)).address;
+    TEST_EQUAL(SOLVER_SET_STATIC, ground->set);
+    TEST_TRUE(host->sim.dynamics.solver_set_pool.buf[SOLVER_SET_STATIC].body_sim_pool.buf[ground->sim].world.position.y == -20.0);
+
+    const u64 us_end = host->sim.us_time;
+    const u64 hash_end = ds_SimHash(&host->sim);
+    const u64 hash_count = host->hash_count;
+    ds_SimHostRemove(&srv, id);
+
+    /* replay */
+    const ds_SimId id_replay = ds_SimHostAdd(&srv, NULL, SIM_MODE_REPLAY, "agent_test_kinematic.bin", "agent_test_kinematic_hash.bin", &external);
+    struct ds_SimHost *replay = ds_SimHostLookup(&srv, id_replay).address;
+    while (replay->sim.us_time < us_end)
+    {
+        ds_ServerTick(&srv, 1000 * U64Min(3 * period / 2, us_end - replay->sim.us_time));
+    }
+    TEST_EQUAL(hash_end, ds_SimHash(&replay->sim));
+    TEST_EQUAL(hash_count, replay->hash_count);
+    TEST_EQUAL(1, replay->hash_success);
+
+    ds_ServerDealloc(&srv);
+    ds_SDBDealloc(prefab_db);
+    ds_SDBDealloc(shape_prefab_db);
+    c_ShapeDBDealloc(&cshape_db);
+	return output;
+}
+
 static struct test_Output (*simulation_tests[])(struct test_Environment *) =
 {
     SimConfigSerializeTest,
@@ -1977,6 +2112,7 @@ static struct test_Output (*simulation_tests[])(struct test_Environment *) =
     ServerReplayCorruptTest,
     ServerSceneTest,
     ServerBodyVelocityTest,
+    ServerKinematicVelocityTest,
     ServerGrabTest,
 };
 

@@ -107,6 +107,7 @@ enum ds_SimCmdType
     SIM_CMD_JOINT_REMOVE,           /* remove a joint by its joint entity */
     SIM_CMD_MOVER_SPAWN,            /* place the game's mover */
     SIM_CMD_MOVER_INPUT,            /* the mover's input until the next one */
+    SIM_CMD_BODY_VELOCITY_SET,      /* the velocities of an entity's body (ds_BodyVelocitySet) */
     SIM_CMD_COUNT
 };
 
@@ -183,6 +184,13 @@ struct ds_SimCmd
             f32                 yaw;            /* forward is the camera's forward at this yaw */
             u32                 jump;           /* 1: jump at the next tick, if on the ground */
         } mover_input;
+
+        struct ds_BodyVelocitySetCmd
+        {
+            u32                 entity;
+            v3                  linear_velocity;
+            v3                  angular_velocity;
+        } body_velocity_set;
     };
 };
 DEFINE_CPOOL_STRUCT(ds_SimCmd);

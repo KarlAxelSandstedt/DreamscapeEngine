@@ -109,6 +109,7 @@ u32 ds_SimCmdFormVerify(const struct ds_SimCmd *cmd)
         case SIM_CMD_JOINT_REMOVE: { return ds_JointRemoveCmdFormVerify(&cmd->joint_remove); }
         case SIM_CMD_MOVER_SPAWN: { return ds_MoverSpawnCmdFormVerify(&cmd->mover_spawn); }
         case SIM_CMD_MOVER_INPUT: { return ds_MoverInputCmdFormVerify(&cmd->mover_input); }
+        case SIM_CMD_BODY_VELOCITY_SET: { return ds_BodyVelocitySetCmdFormVerify(&cmd->body_velocity_set); }
         default:                    { return 0; }
     }
 }
@@ -128,6 +129,7 @@ u32 ds_SimCmdTryExecute(struct ds_Sim *sim, const struct ds_SimCmd *cmd)
         case SIM_CMD_JOINT_REMOVE: { return ds_JointRemoveCmdTryExecute(sim, &cmd->joint_remove); }
         case SIM_CMD_MOVER_SPAWN: { return ds_MoverSpawnCmdTryExecute(sim, &cmd->mover_spawn); }
         case SIM_CMD_MOVER_INPUT: { return ds_MoverInputCmdTryExecute(sim, &cmd->mover_input); }
+        case SIM_CMD_BODY_VELOCITY_SET: { return ds_BodyVelocitySetCmdTryExecute(sim, &cmd->body_velocity_set); }
         default:                    { ds_AssertString(0, "ds_SimCmdTryExecute: unknown command type"); return 0; }
     }
 }
@@ -145,6 +147,7 @@ static u64 ds_SimCmdSerializeBitPackedSize(const struct ds_SimCmd *cmd)
         case SIM_CMD_JOINT_REMOVE: { return DS_SIM_CMD_TYPE_BITS + ds_JointRemoveCmdSerializeBitPackedSize(&cmd->joint_remove); }
         case SIM_CMD_MOVER_SPAWN: { return DS_SIM_CMD_TYPE_BITS + ds_MoverSpawnCmdSerializeBitPackedSize(&cmd->mover_spawn); }
         case SIM_CMD_MOVER_INPUT: { return DS_SIM_CMD_TYPE_BITS + ds_MoverInputCmdSerializeBitPackedSize(&cmd->mover_input); }
+        case SIM_CMD_BODY_VELOCITY_SET: { return DS_SIM_CMD_TYPE_BITS + ds_BodyVelocitySetCmdSerializeBitPackedSize(&cmd->body_velocity_set); }
         default:                    { ds_AssertString(0, "ds_SimCmdSerializeBitPackedSize: unknown command type"); return 0; }
     }
 }
@@ -165,6 +168,7 @@ static void ds_SimCmdSerializeBitPacked(struct SS *ss, const struct ds_SimCmd *c
         case SIM_CMD_JOINT_REMOVE: { ds_JointRemoveCmdSerializeBitPacked(ss, &cmd->joint_remove); } break;
         case SIM_CMD_MOVER_SPAWN: { ds_MoverSpawnCmdSerializeBitPacked(ss, &cmd->mover_spawn); } break;
         case SIM_CMD_MOVER_INPUT: { ds_MoverInputCmdSerializeBitPacked(ss, &cmd->mover_input); } break;
+        case SIM_CMD_BODY_VELOCITY_SET: { ds_BodyVelocitySetCmdSerializeBitPacked(ss, &cmd->body_velocity_set); } break;
         default:                    { ds_AssertString(0, "ds_SimCmdSerializeBitPacked: unknown command type"); } break;
     }
 }
@@ -191,6 +195,7 @@ u32 ds_SimCmdTryDeserializeBitPacked(struct arena *mem, struct SS *ss, struct ds
         case SIM_CMD_JOINT_REMOVE: { success = ds_JointRemoveCmdTryDeserializeBitPacked(&ss_mut, &cmd->joint_remove); } break;
         case SIM_CMD_MOVER_SPAWN: { success = ds_MoverSpawnCmdTryDeserializeBitPacked(&ss_mut, &cmd->mover_spawn); } break;
         case SIM_CMD_MOVER_INPUT: { success = ds_MoverInputCmdTryDeserializeBitPacked(&ss_mut, &cmd->mover_input); } break;
+        case SIM_CMD_BODY_VELOCITY_SET: { success = ds_BodyVelocitySetCmdTryDeserializeBitPacked(&ss_mut, &cmd->body_velocity_set); } break;
         default:                    { success = 0; } break;
     }
 

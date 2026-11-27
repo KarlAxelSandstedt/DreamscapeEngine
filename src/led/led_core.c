@@ -616,7 +616,7 @@ void led_ShapePrefabDetachRenderMesh(struct led *led, const utf8 id)
     }
 }
 
-struct slot led_RigidBodyPrefabAdd(struct led *led, const utf8 id, const u32 dynamic)
+struct slot led_RigidBodyPrefabAdd(struct led *led, const utf8 id, const u32 motion)
 {
 	struct slot slot = empty_slot;	
 	if (!id.len)
@@ -639,7 +639,7 @@ struct slot led_RigidBodyPrefabAdd(struct led *led, const utf8 id, const u32 dyn
 		{
 			struct ds_BodyPrefab *prefab = ds_SDBAdd(&led->mem_persistent, led->body_prefab_db, copy).address;
             DLLFlush(prefab->shape_list);
-			prefab->motion = (dynamic) ? DS_MOTION_DYNAMIC : DS_MOTION_STATIC;
+			prefab->motion = motion;
         }
 	}
 
@@ -1090,7 +1090,8 @@ static void led_JointSceneHangAdd(struct led *led, const struct ds_DistanceJoint
 /*
  * Joint showcase: every distance joint configuration several times, hanging from a static bar (y = 8) over a
  * floor (top at y = 0). Row 1 (z = -5): rigid joints (purple) and ranges (green). Row 2 (z = -10): springs
- * (orange) and range springs (blue). The camera starts at (5, 5, 5) looking at the origin.
+ * (orange) and range springs (blue). Row 3 (z = -15): breakable joints (red). The camera starts at (10, 1, 5)
+ * looking along +z, away from the rows.
  */
 void led_JointSetup(struct led *led)
 {
@@ -1440,6 +1441,132 @@ void led_JointSetup(struct led *led)
             prev = box;
         }
     }
+}
+
+/*
+ * Kinematic showcase over a floor (top at y = 0), in body colours, 16 m in front of the camera's start (10, 1, 5),
+ * which looks along +z. The tumbler (x = 17): a closed kinematic box of six walls around a 4 m cavity turning at
+ * 1 rad/s about z, 27 cubes inside. The jingle (x = 3): a kinematic slab moving at 1 m/s along x, reversed every
+ * 30 ticks by led_Core, with twelve cubes hanging from it by distance joints (purple: rigid 2 m, green: range
+ * [1.5, 2.5], orange: spring at 2 Hz) and four cubes riding on top.
+ */
+void led_KinematicSetup(struct led *led)
+{
+    ds_CPoolFlush(led->joint_pool);
+
+    const v3 floor_hw = V3(20.0f, 0.5f, 10.0f);
+    const v3 wall_hw = V3(2.5f, 0.25f, 2.5f);
+    const v3 slab_hw = V3(2.0f, 0.25f, 2.0f);
+    const f32 cube_hw = 0.5f;
+    const v3 floor_center = V3(10.0f, -0.5f, 21.0f);
+    const v3 tumbler_center = V3(17.0f, 5.0f, 21.0f);
+    const v3 slab_center = V3(3.0f, 7.0f, 21.0f);
+
+    const v4 static_color = V4(0.8f, 0.6f, 0.6f, 0.6f);
+    const v4 wall_color = V4(0.3f, 0.5f, 0.9f, 0.25f);
+    const v4 slab_color = V4(0.3f, 0.5f, 0.9f, 0.8f);
+    const v4 cube_color = V4(0.9f, 0.8f, 0.5f, 1.0f);
+    const v4 hang_color[3] =
+    {
+        V4(154.0f/256.0f, 101.0f/256.0f, 182.0f/256.0f, 1.0f),
+        V4(54.0f/256.0f, 183.0f/256.0f, 122.0f/256.0f, 1.0f),
+        V4(254.0f/256.0f, 181.0f/256.0f, 82.0f/256.0f, 1.0f),
+    };
+
+    led_CollisionBoxAdd(led, Utf8Inline("c_floor"), floor_hw);
+    led_CollisionBoxAdd(led, Utf8Inline("c_wall"), wall_hw);
+    led_CollisionBoxAdd(led, Utf8Inline("c_slab"), slab_hw);
+    led_CollisionBoxAdd(led, Utf8Inline("c_cube"), V3(cube_hw, cube_hw, cube_hw));
+
+    led_RigidBodyPrefabAdd(led, Utf8Inline("rb_floor"), DS_MOTION_STATIC);
+    led_RigidBodyPrefabAdd(led, Utf8Inline("rb_tumbler"), DS_MOTION_KINEMATIC);
+    led_RigidBodyPrefabAdd(led, Utf8Inline("rb_slab"), DS_MOTION_KINEMATIC);
+    led_RigidBodyPrefabAdd(led, Utf8Inline("rb_cube"), DS_MOTION_DYNAMIC);
+
+    led_RenderMeshAdd(led, Utf8Inline("rm_floor"), Utf8Inline("c_floor"));
+    led_RenderMeshAdd(led, Utf8Inline("rm_wall"), Utf8Inline("c_wall"));
+    led_RenderMeshAdd(led, Utf8Inline("rm_slab"), Utf8Inline("c_slab"));
+    led_RenderMeshAdd(led, Utf8Inline("rm_cube"), Utf8Inline("c_cube"));
+
+    const f32 density = 1.0f;
+    const f32 restitution = 0.0f;
+    const f32 friction = 0.5f;
+    led_ShapePrefabAdd(led, Utf8Inline("s_floor"), Utf8Inline("c_floor"), density, restitution, friction);
+    led_ShapePrefabAdd(led, Utf8Inline("s_wall"), Utf8Inline("c_wall"), density, restitution, friction);
+    led_ShapePrefabAdd(led, Utf8Inline("s_slab"), Utf8Inline("c_slab"), density, restitution, friction);
+    led_ShapePrefabAdd(led, Utf8Inline("s_cube"), Utf8Inline("c_cube"), density, restitution, friction);
+
+    led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_floor"), Utf8Inline("rm_floor"));
+    led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_wall"), Utf8Inline("rm_wall"));
+    led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_slab"), Utf8Inline("rm_slab"));
+    led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_cube"), Utf8Inline("rm_cube"));
+
+    const ds_Transform identity = ds_TransformIdentity();
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &identity);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_slab"), Utf8Inline("s_slab"), Utf8Inline("l_s_slab"), &identity);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_cube"), Utf8Inline("s_cube"), Utf8Inline("l_s_cube"), &identity);
+
+    /* the tumbler's walls: floor and ceiling as they are, the x walls turned a quarter about z, the z walls a quarter about x */
+    const f32 wall_offset = 2.0f + wall_hw.y;
+    const q quarter_z = QNormalize(Q(0.0f, 0.0f, 1.0f, 1.0f));
+    const q quarter_x = QNormalize(Q(1.0f, 0.0f, 0.0f, 1.0f));
+    ds_Transform wall = ds_TransformIdentity();
+    wall.position = V3(0.0f, -wall_offset, 0.0f);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall0"), &wall);
+    wall.position = V3(0.0f, wall_offset, 0.0f);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall1"), &wall);
+    wall.rotation = quarter_z;
+    wall.position = V3(-wall_offset, 0.0f, 0.0f);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall2"), &wall);
+    wall.position = V3(wall_offset, 0.0f, 0.0f);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall3"), &wall);
+    wall.rotation = quarter_x;
+    wall.position = V3(0.0f, 0.0f, -wall_offset);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall4"), &wall);
+    wall.position = V3(0.0f, 0.0f, wall_offset);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall5"), &wall);
+
+    led_JointSceneNodeAdd(led, "floor", 0, floor_center, Utf8Inline("rb_floor"), static_color);
+
+    /* --- the tumbler --- */
+    const ds_Id tumbler = led_JointSceneNodeAdd(led, "tumbler", 0, tumbler_center, Utf8Inline("rb_tumbler"), wall_color);
+    led_NodeSetVelocity(led, tumbler, V3Zero(), V3(0.0f, 0.0f, 1.0f));
+    for (u32 i = 0; i < 27; ++i)
+    {
+        const v3 offset = V3(-1.2f + 1.2f * (f32) (i % 3), -1.2f + 1.2f * (f32) ((i / 3) % 3), -1.2f + 1.2f * (f32) (i / 9));
+        led_JointSceneNodeAdd(led, "tumbler_cube", i, V3Add(tumbler_center, offset), Utf8Inline("rb_cube"), cube_color);
+    }
+
+    /* --- the jingle --- */
+    const ds_Id slab = led_JointSceneNodeAdd(led, "jingle_slab", 0, slab_center, Utf8Inline("rb_slab"), slab_color);
+    led_NodeSetVelocity(led, slab, V3(1.0f, 0.0f, 0.0f), V3Zero());
+    led->jingle_entity = led_NodeLookup(led, slab).index;
+
+    struct ds_DistanceJointPrefab prefab[3];
+    ds_DistanceJointPrefab(prefab + 0, 2.0f, ds_BreakageOptionNone());
+    ds_DistanceJointPrefabRange(prefab + 1, Intv(1.5f, 2.5f), ds_BreakageOptionNone());
+    ds_DistanceJointPrefabSpring(prefab + 2, 2.0f, 2.0f, 0.5f, ds_BreakageOptionNone());
+
+    /* anchors: the slab's bottom face above each cube, and the cube's top face */
+    ds_Transform frame_cube = ds_TransformIdentity();
+    frame_cube.position = V3(0.0f, cube_hw, 0.0f);
+    for (u32 i = 0; i < 12; ++i)
+    {
+        const f32 x = -1.875f + 1.25f * (f32) (i % 4);
+        const f32 z = -1.5f + 1.5f * (f32) (i / 4);
+        const ds_Id cube = led_JointSceneNodeAdd(led, "jingle_hanging", i, V3Add(slab_center, V3(x, -slab_hw.y - 2.0f - cube_hw, z)), Utf8Inline("rb_cube"), hang_color[i % 3]);
+        ds_Transform frame_slab = ds_TransformIdentity();
+        frame_slab.position = V3(x, -slab_hw.y, z);
+        led_DistanceJointAdd(led, prefab + (i % 3), slab, &frame_slab, cube, &frame_cube, 2.0f);
+    }
+
+    for (u32 i = 0; i < 4; ++i)
+    {
+        const v3 offset = V3(-1.0f + 2.0f * (f32) (i % 2), slab_hw.y + cube_hw + 0.01f, -1.0f + 2.0f * (f32) (i / 2));
+        led_JointSceneNodeAdd(led, "jingle_rider", i, V3Add(slab_center, offset), Utf8Inline("rb_cube"), cube_color);
+    }
+
+    led->pending_body_color_mode = RB_COLOR_MODE_BODY;
 }
 
 enum led_MeshKind
@@ -2994,7 +3121,8 @@ void led_Core(struct led *led)
 		/* the determinism run's scene: every body sleeps, the run ends */
 		led_WallSmashSimulationSetup(led);
 #else
-		led_DungeonSetup(led);
+		//led_DungeonSetup(led);
+		led_KinematicSetup(led);
 		//led_JointSetup(led);
 		//led_MeshSetup(led);
 		//led_WallSmashSimulationSetup(led);
@@ -3024,6 +3152,17 @@ void led_Core(struct led *led)
 	struct ds_SimHost *host = ds_SimHostLookup(&led->srv, led->sim).address;
 	host->speed = (led->engine_running) ? 1.0 : 0.0;
 	const u64 physics_frames_before = led->physics->frames_completed;
+
+	/* TODO(Remove/Refactor) kinematic scene: the jingle slab moves along +x in even 30-tick periods, along -x in odd ones */
+	const u32 half_second = (u32) (led->physics->frames_completed / 30);
+	if (led->jingle_entity && led->engine_initalized && host->record_mode != SIM_MODE_REPLAY && half_second != led->jingle_half_second)
+	{
+		led->jingle_half_second = half_second;
+		const f32 direction = (half_second % 2 == 0) ? 1.0f : -1.0f;
+		const struct ds_SimCmd velocity_set = { .type = SIM_CMD_BODY_VELOCITY_SET, .body_velocity_set = { .entity = led->jingle_entity, .linear_velocity = V3(direction, 0.0f, 0.0f), .angular_velocity = V3Zero() } };
+		ds_CPoolPushValue(led->cmds, velocity_set);
+	}
+
 	if (led->cmds.count)
 	{
 		ds_CPoolPushValue(led->srv.payload_pool, ds_SimCmdPayloadPushAll(&led->srv.frame, led->sim, &led->cmds));

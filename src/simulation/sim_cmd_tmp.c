@@ -73,13 +73,7 @@ static u32 ds_BodyAddCmdTryExecute(struct ds_Sim *sim, const struct ds_BodyAddCm
     ds_HashMapAdd(&sim->game.entity_map, cmd->entity, ds_BodyIdIndex(body));
 
     /* a static body ignores the velocities */
-    if (prefab->motion == DS_MOTION_DYNAMIC)
-    {
-        const struct ds_Body *b = ds_BodyLookup(&sim->dynamics, body).address;
-        struct ds_BodyCompute *compute = sim->dynamics.solver_set_pool.buf[b->set].body_compute_pool.buf + b->sim;
-        compute->linear_velocity = cmd->linear_velocity;
-        compute->angular_velocity = cmd->angular_velocity;
-    }
+    ds_BodyVelocitySet(&sim->dynamics, body, cmd->linear_velocity, cmd->angular_velocity);
     return 1;
 }
 
@@ -530,5 +524,55 @@ static u32 ds_MoverInputCmdTryDeserializeBitPacked(struct SS *ss, struct ds_Move
     cmd->throttle.y = (b32) { .u = (u32) SSReadU64Partial(ss, 32) }.f;
     cmd->yaw = (b32) { .u = (u32) SSReadU64Partial(ss, 32) }.f;
     cmd->jump = (u32) SSReadU64Partial(ss, 1);
+    return 1;
+}
+
+/******** BodyVelocitySet ********/
+
+static u32 ds_BodyVelocitySetCmdFormVerify(const struct ds_BodyVelocitySetCmd *cmd)
+{
+    return V3FiniteCheck(cmd->linear_velocity) && V3FiniteCheck(cmd->angular_velocity);
+}
+
+static u32 ds_BodyVelocitySetCmdDataVerify(const struct ds_Sim *sim, const struct ds_BodyVelocitySetCmd *cmd)
+{
+    return !ds_BodyIdNullCheck(ds_GameBodyByEntity(&sim->game, &sim->dynamics, cmd->entity));
+}
+
+static u32 ds_BodyVelocitySetCmdTryExecute(struct ds_Sim *sim, const struct ds_BodyVelocitySetCmd *cmd)
+{
+    if (!ds_BodyVelocitySetCmdDataVerify(sim, cmd))
+    {
+        Log(T_SYSTEM, S_WARNING, "ds_BodyVelocitySetCmdTryExecute: rejected, no body for entity %u", cmd->entity);
+        return 0;
+    }
+
+    /* a static body ignores the velocities */
+    ds_BodyVelocitySet(&sim->dynamics, ds_GameBodyByEntity(&sim->game, &sim->dynamics, cmd->entity), cmd->linear_velocity, cmd->angular_velocity);
+    return 1;
+}
+
+static u64 ds_BodyVelocitySetCmdSerializeBitPackedSize(const struct ds_BodyVelocitySetCmd *cmd)
+{
+    return 32 + V3SerializeBitPackedSize(cmd->linear_velocity) + V3SerializeBitPackedSize(cmd->angular_velocity);
+}
+
+static void ds_BodyVelocitySetCmdSerializeBitPacked(struct SS *ss, const struct ds_BodyVelocitySetCmd *cmd)
+{
+    SSWriteU64Partial(ss, cmd->entity, 32);
+    V3SerializeBitPacked(ss, cmd->linear_velocity);
+    V3SerializeBitPacked(ss, cmd->angular_velocity);
+}
+
+static u32 ds_BodyVelocitySetCmdTryDeserializeBitPacked(struct SS *ss, struct ds_BodyVelocitySetCmd *cmd)
+{
+    if (SSBitsLeft(ss) < 32 + V3SerializeBitPackedSize(cmd->linear_velocity) + V3SerializeBitPackedSize(cmd->angular_velocity))
+    {
+        return 0;
+    }
+
+    cmd->entity = (u32) SSReadU64Partial(ss, 32);
+    V3DeserializeBitPacked(ss, &cmd->linear_velocity);
+    V3DeserializeBitPacked(ss, &cmd->angular_velocity);
     return 1;
 }

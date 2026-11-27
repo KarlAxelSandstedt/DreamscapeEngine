@@ -206,6 +206,8 @@ struct led
     u32                     play_first_person;      /* TODO(Remove/Refactor) 1: third person, 2: first person */
     v2                      play_throttle;          /* TODO(Remove/Refactor) the frame's WASD throttle, while the viewport has focus */
     u32                     play_jump;              /* TODO(Remove/Refactor) space was pressed this frame */
+    u32                     jingle_entity;          /* TODO(Remove/Refactor) kinematic scene: the slab led_Core reverses every 30 ticks (0: none) */
+    u32                     jingle_half_second;     /* TODO(Remove/Refactor) the 30-tick period the slab's direction was last sent for */
 
 	/* TODO move stuff into led project/led_Core or something */
 	struct arena 		    frame;
