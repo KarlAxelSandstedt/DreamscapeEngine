@@ -386,7 +386,7 @@ static ds_ForceInline struct DLLNode ReadDLLNode(struct SS *ss)
 
 /*************************** per-type serializers ***************************/
 
-#define DS_BODY_SERIALIZE_SIZE (SNAPSHOT_DLL_NODE_SIZE + 5*sizeof(u32) + sizeof(f32) + 2*SNAPSHOT_DLL_SIZE + sizeof(u32))
+#define DS_BODY_SERIALIZE_SIZE (SNAPSHOT_DLL_NODE_SIZE + 5*sizeof(u32) + sizeof(f32) + 2*SNAPSHOT_DLL_SIZE)
 
 u64 ds_BodySerializeSize(const struct ds_Body *body)
 {
@@ -404,7 +404,6 @@ void ds_BodySerialize(struct SS *ss, const struct ds_Body *body)
 	SSWriteF32Le(ss, body->low_velocity_time);
 	DLLSerialize(ss, body->joint_list);
 	DLLSerialize(ss, body->shape_list);
-	SSWriteU32Le(ss, body->entity);
 }
 
 u32 ds_BodyTryDeserialize(struct SS *ss, struct ds_Body *body)
@@ -423,7 +422,27 @@ u32 ds_BodyTryDeserialize(struct SS *ss, struct ds_Body *body)
 	body->low_velocity_time = SSReadF32Le(ss);
 	DLLDeserialize(ss, body->joint_list);
 	DLLDeserialize(ss, body->shape_list);
-	body->entity = SSReadU32Le(ss);
+	return 1;
+}
+
+u64 ds_ExternalSerializeSize(const struct ds_External *external)
+{
+	return sizeof(u64);
+}
+
+void ds_ExternalSerialize(struct SS *ss, const struct ds_External *external)
+{
+	SSWriteU64Le(ss, external->id);
+}
+
+u32 ds_ExternalTryDeserialize(struct SS *ss, struct ds_External *external)
+{
+	if (SSBytesLeft(ss) < sizeof(u64))
+	{
+		return 0;
+	}
+
+	external->id = SSReadU64Le(ss);
 	return 1;
 }
 
@@ -1096,6 +1115,7 @@ static u32 SolverSetSlotTryDeserialize(struct SS *ss, struct ds_SolverSet *set)
 }
 
 DEFINE_POOL_SERIALIZE(ds_Body, ds_Body)
+DEFINE_POOL_SERIALIZE(ds_External, ds_External)
 DEFINE_POOL_SERIALIZE(ds_Shape, ds_Shape)
 DEFINE_POOL_SERIALIZE(ds_Joint, ds_Joint)
 DEFINE_POOL_SERIALIZE(ds_PhysicsEvent, ds_PhysicsEvent)
@@ -1537,9 +1557,12 @@ u64 ds_DynamicsSerializeSize(const struct ds_Dynamics *pipeline)
 {
 	u64 size = DS_SNAPSHOT_HEADER_FIXED_SIZE + ds_DynamicsConfigSerializeBitPackedSize(&pipeline->config) / 8
 		+ ds_BodyPoolSerializeSize(&pipeline->body_pool)
+		+ ds_ExternalPoolSerializeSize(&pipeline->body_external_pool)
 		+ ds_BitSetSerializeSize(&pipeline->body_usage_set)
 		+ ds_JointPoolSerializeSize(&pipeline->joint_pool)
+		+ ds_ExternalPoolSerializeSize(&pipeline->joint_external_pool)
 		+ ds_ShapePoolSerializeSize(&pipeline->shape_pool)
+		+ ds_ExternalPoolSerializeSize(&pipeline->shape_external_pool)
 		+ ds_BitSetSerializeSize(&pipeline->shape_dynamic_usage_set)
 		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_DYNAMIC])
 		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_STATIC])
@@ -1617,9 +1640,12 @@ void ds_DynamicsSerialize(struct SS *ss, const struct ds_Dynamics *pipeline)
 	SSWriteU32Le(ss, pipeline->manifold_slab.shared.a_count_max);
 
 	ds_BodyPoolSerialize(ss, &pipeline->body_pool);
+	ds_ExternalPoolSerialize(ss, &pipeline->body_external_pool);
 	ds_BitSetSerialize(ss, &pipeline->body_usage_set);
 	ds_JointPoolSerialize(ss, &pipeline->joint_pool);
+	ds_ExternalPoolSerialize(ss, &pipeline->joint_external_pool);
 	ds_ShapePoolSerialize(ss, &pipeline->shape_pool);
+	ds_ExternalPoolSerialize(ss, &pipeline->shape_external_pool);
 	ds_BitSetSerialize(ss, &pipeline->shape_dynamic_usage_set);
 	BVHSerialize(ss, &pipeline->bvh[DS_MOTION_DYNAMIC]);
 	BVHSerialize(ss, &pipeline->bvh[DS_MOTION_STATIC]);
@@ -1731,9 +1757,12 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 
 	/* the contact pool precedes its owners, which check their contact indices against it */
 	if (!ds_BodyPoolTryDeserialize(NULL, ss, &pipeline->body_pool, GROWABLE)
+		|| !ds_ExternalPoolTryDeserialize(NULL, ss, &pipeline->body_external_pool, GROWABLE)
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->body_usage_set, GROWABLE)
 		|| !ds_JointPoolTryDeserialize(NULL, ss, &pipeline->joint_pool, GROWABLE)
+		|| !ds_ExternalPoolTryDeserialize(NULL, ss, &pipeline->joint_external_pool, GROWABLE)
 		|| !ds_ShapePoolTryDeserialize(NULL, ss, &pipeline->shape_pool, GROWABLE)
+		|| !ds_ExternalPoolTryDeserialize(NULL, ss, &pipeline->shape_external_pool, GROWABLE)
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->shape_dynamic_usage_set, GROWABLE)
 		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_DYNAMIC], GROWABLE)
 		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_STATIC], GROWABLE)

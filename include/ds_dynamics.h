@@ -225,6 +225,17 @@ static if one body is static, kinematic if one is kinematic, dynamic if both are
 #define DS_MOTION_MASK          ((u32) 3)
 
 /*
+ds_External
+===========
+*/
+struct ds_External
+{
+    POOL_NODE;
+    u64     id;
+};
+DEFINE_POOL(ds_External);
+
+/*
 ds_Shape
 ========
 ds_Shapes are convex building blocks for constructing a ds_Body. The structure
@@ -474,7 +485,6 @@ struct ds_Body
     //interacted with by user) can be moved to a separate struct ds_ExternalResource, indexed by 
     //body / resource index, which stores user-provided external data: (void*, u32, ...). every 
     //dynamics resource with such a struct gets a separate ds_ExternalResources arrary...
-	u32 	        entity;
 };
 DEFINE_POOL(ds_Body);
 
@@ -2081,9 +2091,11 @@ struct ds_Dynamics
 	const struct ds_DynamicsExternal *  external;           /* externally owned; constant during a tick */
 
 	ds_Pool(ds_Body)              body_pool;
+    ds_Pool(ds_External)            body_external_pool;     /* slot i: body i's; added and removed with it */
     struct ds_BitSet                body_usage_set;         /* Bodies in use */
 
 	ds_Pool(ds_Shape)	            shape_pool;
+    ds_Pool(ds_External)            shape_external_pool;    /* slot i: shape i's; added and removed with it */
     struct ds_BitSet                shape_dynamic_usage_set;/* Shapes in use */
 	struct BVH 		                bvh[3];                 /* [motion]: the bvh of the static, dynamic and kinematic shapes */
 
@@ -2091,6 +2103,7 @@ struct ds_Dynamics
     ds_CPool(ds_ProxyQuery)         dirty_shape_query;      /* per shape index: the broadphase's new pairs of the frame */
 
     ds_Pool(ds_Joint)             joint_pool;
+    ds_Pool(ds_External)            joint_external_pool;    /* slot i: joint i's; added and removed with it */
 
 	ds_Pool(ds_PhysicsEvent)      event_pool;
 	struct DLL		            event_list;
@@ -2186,6 +2199,9 @@ void ds_DynamicsGeometricMover(struct ds_Dynamics *dynamics, struct ds_Geometric
 u64             ds_BodySerializeSize(const struct ds_Body *body);
 void            ds_BodySerialize(struct SS *ss, const struct ds_Body *body);
 u32             ds_BodyTryDeserialize(struct SS *ss, struct ds_Body *body);
+u64             ds_ExternalSerializeSize(const struct ds_External *external);
+void            ds_ExternalSerialize(struct SS *ss, const struct ds_External *external);
+u32             ds_ExternalTryDeserialize(struct SS *ss, struct ds_External *external);
 u64             ds_ShapeSerializeSize(const struct ds_Shape *shape);
 void            ds_ShapeSerialize(struct SS *ss, const struct ds_Shape *shape);
 u32             ds_ShapeTryDeserialize(struct SS *ss, struct ds_Shape *shape);

@@ -177,7 +177,7 @@ ds_BodyId ds_GameBodyByEntity(const struct ds_Game *game, const struct ds_Dynami
     for (u32 i = ds_HashMapFirst(&game->entity_map, entity); i != HASH_NULL; i = ds_HashMapNext(&game->entity_map, i))
     {
         const struct ds_Body *body = dynamics->body_pool.buf + i;
-        if (ds_PoolSlotAllocated(body) && body->entity == entity)
+        if (ds_PoolSlotAllocated(body) && dynamics->body_external_pool.buf[i].id == entity)
         {
             return ds_BodyIdInit(i, body->generation);
         }

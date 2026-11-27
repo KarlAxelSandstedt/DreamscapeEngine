@@ -28,6 +28,9 @@ ds_BodyId ds_BodyAdd(struct ds_Dynamics *pipeline, const struct ds_BodyPrefab *p
     const u32 old_max = pipeline->body_pool.count_max;
 	const struct slot body_slot = ds_PoolAdd(pipeline->body_pool);
 	struct ds_Body *body = body_slot.address;
+    const struct slot external_slot = ds_PoolAdd(pipeline->body_external_pool);
+    struct ds_External *external = external_slot.address;
+    ds_Assert(external_slot.index == body_slot.index);
 
     if (old_max != pipeline->body_pool.count_max)
     {
@@ -51,7 +54,7 @@ ds_BodyId ds_BodyAdd(struct ds_Dynamics *pipeline, const struct ds_BodyPrefab *p
     DLLFlush(body->joint_list);
     DLLFlush(body->shape_list);
 
-	body->entity = entity;
+	external->id = entity;
 
 	ds_Assert(prefab->motion == DS_MOTION_STATIC || prefab->motion == DS_MOTION_DYNAMIC || prefab->motion == DS_MOTION_KINEMATIC);
 	body->flags = prefab->motion;
@@ -166,7 +169,7 @@ void ds_BodyRemove(struct arena *mem_tmp, struct ds_Dynamics *pipeline, const ds
         }
 	}
 
-    const u32 entity = body->entity;
+    const u32 entity = (u32) pipeline->body_external_pool.buf[body_index].id;
     struct ds_SolverSet *set = pipeline->solver_set_pool.buf + body->set;
     ds_CPoolRemoveAndSwap(set->body_sim_pool, body->sim);
     if (body->sim < set->body_sim_pool.count)
@@ -184,6 +187,7 @@ void ds_BodyRemove(struct arena *mem_tmp, struct ds_Dynamics *pipeline, const ds
     }
     ds_BitSetSet(&pipeline->body_usage_set, body_index, 0);
 	ds_PoolRemove(pipeline->body_pool, body_index);
+	ds_PoolRemove(pipeline->body_external_pool, body_index);
 	PhysicsEventBodyRemoved(pipeline, entity);
 }
 

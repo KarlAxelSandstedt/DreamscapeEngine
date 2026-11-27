@@ -2705,7 +2705,7 @@ static void led_ColorIsland(struct led *led, const ds_IslandId id, const v4 colo
 	for (u32 i = is->body_list.first; (i32) i != DLL_SENTINEL; i = body->island_body.next)
 	{
 		body = led->physics->body_pool.buf + i;
-        led_NodeColorProxies(led, body->entity, color);
+        led_NodeColorProxies(led, (u32) led->physics->body_external_pool.buf[i].id, color);
 	}
 }
 
@@ -2722,13 +2722,13 @@ static void led_EngineRun(struct led *led, const u32 physics_ticked)
                     struct ds_BitBlock it = ds_BitBlockInit(led->physics->body_usage_set.bits[bi], bi);
                     while (ds_BitBlockHasNext(&it))
                     {
-                        const struct ds_Body *body = led->physics->body_pool.buf + ds_BitBlockNext(&it);
-                        if (body->entity == U32_MAX)
+                        const u32 entity = (u32) led->physics->body_external_pool.buf[ds_BitBlockNext(&it)].id;
+                        if (entity == U32_MAX)
                         {
                             continue;
                         }
-                        const struct led_Node *node = led->node_hierarchy.pool.buf + body->entity;
-                        led_NodeColorProxies(led, body->entity, node->color);
+                        const struct led_Node *node = led->node_hierarchy.pool.buf + entity;
+                        led_NodeColorProxies(led, entity, node->color);
                     }
                 }
 			} break;
@@ -2741,12 +2741,14 @@ static void led_EngineRun(struct led *led, const u32 physics_ticked)
                     struct ds_BitBlock it = ds_BitBlockInit(led->physics->body_usage_set.bits[bi], bi);
                     while (ds_BitBlockHasNext(&it))
                     {
-				        const struct ds_Body *body = led->physics->body_pool.buf + ds_BitBlockNext(&it);
-                        if (body->entity == U32_MAX)
+                        const u32 body_index = (u32) ds_BitBlockNext(&it);
+				        const struct ds_Body *body = led->physics->body_pool.buf + body_index;
+                        const u32 entity = (u32) led->physics->body_external_pool.buf[body_index].id;
+                        if (entity == U32_MAX)
                         {
                             continue;
                         }
-                        const struct led_Node *node = led->node_hierarchy.pool.buf + body->entity;
+                        const struct led_Node *node = led->node_hierarchy.pool.buf + entity;
 					    if (ds_BodyDynamicCheck(body))
 					    {
                             const struct ds_Island *island = led->physics->island_pool.buf + body->island;
@@ -2758,7 +2760,7 @@ static void led_EngineRun(struct led *led, const u32 physics_ticked)
 					    {
 					    	color = led->static_color;
 					    }
-					    led_NodeColorProxies(led, body->entity, color);
+					    led_NodeColorProxies(led, entity, color);
                     }
 				}
 			} break;
@@ -2770,16 +2772,18 @@ static void led_EngineRun(struct led *led, const u32 physics_ticked)
                     struct ds_BitBlock it = ds_BitBlockInit(led->physics->body_usage_set.bits[bi], bi);
                     while (ds_BitBlockHasNext(&it))
                     {
-				        const struct ds_Body *body = led->physics->body_pool.buf + ds_BitBlockNext(&it);
+                        const u32 body_index = (u32) ds_BitBlockNext(&it);
+				        const struct ds_Body *body = led->physics->body_pool.buf + body_index;
+                        const u32 entity = (u32) led->physics->body_external_pool.buf[body_index].id;
                         if (!ds_BodyDynamicCheck(body))
 					    {						
-                            led_NodeColorProxies(led, body->entity, led->static_color);
+                            led_NodeColorProxies(led, entity, led->static_color);
 					    }
 					    else
 					    {
 					    	(body->set < SOLVER_SET_SLEEPING_FIRST)
-                                ? led_NodeColorProxies(led, body->entity,  led->awake_color)
-                                : led_NodeColorProxies(led, body->entity,  led->sleep_color);
+                                ? led_NodeColorProxies(led, entity,  led->awake_color)
+                                : led_NodeColorProxies(led, entity,  led->sleep_color);
 					    }
                     }
 				}
@@ -2792,20 +2796,22 @@ static void led_EngineRun(struct led *led, const u32 physics_ticked)
                     struct ds_BitBlock it = ds_BitBlockInit(led->physics->body_usage_set.bits[bi], bi);
                     while (ds_BitBlockHasNext(&it))
                     {
-				        const struct ds_Body *body = led->physics->body_pool.buf + ds_BitBlockNext(&it);
-                        if (body->entity == U32_MAX)
+                        const u32 body_index = (u32) ds_BitBlockNext(&it);
+				        const struct ds_Body *body = led->physics->body_pool.buf + body_index;
+                        const u32 entity = (u32) led->physics->body_external_pool.buf[body_index].id;
+                        if (entity == U32_MAX)
                         {
                             continue;
                         }
-                        const struct led_Node *node = led->node_hierarchy.pool.buf + body->entity;
+                        const struct led_Node *node = led->node_hierarchy.pool.buf + entity;
 					    if (ds_BodyStaticCheck(body))
 					    {
-                            led_NodeColorProxies(led, body->entity, led->static_color);
+                            led_NodeColorProxies(led, entity, led->static_color);
 					    }
 					    else
 					    {
 					    	const struct ds_Island *is = led->physics->island_pool.buf + body->island;
-                            led_NodeColorProxies(led, body->entity, is->color);
+                            led_NodeColorProxies(led, entity, is->color);
 					    }
                     }
                 }
@@ -2835,11 +2841,11 @@ static void led_EngineRun(struct led *led, const u32 physics_ticked)
 
 					    if (ds_BodyDynamicCheck(body[0]))
 					    {
-                            led_NodeColorProxies(led, body[0]->entity, led->collision_color);
+                            led_NodeColorProxies(led, (u32) led->physics->body_external_pool.buf[c->body[0]].id, led->collision_color);
 					    }
 					    if (ds_BodyDynamicCheck(body[1]))
 					    {
-                            led_NodeColorProxies(led, body[1]->entity, led->collision_color);
+                            led_NodeColorProxies(led, (u32) led->physics->body_external_pool.buf[c->body[1]].id, led->collision_color);
 					    }
                     }
 				}
@@ -2853,20 +2859,22 @@ static void led_EngineRun(struct led *led, const u32 physics_ticked)
 					const struct ds_Body *body2 = ds_BodyLookup(led->physics, event->contact_removed_bodies[1]).address;
                     if (body1 && body2)
                     {
-                        const struct led_Node *node1 = led->node_hierarchy.pool.buf + body1->entity;
-                        const struct led_Node *node2 = led->node_hierarchy.pool.buf + body2->entity;
+                        const u32 entity1 = (u32) led->physics->body_external_pool.buf[ds_BodyIdIndex(event->contact_removed_bodies[0])].id;
+                        const u32 entity2 = (u32) led->physics->body_external_pool.buf[ds_BodyIdIndex(event->contact_removed_bodies[1])].id;
+                        const struct led_Node *node1 = led->node_hierarchy.pool.buf + entity1;
+                        const struct led_Node *node2 = led->node_hierarchy.pool.buf + entity2;
 
 					    if (ds_BodyDynamicCheck(body1))
 					    {
                             const struct ds_Island *is = led->physics->island_pool.buf + body1->island;
 					    	if (is->contact_list.count == 0)
 					    	{
-                                led_NodeColorProxies(led, body1->entity, node1->color);
+                                led_NodeColorProxies(led, entity1, node1->color);
 					    	}
 					    }
 					    else
 					    {
-                            led_NodeColorProxies(led, body1->entity, led->static_color);
+                            led_NodeColorProxies(led, entity1, led->static_color);
 					    }
 		
 					    if (ds_BodyDynamicCheck(body2))
@@ -2874,12 +2882,12 @@ static void led_EngineRun(struct led *led, const u32 physics_ticked)
                             const struct ds_Island *is = led->physics->island_pool.buf + body2->island;
 					    	if (is->contact_list.count == 0)
 					    	{
-                                led_NodeColorProxies(led, body2->entity, node2->color);
+                                led_NodeColorProxies(led, entity2, node2->color);
 					    	}
 					    }
 					    else
 					    {
-                            led_NodeColorProxies(led, body2->entity, led->static_color);
+                            led_NodeColorProxies(led, entity2, led->static_color);
 					    }
                     }
 				}
@@ -2928,8 +2936,7 @@ static void led_EngineRun(struct led *led, const u32 physics_ticked)
                     for (u32 i = 0; i < set->body_sim_pool.count; ++i)
                     {
                         const struct ds_BodySim *sim = set->body_sim_pool.buf + i;
-	                	const struct ds_Body *body = led->physics->body_pool.buf + sim->body;
-                        const struct led_Node *node = led->node_hierarchy.pool.buf + body->entity;
+                        const struct led_Node *node = led->node_hierarchy.pool.buf + (u32) led->physics->body_external_pool.buf[sim->body].id;
 
                         const v3 linear_velocity = V3Zero();
                         const v3 angular_velocity = V3Zero();
@@ -2975,7 +2982,8 @@ static void led_EngineRun(struct led *led, const u32 physics_ticked)
             const struct ds_BodySim *sim = active->body_sim_pool.buf + i;
 	    	const struct ds_Body *body = led->physics->body_pool.buf + sim->body;
             const struct ds_BodyCompute *compute = active->body_compute_pool.buf + body->sim;
-            const struct led_Node *node = led->node_hierarchy.pool.buf + body->entity;
+            const u32 entity = (u32) led->physics->body_external_pool.buf[sim->body].id;
+            const struct led_Node *node = led->node_hierarchy.pool.buf + entity;
             const u64 ns = led->physics->frames_completed*led->physics->ns_tick;
 
 	    	r_Proxy3dLinearSpeculationSet(sim->world.position
@@ -2986,7 +2994,7 @@ static void led_EngineRun(struct led *led, const u32 physics_ticked)
 	    			, node->proxy);
             if (led->body_color_mode == RB_COLOR_MODE_ISLAND)
             {
-                led_NodeColorProxies(led, body->entity, led->physics->island_pool.buf[body->island].color);
+                led_NodeColorProxies(led, entity, led->physics->island_pool.buf[body->island].color);
             }
         }
     }

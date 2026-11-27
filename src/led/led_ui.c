@@ -349,7 +349,7 @@ static void led_GrabBegin(struct led *led, const struct rayWorld *ray, const u32
 	}
 
 	const v3f64 target = V3F64Add(ray->origin, V3Promote(V3Scale(ray->dir, hit.f)));
-	const struct ds_SimCmd cmd = { .type = SIM_CMD_MOUSE_JOINT_ADD, .mouse_joint_add = { .joint_entity = LED_GRAB_ENTITY, .entity = body->entity, .target = target, .hertz = LED_GRAB_HERTZ, .damping_ratio = LED_GRAB_DAMPING_RATIO, .force_scale = LED_GRAB_FORCE_SCALE, .torque_scale = LED_GRAB_TORQUE_SCALE } };
+	const struct ds_SimCmd cmd = { .type = SIM_CMD_MOUSE_JOINT_ADD, .mouse_joint_add = { .joint_entity = LED_GRAB_ENTITY, .entity = (u32) led->physics->body_external_pool.buf[shape->body].id, .target = target, .hertz = LED_GRAB_HERTZ, .damping_ratio = LED_GRAB_DAMPING_RATIO, .force_scale = LED_GRAB_FORCE_SCALE, .torque_scale = LED_GRAB_TORQUE_SCALE } };
 	ds_CPoolPushValue(led->cmds, cmd);
 	led->grab.active = 1;
 	led->grab.pending = 1;
@@ -626,15 +626,15 @@ static void led_Ui(struct led *led, const struct ui_Visual *visual)
 						if (hit.f < F32_INFINITY)
 						{
 							const struct ds_Shape *shape = led->physics->shape_pool.buf + hit.u;	
-							const struct ds_Body *body = led->physics->body_pool.buf + shape->body;	
-							const struct led_Node *entity = led->node_hierarchy.pool.buf + body->entity;
+							const u32 entity_index = (u32) led->physics->body_external_pool.buf[shape->body].id;
+							const struct led_Node *entity = led->node_hierarchy.pool.buf + entity_index;
 							const char *body_id = CstrUtf8(g_ui->mem_frame, entity->id);
 
 							ui_FixedX(pointer.x)
 							ui_FixedY(pointer.y)
 							ui_Width(ui_SizeText(128.0f, 1.0f))
 							ui_Height(ui_SizePixel(24.0f, 1.0f))
-							ui_NodeAllocF(UI_DRAW_TEXT | UI_TEXT_ALLOW_OVERFLOW | UI_DRAW_BORDER | UI_DRAW_BACKGROUND | UI_SKIP_HOVER_SEARCH, "%k##%u", &entity->id, body->entity);
+							ui_NodeAllocF(UI_DRAW_TEXT | UI_TEXT_ALLOW_OVERFLOW | UI_DRAW_BORDER | UI_DRAW_BACKGROUND | UI_SKIP_HOVER_SEARCH, "%k##%u", &entity->id, entity_index);
 
 							/* the click that focuses the viewport only focuses: the pointer moves to the centre on the next frame */
 							if ((node->inter & UI_INTER_LEFT_CLICK) && !(node->inter & UI_INTER_FOCUS_IN) && !led->grab.active)
