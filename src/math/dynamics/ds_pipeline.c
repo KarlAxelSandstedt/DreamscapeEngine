@@ -226,18 +226,18 @@ struct ds_Dynamics ds_DynamicsAlloc(const struct ds_DynamicsConfig *config, cons
 	pipeline.config = derived;
 
 	ds_PoolAlloc(NULL, pipeline.body_pool, initial_size, GROWABLE);
-	ds_PoolAlloc(NULL, pipeline.body_external_pool, initial_size, GROWABLE);
+	ds_CPoolAlloc(NULL, pipeline.body_external_pool, initial_size, GROWABLE);
     pipeline.body_usage_set = ds_BitSetAlloc(NULL, initial_size, 0, GROWABLE);
 
     ds_PoolAlloc(NULL, pipeline.joint_pool, initial_size, GROWABLE);
-    ds_PoolAlloc(NULL, pipeline.joint_external_pool, initial_size, GROWABLE);
+    ds_CPoolAlloc(NULL, pipeline.joint_external_pool, initial_size, GROWABLE);
     for (u32 i = 0; i < pipeline.runtime.worker_count; ++i)
     {
         pipeline.runtime.worker[i].joint_breaking_set = ds_BitSetAlloc(NULL, pipeline.joint_pool.length, 0, GROWABLE);
     }
 
 	ds_PoolAlloc(NULL, pipeline.shape_pool, initial_size, GROWABLE);
-	ds_PoolAlloc(NULL, pipeline.shape_external_pool, initial_size, GROWABLE);
+	ds_CPoolAlloc(NULL, pipeline.shape_auxilliary_pool, initial_size, GROWABLE);
 	ds_PoolAlloc(NULL, pipeline.sensor_pool, 256, GROWABLE);
 	ds_PoolAlloc(NULL, pipeline.sensor_body_pair_pool, 256, GROWABLE);
 	ds_PoolAlloc(NULL, pipeline.sensor_shape_pair_pool, 256, GROWABLE);
@@ -305,15 +305,15 @@ void ds_DynamicsDealloc(struct ds_Dynamics *pipeline)
 	ds_PoolDealloc(pipeline->island_pool);
     ds_BitSetDealloc(&pipeline->island_high_energy_set);
 	ds_PoolDealloc(pipeline->body_pool);
-	ds_PoolDealloc(pipeline->body_external_pool);
+	ds_CPoolDealloc(pipeline->body_external_pool);
 	ds_PoolDealloc(pipeline->event_pool);
 	ds_PoolDealloc(pipeline->shape_pool);
-	ds_PoolDealloc(pipeline->shape_external_pool);
+	ds_CPoolDealloc(pipeline->shape_auxilliary_pool);
 	ds_PoolDealloc(pipeline->sensor_pool);
 	ds_PoolDealloc(pipeline->sensor_body_pair_pool);
 	ds_PoolDealloc(pipeline->sensor_shape_pair_pool);
     ds_PoolDealloc(pipeline->joint_pool);
-    ds_PoolDealloc(pipeline->joint_external_pool);
+    ds_CPoolDealloc(pipeline->joint_external_pool);
     ds_CGraphDealloc(pipeline);
     ds_BitSetDealloc(&pipeline->body_usage_set);
     
@@ -383,7 +383,7 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
 	ds_PoolFlush(pipeline->island_pool);
 	
 	ds_PoolFlush(pipeline->body_pool);
-	ds_PoolFlush(pipeline->body_external_pool);
+	ds_CPoolFlush(pipeline->body_external_pool);
     ds_BitSetClear(&pipeline->body_usage_set, 0);
 
     ds_BitSetClear(&pipeline->shape_dynamic_usage_set, 0);
@@ -393,7 +393,7 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
 	DBVHFlush(&pipeline->bvh[DS_MOTION_STATIC]);
 	DBVHFlush(&pipeline->bvh[DS_MOTION_KINEMATIC]);
 	ds_PoolFlush(pipeline->shape_pool);
-	ds_PoolFlush(pipeline->shape_external_pool);
+	ds_CPoolFlush(pipeline->shape_auxilliary_pool);
 	ds_PoolFlush(pipeline->sensor_pool);
 	ds_PoolFlush(pipeline->sensor_body_pair_pool);
 	ds_PoolFlush(pipeline->sensor_shape_pair_pool);
@@ -402,7 +402,7 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
 	DLLFlush(pipeline->event_list);
 
     ds_PoolFlush(pipeline->joint_pool);
-    ds_PoolFlush(pipeline->joint_external_pool);
+    ds_CPoolFlush(pipeline->joint_external_pool);
     ds_CGraphFlush(pipeline);
 
 	pipeline->frames_completed = 0;
@@ -415,24 +415,10 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
 {
 	ProfZone;
 
-    /* an external pool mirrors its resource pool slot for slot */
-    ds_Assert(pipeline->body_external_pool.count_max == pipeline->body_pool.count_max);
-    for (u32 i = 0; i < pipeline->body_pool.count_max; ++i)
-    {
-        ds_Assert(ds_PoolSlotAllocated(pipeline->body_external_pool.buf + i) == ds_PoolSlotAllocated(pipeline->body_pool.buf + i));
-    }
-
-    ds_Assert(pipeline->shape_external_pool.count_max == pipeline->shape_pool.count_max);
-    for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
-    {
-        ds_Assert(ds_PoolSlotAllocated(pipeline->shape_external_pool.buf + i) == ds_PoolSlotAllocated(pipeline->shape_pool.buf + i));
-    }
-
-    ds_Assert(pipeline->joint_external_pool.count_max == pipeline->joint_pool.count_max);
-    for (u32 i = 0; i < pipeline->joint_pool.count_max; ++i)
-    {
-        ds_Assert(ds_PoolSlotAllocated(pipeline->joint_external_pool.buf + i) == ds_PoolSlotAllocated(pipeline->joint_pool.buf + i));
-    }
+    /* a side pool holds an entry for every slot its resource pool has handed out */
+    ds_Assert(pipeline->body_external_pool.count == pipeline->body_pool.count_max);
+    ds_Assert(pipeline->shape_auxilliary_pool.count == pipeline->shape_pool.count_max);
+    ds_Assert(pipeline->joint_external_pool.count == pipeline->joint_pool.count_max);
 
     /* a sensor shape and its sensor name each other and hold the same flags; a solid shape names none */
     u32 sensor_shape_count = 0;

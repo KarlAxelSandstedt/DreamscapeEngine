@@ -43,10 +43,11 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
     const u32 old_max = pipeline->shape_pool.count_max;
     const struct slot shape_slot = ds_PoolAdd(pipeline->shape_pool);
 	struct ds_Shape *shape = shape_slot.address;
-    const struct slot external_slot = ds_PoolAdd(pipeline->shape_external_pool);
-    struct ds_External *external = external_slot.address;
-    ds_Assert(external_slot.index == shape_slot.index);
-    external->id = U64_MAX;
+    if (pipeline->shape_auxilliary_pool.count <= shape_slot.index)
+    {
+        ds_CPoolPushBatch(pipeline->shape_auxilliary_pool, shape_slot.index + 1 - pipeline->shape_auxilliary_pool.count);
+    }
+    pipeline->shape_auxilliary_pool.buf[shape_slot.index] = (struct ds_ShapeAuxilliary) { .filter = { 0 }, .external = { .id = U64_MAX } };
 
     if (old_max != pipeline->shape_pool.count_max)
     {
@@ -166,7 +167,6 @@ void ds_ShapeDynamicRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, c
 	c_ShapeDBDereference(pipeline->external->cshape_db, shape->cshape_handle);
 	DBVHRemove(pipeline->bvh + ds_ShapeMotion(shape), shape->proxy);
 	ds_PoolRemove(pipeline->shape_pool, shape_index);
-	ds_PoolRemove(pipeline->shape_external_pool, shape_index);
 }
 
 void ds_ShapeStaticRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, const u32 index)
@@ -189,7 +189,6 @@ void ds_ShapeStaticRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, co
 	c_ShapeDBDereference(pipeline->external->cshape_db, shape->cshape_handle);
 	DBVHRemove(&pipeline->bvh[DS_MOTION_STATIC], shape->proxy);
 	ds_PoolRemove(pipeline->shape_pool, index);
-	ds_PoolRemove(pipeline->shape_external_pool, index);
 }
 
 struct slot ds_ShapeLookup(const struct ds_Dynamics *pipeline, const ds_ShapeId shape_id)

@@ -446,6 +446,35 @@ u32 ds_ExternalTryDeserialize(struct SS *ss, struct ds_External *external)
 	return 1;
 }
 
+#define DS_SHAPE_AUXILLIARY_SERIALIZE_SIZE (2*sizeof(u64) + sizeof(u32) + sizeof(u64))
+
+u64 ds_ShapeAuxilliarySerializeSize(const struct ds_ShapeAuxilliary *auxilliary)
+{
+	return DS_SHAPE_AUXILLIARY_SERIALIZE_SIZE;
+}
+
+void ds_ShapeAuxilliarySerialize(struct SS *ss, const struct ds_ShapeAuxilliary *auxilliary)
+{
+	SSWriteU64Le(ss, auxilliary->filter.dummy0);
+	SSWriteU64Le(ss, auxilliary->filter.dummy1);
+	SSWriteU32Le(ss, auxilliary->filter.dummy2);
+	SSWriteU64Le(ss, auxilliary->external.id);
+}
+
+u32 ds_ShapeAuxilliaryTryDeserialize(struct SS *ss, struct ds_ShapeAuxilliary *auxilliary)
+{
+	if (SSBytesLeft(ss) < DS_SHAPE_AUXILLIARY_SERIALIZE_SIZE)
+	{
+		return 0;
+	}
+
+	auxilliary->filter.dummy0 = SSReadU64Le(ss);
+	auxilliary->filter.dummy1 = SSReadU64Le(ss);
+	auxilliary->filter.dummy2 = SSReadU32Le(ss);
+	auxilliary->external.id = SSReadU64Le(ss);
+	return 1;
+}
+
 #define DS_SHAPE_SERIALIZE_SIZE (SNAPSHOT_DLL_NODE_SIZE + sizeof(u32) + SNAPSHOT_ID_SIZE + 3*sizeof(u32) + SNAPSHOT_DLL_SIZE + 2*sizeof(u32) + 4*sizeof(f32) + SNAPSHOT_TRANSFORM_SIZE)
 
 u64 ds_ShapeSerializeSize(const struct ds_Shape *shape)
@@ -1214,7 +1243,6 @@ static u32 SolverSetSlotTryDeserialize(struct SS *ss, struct ds_SolverSet *set)
 }
 
 DEFINE_POOL_SERIALIZE(ds_Body, ds_Body)
-DEFINE_POOL_SERIALIZE(ds_External, ds_External)
 DEFINE_POOL_SERIALIZE(ds_Shape, ds_Shape)
 DEFINE_POOL_SERIALIZE(ds_Sensor, ds_Sensor)
 DEFINE_POOL_SERIALIZE(ds_SensorBodyPair, ds_SensorBodyPair)
@@ -1225,6 +1253,8 @@ DEFINE_POOL_SERIALIZE(ds_Contact, ds_Contact)
 DEFINE_POOL_SERIALIZE(ds_Island, ds_Island)
 DEFINE_POOL_SERIALIZE(ds_SolverSet, SolverSetSlot)
 DEFINE_CPOOL_SERIALIZE(ds_ProxyQuery, ds_ProxyQuery)
+DEFINE_CPOOL_SERIALIZE(ds_External, ds_External)
+DEFINE_CPOOL_SERIALIZE(ds_ShapeAuxilliary, ds_ShapeAuxilliary)
 DEFINE_CPOOL_SERIALIZE(ds_BodySim, ds_BodySim)
 DEFINE_CPOOL_SERIALIZE(ds_BodyCompute, ds_BodyCompute)
 DEFINE_CPOOL_SERIALIZE(ds_ContactCompute, ds_ContactCompute)
@@ -1717,14 +1747,14 @@ u64 ds_DynamicsSerializeSize(const struct ds_Dynamics *pipeline)
 	u64 size = DS_SNAPSHOT_HEADER_FIXED_SIZE + ds_DynamicsConfigSerializeBitPackedSize(&pipeline->config) / 8
 		+ ds_BodyPoolSerializeSize(&pipeline->body_pool)
 		+ ds_BodyPoolFreeSerializeSize(&pipeline->body_pool)
-		+ ds_ExternalPoolSerializeSize(&pipeline->body_external_pool)
+		+ ds_ExternalCPoolSerializeSize(&pipeline->body_external_pool)
 		+ ds_BitSetSerializeSize(&pipeline->body_usage_set)
 		+ ds_JointPoolSerializeSize(&pipeline->joint_pool)
 		+ ds_JointPoolFreeSerializeSize(&pipeline->joint_pool)
-		+ ds_ExternalPoolSerializeSize(&pipeline->joint_external_pool)
+		+ ds_ExternalCPoolSerializeSize(&pipeline->joint_external_pool)
 		+ ds_ShapePoolSerializeSize(&pipeline->shape_pool)
 		+ ds_ShapePoolFreeSerializeSize(&pipeline->shape_pool)
-		+ ds_ExternalPoolSerializeSize(&pipeline->shape_external_pool)
+		+ ds_ShapeAuxilliaryCPoolSerializeSize(&pipeline->shape_auxilliary_pool)
 		+ ds_SensorPoolSerializeSize(&pipeline->sensor_pool)
 		+ ds_SensorBodyPairPoolSerializeSize(&pipeline->sensor_body_pair_pool)
 		+ ds_SensorBodyPairPoolFreeSerializeSize(&pipeline->sensor_body_pair_pool)
@@ -1810,14 +1840,14 @@ void ds_DynamicsSerialize(struct SS *ss, const struct ds_Dynamics *pipeline)
 
 	ds_BodyPoolSerialize(ss, &pipeline->body_pool);
 	ds_BodyPoolFreeSerialize(ss, &pipeline->body_pool);
-	ds_ExternalPoolSerialize(ss, &pipeline->body_external_pool);
+	ds_ExternalCPoolSerialize(ss, &pipeline->body_external_pool);
 	ds_BitSetSerialize(ss, &pipeline->body_usage_set);
 	ds_JointPoolSerialize(ss, &pipeline->joint_pool);
 	ds_JointPoolFreeSerialize(ss, &pipeline->joint_pool);
-	ds_ExternalPoolSerialize(ss, &pipeline->joint_external_pool);
+	ds_ExternalCPoolSerialize(ss, &pipeline->joint_external_pool);
 	ds_ShapePoolSerialize(ss, &pipeline->shape_pool);
 	ds_ShapePoolFreeSerialize(ss, &pipeline->shape_pool);
-	ds_ExternalPoolSerialize(ss, &pipeline->shape_external_pool);
+	ds_ShapeAuxilliaryCPoolSerialize(ss, &pipeline->shape_auxilliary_pool);
 	ds_SensorPoolSerialize(ss, &pipeline->sensor_pool);
 	ds_SensorBodyPairPoolSerialize(ss, &pipeline->sensor_body_pair_pool);
 	ds_SensorBodyPairPoolFreeSerialize(ss, &pipeline->sensor_body_pair_pool);
@@ -1937,14 +1967,14 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 	/* the contact pool precedes its owners, which check their contact indices against it */
 	if (!ds_BodyPoolTryDeserialize(NULL, ss, &pipeline->body_pool, GROWABLE)
 		|| !ds_BodyPoolFreeTryDeserialize(ss, &pipeline->body_pool)
-		|| !ds_ExternalPoolTryDeserialize(NULL, ss, &pipeline->body_external_pool, GROWABLE)
+		|| !ds_ExternalCPoolTryDeserialize(NULL, ss, &pipeline->body_external_pool, GROWABLE)
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->body_usage_set, GROWABLE)
 		|| !ds_JointPoolTryDeserialize(NULL, ss, &pipeline->joint_pool, GROWABLE)
 		|| !ds_JointPoolFreeTryDeserialize(ss, &pipeline->joint_pool)
-		|| !ds_ExternalPoolTryDeserialize(NULL, ss, &pipeline->joint_external_pool, GROWABLE)
+		|| !ds_ExternalCPoolTryDeserialize(NULL, ss, &pipeline->joint_external_pool, GROWABLE)
 		|| !ds_ShapePoolTryDeserialize(NULL, ss, &pipeline->shape_pool, GROWABLE)
 		|| !ds_ShapePoolFreeTryDeserialize(ss, &pipeline->shape_pool)
-		|| !ds_ExternalPoolTryDeserialize(NULL, ss, &pipeline->shape_external_pool, GROWABLE)
+		|| !ds_ShapeAuxilliaryCPoolTryDeserialize(NULL, ss, &pipeline->shape_auxilliary_pool, GROWABLE)
 		|| !ds_SensorPoolTryDeserialize(NULL, ss, &pipeline->sensor_pool, GROWABLE)
 		|| !ds_SensorBodyPairPoolTryDeserialize(NULL, ss, &pipeline->sensor_body_pair_pool, GROWABLE)
 		|| !ds_SensorBodyPairPoolFreeTryDeserialize(ss, &pipeline->sensor_body_pair_pool)

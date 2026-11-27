@@ -81,10 +81,12 @@ ds_JointId ds_JointAdd(struct ds_Dynamics *pipeline, const enum ds_JointType typ
     const u32 old_length = pipeline->joint_pool.length;
     struct slot slot_joint = ds_PoolAdd(pipeline->joint_pool);
     struct ds_Joint *joint = slot_joint.address;
-    const struct slot external_slot = ds_PoolAdd(pipeline->joint_external_pool);
-    struct ds_External *external = external_slot.address;
-    ds_Assert(external_slot.index == slot_joint.index);
-    external->id = U64_MAX;
+    if (pipeline->joint_external_pool.count <= slot_joint.index)
+    {
+        ds_CPoolPushBatch(pipeline->joint_external_pool, slot_joint.index + 1 - pipeline->joint_external_pool.count);
+    }
+    pipeline->joint_external_pool.buf[slot_joint.index] = (struct ds_External) { .id = U64_MAX };
+
     if (old_max != pipeline->joint_pool.count_max)
     {
         joint->id = ds_JointIdInit(slot_joint.index, 0);
@@ -179,7 +181,6 @@ void ds_JointRemoveEx(struct ds_Dynamics *pipeline, const u32 index)
     ds_JointCollisionEnable(pipeline, joint->id);
     ds_JointUnlink(pipeline, joint, index);
     ds_PoolRemove(pipeline->joint_pool, index);
-    ds_PoolRemove(pipeline->joint_external_pool, index);
 
     //TODO signal affected island for wakeup / slip
 }

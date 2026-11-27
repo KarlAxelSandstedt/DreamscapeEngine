@@ -230,10 +230,31 @@ ds_External
 */
 struct ds_External
 {
-    POOL_NODE;
     u64     id;
 };
-DEFINE_POOL(ds_External);
+DEFINE_CPOOL_STRUCT(ds_External);
+
+/*
+ds_ShapeFilter
+==============
+*/
+struct ds_ShapeFilter
+{
+    u64     dummy0;
+    u64     dummy1;
+    u32     dummy2;
+};
+
+/*
+ds_ShapeAuxilliary
+==================
+*/
+struct ds_ShapeAuxilliary
+{
+    struct ds_ShapeFilter   filter;
+    struct ds_External      external;
+};
+DEFINE_CPOOL_STRUCT(ds_ShapeAuxilliary);
 
 /*
 ds_Shape
@@ -2180,11 +2201,11 @@ struct ds_Dynamics
 	const struct ds_DynamicsExternal *  external;           /* externally owned; constant during a tick */
 
 	ds_Pool(ds_Body)              body_pool;
-    ds_Pool(ds_External)            body_external_pool;     /* slot i: body i's; added and removed with it */
+    ds_CPool(ds_External)           body_external_pool;     /* [body index]; an entry per slot of body_pool, only grows */
     struct ds_BitSet                body_usage_set;         /* Bodies in use */
 
 	ds_Pool(ds_Shape)	            shape_pool;
-    ds_Pool(ds_External)            shape_external_pool;    /* slot i: shape i's; added and removed with it */
+    ds_CPool(ds_ShapeAuxilliary)    shape_auxilliary_pool;  /* [shape index]; an entry per slot of shape_pool, only grows */
     ds_Pool(ds_Sensor)              sensor_pool;            /* one per DS_SHAPE_SENSOR shape; added and removed with it */
     ds_Pool(ds_SensorBodyPair)      sensor_body_pair_pool;
     ds_Pool(ds_SensorShapePair)     sensor_shape_pair_pool;
@@ -2195,7 +2216,7 @@ struct ds_Dynamics
     ds_CPool(ds_ProxyQuery)         dirty_shape_query;      /* per shape index: the broadphase's new pairs of the frame */
 
     ds_Pool(ds_Joint)             joint_pool;
-    ds_Pool(ds_External)            joint_external_pool;    /* slot i: joint i's; added and removed with it */
+    ds_CPool(ds_External)           joint_external_pool;    /* [joint index]; an entry per slot of joint_pool, only grows */
 
 	ds_Pool(ds_PhysicsEvent)      event_pool;
 	struct DLL		            event_list;
@@ -2294,6 +2315,9 @@ u32             ds_BodyTryDeserialize(struct SS *ss, struct ds_Body *body);
 u64             ds_ExternalSerializeSize(const struct ds_External *external);
 void            ds_ExternalSerialize(struct SS *ss, const struct ds_External *external);
 u32             ds_ExternalTryDeserialize(struct SS *ss, struct ds_External *external);
+u64             ds_ShapeAuxilliarySerializeSize(const struct ds_ShapeAuxilliary *auxilliary);
+void            ds_ShapeAuxilliarySerialize(struct SS *ss, const struct ds_ShapeAuxilliary *auxilliary);
+u32             ds_ShapeAuxilliaryTryDeserialize(struct SS *ss, struct ds_ShapeAuxilliary *auxilliary);
 u64             ds_ShapeSerializeSize(const struct ds_Shape *shape);
 void            ds_ShapeSerialize(struct SS *ss, const struct ds_Shape *shape);
 u32             ds_ShapeTryDeserialize(struct SS *ss, struct ds_Shape *shape);

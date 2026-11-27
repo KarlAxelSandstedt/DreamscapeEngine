@@ -582,22 +582,17 @@ static u32 SnapshotTestWakeAll(struct ds_Dynamics *pipeline)
  * Bit for bit: frame count, pool counts, the dynamics hash, and every body's id, set, sim slot, island, sleep
  * timer and simulated pose.
  */
-/* Whether two external pools hold the same slots with the same ids */
-static u32 SnapshotTestExternalEqual(const struct ds_External *a, const u32 a_count_max, const struct ds_External *b, const u32 b_count_max)
+/* Whether two external pools hold the same entries */
+static u32 SnapshotTestExternalEqual(const struct ds_External *a, const u32 a_count, const struct ds_External *b, const u32 b_count)
 {
-    if (a_count_max != b_count_max)
+    if (a_count != b_count)
     {
         return 0;
     }
 
-    for (u32 i = 0; i < a_count_max; ++i)
+    for (u32 i = 0; i < a_count; ++i)
     {
-        if (ds_PoolSlotAllocated(a + i) != ds_PoolSlotAllocated(b + i))
-        {
-            return 0;
-        }
-
-        if (ds_PoolSlotAllocated(a + i) && a[i].id != b[i].id)
+        if (a[i].id != b[i].id)
         {
             return 0;
         }
@@ -719,19 +714,29 @@ static u32 SnapshotTestEqual(const struct ds_Dynamics *a, const struct ds_Dynami
         }
     }
 
-    if (!SnapshotTestExternalEqual(a->body_external_pool.buf, a->body_external_pool.count_max, b->body_external_pool.buf, b->body_external_pool.count_max))
+    if (!SnapshotTestExternalEqual(a->body_external_pool.buf, a->body_external_pool.count, b->body_external_pool.buf, b->body_external_pool.count))
     {
         return 0;
     }
 
-    if (!SnapshotTestExternalEqual(a->shape_external_pool.buf, a->shape_external_pool.count_max, b->shape_external_pool.buf, b->shape_external_pool.count_max))
+    if (!SnapshotTestExternalEqual(a->joint_external_pool.buf, a->joint_external_pool.count, b->joint_external_pool.buf, b->joint_external_pool.count))
     {
         return 0;
     }
 
-    if (!SnapshotTestExternalEqual(a->joint_external_pool.buf, a->joint_external_pool.count_max, b->joint_external_pool.buf, b->joint_external_pool.count_max))
+    if (a->shape_auxilliary_pool.count != b->shape_auxilliary_pool.count)
     {
         return 0;
+    }
+
+    for (u32 i = 0; i < a->shape_auxilliary_pool.count; ++i)
+    {
+        const struct ds_ShapeAuxilliary *auxilliary_a = a->shape_auxilliary_pool.buf + i;
+        const struct ds_ShapeAuxilliary *auxilliary_b = b->shape_auxilliary_pool.buf + i;
+        if (auxilliary_a->external.id != auxilliary_b->external.id || auxilliary_a->filter.dummy0 != auxilliary_b->filter.dummy0 || auxilliary_a->filter.dummy1 != auxilliary_b->filter.dummy1 || auxilliary_a->filter.dummy2 != auxilliary_b->filter.dummy2)
+        {
+            return 0;
+        }
     }
 
     /* the mesh contacts' triangle caches, entry for entry */
@@ -1187,61 +1192,18 @@ static struct test_Output DynamicsSnapshotKinematicTest(struct test_Environment 
 #define EXTERNAL_TEST_SHAPE     2000    /* the id written to box i's shape */
 #define EXTERNAL_TEST_JOINT     3000    /* the id written to the joint from box i to box i + 1 */
 
-/* Whether every slot of the external pool is allocated exactly when the resource's slot is (allocated[i] != 0) */
-static u32 ExternalTestMirrors(const struct ds_External *external, const u32 external_count_max, const u32 *allocated, const u32 count_max)
+/* Whether each side pool holds an entry for every slot its resource pool has handed out */
+static u32 ExternalTestCounts(const struct ds_Dynamics *pipeline)
 {
-    if (external_count_max != count_max)
-    {
-        return 0;
-    }
-
-    for (u32 i = 0; i < count_max; ++i)
-    {
-        if (ds_PoolSlotAllocated(external + i) != allocated[i])
-        {
-            return 0;
-        }
-    }
-
-    return 1;
-}
-
-/* Whether the three external pools mirror the body, shape and joint pools slot for slot */
-static u32 ExternalTestMirrorsAll(struct arena *mem, const struct ds_Dynamics *pipeline)
-{
-    ArenaPushRecord(mem);
-    u32 *body = ArenaPush(mem, (pipeline->body_pool.count_max + 1)*sizeof(u32));
-    u32 *shape = ArenaPush(mem, (pipeline->shape_pool.count_max + 1)*sizeof(u32));
-    u32 *joint = ArenaPush(mem, (pipeline->joint_pool.count_max + 1)*sizeof(u32));
-    for (u32 i = 0; i < pipeline->body_pool.count_max; ++i)
-    {
-        body[i] = ds_PoolSlotAllocated(pipeline->body_pool.buf + i);
-    }
-
-    for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
-    {
-        shape[i] = ds_PoolSlotAllocated(pipeline->shape_pool.buf + i);
-    }
-
-    for (u32 i = 0; i < pipeline->joint_pool.count_max; ++i)
-    {
-        joint[i] = ds_PoolSlotAllocated(pipeline->joint_pool.buf + i);
-    }
-
-    const u32 mirrors_body = ExternalTestMirrors(pipeline->body_external_pool.buf, pipeline->body_external_pool.count_max, body, pipeline->body_pool.count_max);
-    const u32 mirrors_shape = ExternalTestMirrors(pipeline->shape_external_pool.buf, pipeline->shape_external_pool.count_max, shape, pipeline->shape_pool.count_max);
-    const u32 mirrors_joint = ExternalTestMirrors(pipeline->joint_external_pool.buf, pipeline->joint_external_pool.count_max, joint, pipeline->joint_pool.count_max);
-    const u32 mirrors = mirrors_body && mirrors_shape && mirrors_joint;
-    ArenaPopRecord(mem);
-    return mirrors;
+    return pipeline->body_external_pool.count == pipeline->body_pool.count_max && pipeline->shape_auxilliary_pool.count == pipeline->shape_pool.count_max && pipeline->joint_external_pool.count == pipeline->joint_pool.count_max;
 }
 
 /*
- * The external pools (ds_External): a row of boxes joined in a chain, in a pipeline whose pools start at 2 slots
- * so every pool grows. Checked: a body's id is the entity it was added with, a shape's and a joint's start at
- * U64_MAX, written ids stay with their slots through pool growth and ticks, the pools mirror their resource pools
- * after adds and removes, a reused slot starts over, and a snapshot restores ids and free lists (the next add
- * lands on the same slot in the original and in the copy).
+ * The external ids (ds_External; a shape's sits in its ds_ShapeAuxilliary): a row of boxes joined in a chain, in a
+ * pipeline whose pools start at 2 slots so every pool grows. Checked: a body's id is the entity it was added with,
+ * a shape's and a joint's start at U64_MAX, written ids stay with their slots through pool growth and ticks, each
+ * side pool holds an entry per slot of its resource pool after adds and removes, a reused slot starts over, and a
+ * snapshot restores the ids (and the next add lands on the same slot in the original and in the copy).
  */
 static u32 DynamicsExternalTestRun(void)
 {
@@ -1271,13 +1233,13 @@ static u32 DynamicsExternalTestRun(void)
         body[i] = DynamicsTestBoxAdd(&mem, &pipeline, &cshape_db, &box, dynamics_test_origin[0], EXTERNAL_TEST_ENTITY + i);
         const struct ds_Body *b = ds_BodyLookup(&pipeline, body[i]).address;
         shape[i] = b->shape_list.first;
-        if (pipeline.body_external_pool.buf[ds_BodyIdIndex(body[i])].id != EXTERNAL_TEST_ENTITY + i || pipeline.shape_external_pool.buf[shape[i]].id != U64_MAX)
+        if (pipeline.body_external_pool.buf[ds_BodyIdIndex(body[i])].id != EXTERNAL_TEST_ENTITY + i || pipeline.shape_auxilliary_pool.buf[shape[i]].external.id != U64_MAX)
         {
-            fprintf(stdout, "    box %u: body id %llu, shape id %llu at add\n", i, (unsigned long long) pipeline.body_external_pool.buf[ds_BodyIdIndex(body[i])].id, (unsigned long long) pipeline.shape_external_pool.buf[shape[i]].id);
+            fprintf(stdout, "    box %u: body id %llu, shape id %llu at add\n", i, (unsigned long long) pipeline.body_external_pool.buf[ds_BodyIdIndex(body[i])].id, (unsigned long long) pipeline.shape_auxilliary_pool.buf[shape[i]].external.id);
             success = 0;
         }
 
-        pipeline.shape_external_pool.buf[shape[i]].id = EXTERNAL_TEST_SHAPE + i;
+        pipeline.shape_auxilliary_pool.buf[shape[i]].external.id = EXTERNAL_TEST_SHAPE + i;
     }
 
     struct ds_DistanceJointPrefab joint_prefab;
@@ -1313,16 +1275,16 @@ static u32 DynamicsExternalTestRun(void)
             joint_ok = slot.address && pipeline.joint_external_pool.buf[slot.index].id == EXTERNAL_TEST_JOINT + i;
         }
 
-        if (pipeline.body_external_pool.buf[ds_BodyIdIndex(body[i])].id != EXTERNAL_TEST_ENTITY + i || pipeline.shape_external_pool.buf[shape[i]].id != EXTERNAL_TEST_SHAPE + i || !joint_ok)
+        if (pipeline.body_external_pool.buf[ds_BodyIdIndex(body[i])].id != EXTERNAL_TEST_ENTITY + i || pipeline.shape_auxilliary_pool.buf[shape[i]].external.id != EXTERNAL_TEST_SHAPE + i || !joint_ok)
         {
             fprintf(stdout, "    box %u: an id changed after growth and ticks\n", i);
             success = 0;
         }
     }
 
-    if (!ExternalTestMirrorsAll(&mem, &pipeline))
+    if (!ExternalTestCounts(&pipeline))
     {
-        fprintf(stdout, "    the external pools do not mirror their pools after the adds\n");
+        fprintf(stdout, "    a side pool does not hold an entry per slot after the adds\n");
         success = 0;
     }
 
@@ -1334,9 +1296,9 @@ static u32 DynamicsExternalTestRun(void)
         last_removed = i;
     }
 
-    if (!ExternalTestMirrorsAll(&mem, &pipeline))
+    if (!ExternalTestCounts(&pipeline))
     {
-        fprintf(stdout, "    the external pools do not mirror their pools after the removes\n");
+        fprintf(stdout, "    a side pool does not hold an entry per slot after the removes\n");
         success = 0;
     }
 
@@ -1344,9 +1306,9 @@ static u32 DynamicsExternalTestRun(void)
     const struct dynamics_TestBox reused = { .position = V3(0.0f, 5.0f, 0.0f), .rotation = QIdentity(), .hw = V3(0.5f, 0.5f, 0.5f), .dynamic = 1, .friction = 0.8f };
     const ds_BodyId reused_body = DynamicsTestBoxAdd(&mem, &pipeline, &cshape_db, &reused, dynamics_test_origin[0], EXTERNAL_TEST_ENTITY + EXTERNAL_TEST_BOXES);
     const u32 reused_shape = ((const struct ds_Body *) ds_BodyLookup(&pipeline, reused_body).address)->shape_list.first;
-    if (ds_BodyIdIndex(reused_body) != ds_BodyIdIndex(body[last_removed]) || reused_shape != shape[last_removed] || pipeline.body_external_pool.buf[ds_BodyIdIndex(reused_body)].id != EXTERNAL_TEST_ENTITY + EXTERNAL_TEST_BOXES || pipeline.shape_external_pool.buf[reused_shape].id != U64_MAX)
+    if (ds_BodyIdIndex(reused_body) != ds_BodyIdIndex(body[last_removed]) || reused_shape != shape[last_removed] || pipeline.body_external_pool.buf[ds_BodyIdIndex(reused_body)].id != EXTERNAL_TEST_ENTITY + EXTERNAL_TEST_BOXES || pipeline.shape_auxilliary_pool.buf[reused_shape].external.id != U64_MAX)
     {
-        fprintf(stdout, "    the reused slots: body %u (removed %u), shape %u (removed %u), body id %llu, shape id %llu\n", ds_BodyIdIndex(reused_body), ds_BodyIdIndex(body[last_removed]), reused_shape, shape[last_removed], (unsigned long long) pipeline.body_external_pool.buf[ds_BodyIdIndex(reused_body)].id, (unsigned long long) pipeline.shape_external_pool.buf[reused_shape].id);
+        fprintf(stdout, "    the reused slots: body %u (removed %u), shape %u (removed %u), body id %llu, shape id %llu\n", ds_BodyIdIndex(reused_body), ds_BodyIdIndex(body[last_removed]), reused_shape, shape[last_removed], (unsigned long long) pipeline.body_external_pool.buf[ds_BodyIdIndex(reused_body)].id, (unsigned long long) pipeline.shape_auxilliary_pool.buf[reused_shape].external.id);
         success = 0;
     }
 
@@ -1368,20 +1330,20 @@ static u32 DynamicsExternalTestRun(void)
     }
     else
     {
-        if (!SnapshotTestEqual(&copy, &pipeline) || !ExternalTestMirrorsAll(&mem, &copy))
+        if (!SnapshotTestEqual(&copy, &pipeline) || !ExternalTestCounts(&copy))
         {
-            fprintf(stdout, "    the restored copy differs from the original or its external pools do not mirror their pools\n");
+            fprintf(stdout, "    the restored copy differs from the original or a side pool does not hold an entry per slot\n");
             success = 0;
         }
 
         const struct dynamics_TestBox next = { .position = V3(0.0f, 9.0f, 0.0f), .rotation = QIdentity(), .hw = V3(0.5f, 0.5f, 0.5f), .dynamic = 1, .friction = 0.8f };
         const ds_BodyId next_original = DynamicsTestBoxAdd(&mem, &pipeline, &cshape_db, &next, dynamics_test_origin[0], EXTERNAL_TEST_ENTITY + EXTERNAL_TEST_BOXES + 1);
         const ds_BodyId next_copy = DynamicsTestBoxAdd(&mem, &copy, &cshape_db, &next, dynamics_test_origin[0], EXTERNAL_TEST_ENTITY + EXTERNAL_TEST_BOXES + 2);
-        const u32 mirrors_original = ExternalTestMirrorsAll(&mem, &pipeline);
-        const u32 mirrors_copy = ExternalTestMirrorsAll(&mem, &copy);
-        if (ds_BodyIdIndex(next_original) != ds_BodyIdIndex(next_copy) || !mirrors_original || !mirrors_copy)
+        const u32 counts_original = ExternalTestCounts(&pipeline);
+        const u32 counts_copy = ExternalTestCounts(&copy);
+        if (ds_BodyIdIndex(next_original) != ds_BodyIdIndex(next_copy) || !counts_original || !counts_copy)
         {
-            fprintf(stdout, "    the add after the snapshot: slot %u in the original, %u in the copy; mirrors: original %u, copy %u\n", ds_BodyIdIndex(next_original), ds_BodyIdIndex(next_copy), mirrors_original, mirrors_copy);
+            fprintf(stdout, "    the add after the snapshot: slot %u in the original, %u in the copy; an entry per slot: original %u, copy %u\n", ds_BodyIdIndex(next_original), ds_BodyIdIndex(next_copy), counts_original, counts_copy);
             success = 0;
         }
 
@@ -1395,7 +1357,7 @@ static u32 DynamicsExternalTestRun(void)
     return success;
 }
 
-/* the external pools beside the body, shape and joint pools (DynamicsExternalTestRun) */
+/* the external ids beside the body, shape and joint pools (DynamicsExternalTestRun) */
 static struct test_Output DynamicsExternalTest(struct test_Environment *env)
 {
 	struct test_Output output = { .success = 1, .id = __func__ };
