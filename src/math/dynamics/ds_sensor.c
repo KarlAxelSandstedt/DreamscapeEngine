@@ -40,3 +40,45 @@ ds_Array(ds_SensorData) ds_SensorFetchShapeData(struct arena *mem, const struct 
 {
     return (ds_Array(ds_SensorData)) { .buf = NULL, .length = 0, .base = U32_MAX };
 }
+
+struct slot ds_SensorShapePairAdd(struct ds_Dynamics *pipeline, const u32 sensor, const u32 shape)
+{
+    return (struct slot) { .address = NULL, .index = U32_MAX };
+}
+
+void ds_SensorShapePairRemove(struct ds_Dynamics *pipeline, const u32 shape_pair)
+{
+}
+
+struct slot ds_SensorBodyPairAdd(struct ds_Dynamics *pipeline, const u32 sensor, const u32 body)
+{
+    return (struct slot) { .address = NULL, .index = U32_MAX };
+}
+
+void ds_SensorBodyPairRemove(struct ds_Dynamics *pipeline, const u32 body_pair)
+{
+}
+
+void ds_SensorPhase(struct ds_Dynamics *pipeline)
+{
+    ProfZone;
+
+    for (u32 si = 0; si < pipeline->sensor_pool.count_max; ++si)
+    {
+        const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + si;
+        if (!ds_PoolSlotAllocated(sensor))
+        {
+            continue;
+        }
+
+        /* candidates: per tree, the shapes whose proxy overlaps the proxy of shape_pool.buf[sensor->shape] */
+        for (u32 m = 0; m < 3; ++m)
+        {
+            /* per candidate i: shape_auxilliary_pool.buf[i].filter, then the overlap test */
+        }
+
+        /* sensor->shape_pair_list against the candidates kept: ds_SensorShapePairAdd, ds_SensorShapePairRemove */
+    }
+
+    ProfZoneEnd;
+}

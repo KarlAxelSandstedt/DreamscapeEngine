@@ -1993,6 +1993,7 @@ void ds_DynamicsSimulateFrame(struct ds_Dynamics *pipeline)
 	/* broadphase => narrowphase => solve => integrate */
     CollisionDetection(pipeline);
 	SolveConstraints(pipeline);
+    ds_SensorPhase(pipeline);
 
     ds_DynamicsDrawFrameEnd(pipeline);
 

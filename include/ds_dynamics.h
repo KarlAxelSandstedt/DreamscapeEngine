@@ -533,6 +533,13 @@ ds_Array(ds_SensorData) ds_SensorFetchShapeData(struct arena *mem, const struct 
  */
 struct slot             ds_SensorLookup(const struct ds_Dynamics *pipeline, const ds_ShapeId sensor);
 
+/* INTERNAL */
+void                    ds_SensorPhase(struct ds_Dynamics *pipeline);
+struct slot             ds_SensorShapePairAdd(struct ds_Dynamics *pipeline, const u32 sensor, const u32 shape);
+void                    ds_SensorShapePairRemove(struct ds_Dynamics *pipeline, const u32 shape_pair);
+struct slot             ds_SensorBodyPairAdd(struct ds_Dynamics *pipeline, const u32 sensor, const u32 body);
+void                    ds_SensorBodyPairRemove(struct ds_Dynamics *pipeline, const u32 body_pair);
+
 /*
 rigid_body_prefab
 =================
@@ -592,11 +599,6 @@ struct ds_Body
                                                    shared with one other body. */
 
 	struct DLL   shape_list;		            /* list of convex shapes constructing the rigid body 	*/
-
-    //TODO temporary: This (and other dynamics resources which have generational handles and may be
-    //interacted with by user) can be moved to a separate struct ds_ExternalResource, indexed by 
-    //body / resource index, which stores user-provided external data: (void*, u32, ...). every 
-    //dynamics resource with such a struct gets a separate ds_ExternalResources arrary...
 };
 DEFINE_POOL(ds_Body);
 
