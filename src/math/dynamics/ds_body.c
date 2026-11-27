@@ -199,8 +199,7 @@ struct slot ds_BodyLookup(const struct ds_Dynamics *pipeline, const ds_BodyId id
     if (index < pipeline->body_pool.count_max)
     {
         struct ds_Body *body = pipeline->body_pool.buf + index;
-        const ds_BodyId body_id = ds_BodyIdInit(index, body->generation);
-        if (ds_PoolSlotAllocated(body) && ds_BodyIdEqual(body_id, id))
+        if (ds_PoolSlotAllocated(body) && ds_BodyIdEqual(ds_BodyIdInit(index, body->generation), id))
         {
             slot.address = body;
             slot.index = index;
