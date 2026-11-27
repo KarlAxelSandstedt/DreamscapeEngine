@@ -67,7 +67,20 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 
 	DLLAppend(body->shape_list, pipeline->shape_pool.buf, shape_slot.index, body_shape);
 
-    shape->flags = ds_BodyMotion(body);
+    shape->flags = ds_BodyMotion(body) | (prefab->flags & ~DS_MOTION_MASK);
+    shape->sensor = POOL_NULL;
+    if (ds_ShapeSensorCheck(shape))
+    {
+        const struct slot sensor_slot = ds_PoolAdd(pipeline->sensor_pool);
+        struct ds_Sensor *sensor = sensor_slot.address;
+        sensor->ns_overlap_start = 0;
+        sensor->flags = shape->flags;
+        sensor->shape = shape_slot.index;
+        DLLFlush(sensor->body_pair_list);
+        DLLFlush(sensor->shape_pair_list);
+        shape->sensor = sensor_slot.index;
+    }
+
 	shape->body = ds_BodyIdIndex(body_id);
 	shape->density = prefab->density;
 	shape->restitution = prefab->restitution;
@@ -144,6 +157,12 @@ void ds_ShapeDynamicRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, c
         ds_BodyUpdateMassProperties(pipeline, body_id);
     }
 
+    if (ds_ShapeSensorCheck(shape))
+    {
+        ds_Assert(pipeline->sensor_pool.buf[shape->sensor].body_pair_list.count == 0 && pipeline->sensor_pool.buf[shape->sensor].shape_pair_list.count == 0);
+        ds_PoolRemove(pipeline->sensor_pool, shape->sensor);
+    }
+
 	c_ShapeDBDereference(pipeline->external->cshape_db, shape->cshape_handle);
 	DBVHRemove(pipeline->bvh + ds_ShapeMotion(shape), shape->proxy);
 	ds_PoolRemove(pipeline->shape_pool, shape_index);
@@ -161,6 +180,12 @@ void ds_ShapeStaticRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, co
 
     ds_BitSetSet(&pipeline->shape_dirty_set, index, 0);
     DLLRemove(body->shape_list, pipeline->shape_pool.buf, index, body_shape);
+    if (ds_ShapeSensorCheck(shape))
+    {
+        ds_Assert(pipeline->sensor_pool.buf[shape->sensor].body_pair_list.count == 0 && pipeline->sensor_pool.buf[shape->sensor].shape_pair_list.count == 0);
+        ds_PoolRemove(pipeline->sensor_pool, shape->sensor);
+    }
+
 	c_ShapeDBDereference(pipeline->external->cshape_db, shape->cshape_handle);
 	DBVHRemove(&pipeline->bvh[DS_MOTION_STATIC], shape->proxy);
 	ds_PoolRemove(pipeline->shape_pool, index);

@@ -634,7 +634,27 @@ static u32 SnapshotTestEqual(const struct ds_Dynamics *a, const struct ds_Dynami
             return 0;
         }
 
-        if (ds_PoolSlotAllocated(shape_a) && !ds_ShapeIdEqual(shape_a->id, shape_b->id))
+        if (ds_PoolSlotAllocated(shape_a) && (!ds_ShapeIdEqual(shape_a->id, shape_b->id) || shape_a->flags != shape_b->flags || shape_a->sensor != shape_b->sensor))
+        {
+            return 0;
+        }
+    }
+
+    if (a->sensor_pool.count_max != b->sensor_pool.count_max)
+    {
+        return 0;
+    }
+
+    for (u32 i = 0; i < a->sensor_pool.count_max; ++i)
+    {
+        const struct ds_Sensor *sensor_a = a->sensor_pool.buf + i;
+        const struct ds_Sensor *sensor_b = b->sensor_pool.buf + i;
+        if (ds_PoolSlotAllocated(sensor_a) != ds_PoolSlotAllocated(sensor_b))
+        {
+            return 0;
+        }
+
+        if (ds_PoolSlotAllocated(sensor_a) && (sensor_a->flags != sensor_b->flags || sensor_a->shape != sensor_b->shape || sensor_a->ns_overlap_start != sensor_b->ns_overlap_start))
         {
             return 0;
         }
@@ -1556,6 +1576,140 @@ static struct test_Output DynamicsSnapshotReuseTest(struct test_Environment *env
 	struct test_Output output = { .success = 1, .id = __func__ };
 
     TEST_TRUE(SnapshotReuseTestRun());
+
+	return output;
+}
+
+#define SENSOR_TEST_FLAG_A  ((u32) 1 << 8)  /* prefab flags without a meaning yet */
+#define SENSOR_TEST_FLAG_B  ((u32) 1 << 9)
+
+/* Whether sensor is found by its shape's id and is that shape's sensor, both with flags (motion included), no pairs */
+static u32 SensorTestCheck(const struct ds_Dynamics *pipeline, const ds_ShapeId sensor, const u32 flags)
+{
+    const struct slot slot = ds_SensorLookup(pipeline, sensor);
+    const struct ds_Shape *shape = ds_ShapeLookup(pipeline, sensor).address;
+    if (!slot.address || !shape || !ds_ShapeSensorCheck(shape) || shape->sensor != slot.index)
+    {
+        return 0;
+    }
+
+    const struct ds_Sensor *s = slot.address;
+    return s->shape == ds_ShapeIdIndex(sensor) && s->flags == flags && shape->flags == flags && s->body_pair_list.count == 0 && s->shape_pair_list.count == 0;
+}
+
+/*
+ * Sensors (ds_Sensor): a shape made from a prefab with DS_SHAPE_SENSOR gets a sensor that names the shape; the
+ * shape and the sensor hold the prefab's flags above the body's motion; a solid shape gets none. ds_SensorLookup finds a sensor by its shape's id and
+ * nothing for a solid shape, a dead id or the null id. Removing the body frees its sensors, the next sensor shape
+ * reuses the freed slot and starts over, and a snapshot restores the sensors.
+ */
+static u32 SensorTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 128*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = 1;
+
+    const struct c_Shape src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.5f, 0.5f, 0.5f)) };
+    const u32 cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sensor_box"), &src).index;
+    const struct ds_ShapePrefab solid_prefab = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
+    const ds_Transform t_local = ds_TransformIdentity();
+
+    /* a static body and a dynamic body, each with a solid shape and a sensor shape */
+    const struct ds_BodyPrefab static_prefab = { .motion = DS_MOTION_STATIC };
+    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const ds_TransformWorld t_static = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(V3(0.0f, 0.0f, 0.0f))) };
+    const ds_TransformWorld t_dynamic = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(V3(5.0f, 3.0f, 0.0f))) };
+    const struct ds_ShapePrefab sensor_prefab_static = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A };
+    const struct ds_ShapePrefab sensor_prefab_dynamic = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_B };
+    const ds_BodyId body_static = ds_BodyAdd(&pipeline, &static_prefab, &t_static, 1);
+    const ds_ShapeId solid_static = ds_ShapeAdd(&pipeline, &solid_prefab, &t_local, body_static);
+    const ds_ShapeId sensor_static = ds_ShapeAdd(&pipeline, &sensor_prefab_static, &t_local, body_static);
+    const ds_BodyId body_dynamic = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_dynamic, 2);
+    const ds_ShapeId solid_dynamic = ds_ShapeAdd(&pipeline, &solid_prefab, &t_local, body_dynamic);
+    const ds_ShapeId sensor_dynamic = ds_ShapeAdd(&pipeline, &sensor_prefab_dynamic, &t_local, body_dynamic);
+
+    const u32 flags_static = DS_MOTION_STATIC | DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A;
+    const u32 flags_dynamic = DS_MOTION_DYNAMIC | DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_B;
+    const u32 flags_next = DS_MOTION_DYNAMIC | DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A | SENSOR_TEST_FLAG_B;
+    const u32 found = SensorTestCheck(&pipeline, sensor_static, flags_static) && SensorTestCheck(&pipeline, sensor_dynamic, flags_dynamic);
+    const u32 solid_none = ds_SensorLookup(&pipeline, solid_static).address == NULL && ds_SensorLookup(&pipeline, solid_dynamic).address == NULL && ds_SensorLookup(&pipeline, ds_ShapeIdNull()).address == NULL;
+    const struct ds_Shape *solid = ds_ShapeLookup(&pipeline, solid_static).address;
+    if (pipeline.sensor_pool.count != 2 || !found || !solid_none || ds_ShapeSensorCheck(solid) || solid->sensor != POOL_NULL)
+    {
+        fprintf(stdout, "    after the adds: %u sensors, sensors found %u, nothing for solid shapes and the null id %u, the solid shape's sensor %u\n", pipeline.sensor_pool.count, found, solid_none, solid->sensor);
+        success = 0;
+    }
+
+    for (u32 t = 0; t < 2; ++t)
+    {
+        SnapshotTestTick(&pipeline);
+    }
+
+    /* the dynamic body goes: its sensor is freed and its id finds nothing */
+    const u32 freed_sensor = ds_SensorLookup(&pipeline, sensor_dynamic).index;
+    ds_BodyRemove(&mem, &pipeline, body_dynamic);
+    if (pipeline.sensor_pool.count != 1 || ds_SensorLookup(&pipeline, sensor_dynamic).address != NULL || !SensorTestCheck(&pipeline, sensor_static, flags_static))
+    {
+        fprintf(stdout, "    after the removal: %u sensors, the dead id found %u\n", pipeline.sensor_pool.count, ds_SensorLookup(&pipeline, sensor_dynamic).address != NULL);
+        success = 0;
+    }
+
+    /* the next sensor shape takes the freed slot and starts over */
+    const struct ds_ShapePrefab sensor_prefab_next = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A | SENSOR_TEST_FLAG_B };
+    const ds_BodyId body_next = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_dynamic, 3);
+    const ds_ShapeId sensor_next = ds_ShapeAdd(&pipeline, &sensor_prefab_next, &t_local, body_next);
+    if (pipeline.sensor_pool.count != 2 || ds_SensorLookup(&pipeline, sensor_next).index != freed_sensor || !SensorTestCheck(&pipeline, sensor_next, flags_next))
+    {
+        fprintf(stdout, "    the reused slot: %u sensors, sensor %u (freed %u)\n", pipeline.sensor_pool.count, ds_SensorLookup(&pipeline, sensor_next).index, freed_sensor);
+        success = 0;
+    }
+
+    for (u32 t = 0; t < 2; ++t)
+    {
+        SnapshotTestTick(&pipeline);
+    }
+
+    /* the snapshot keeps the sensors */
+    const u64 size = ds_DynamicsSerializeSize(&pipeline);
+    struct SS snap = SSAlloc(&mem, size);
+    ds_DynamicsSerialize(&snap, &pipeline);
+    const u64 written = snap.bit_index;
+    snap.bit_index = 0;
+    struct ds_Dynamics copy;
+    if (written != 8*size || !ds_DynamicsTryDeserialize(&mem, &snap, &copy, &external))
+    {
+        fprintf(stdout, "    the snapshot wrote %llu of %llu bits or did not restore\n", (unsigned long long) written, (unsigned long long) (8*size));
+        success = 0;
+    }
+    else
+    {
+        ds_DynamicsValidate(&copy);
+        if (!SnapshotTestEqual(&copy, &pipeline) || copy.sensor_pool.count != 2 || !SensorTestCheck(&copy, sensor_static, flags_static) || !SensorTestCheck(&copy, sensor_next, flags_next) || ds_SensorLookup(&copy, sensor_dynamic).address != NULL)
+        {
+            fprintf(stdout, "    the restored copy: %u sensors, or a sensor differs from the original\n", copy.sensor_pool.count);
+            success = 0;
+        }
+
+        ds_DynamicsDealloc(&copy);
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* sensors are made and freed with their shapes and found by the shape's id (SensorTestRun) */
+static struct test_Output DynamicsSensorTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SensorTestRun());
 
 	return output;
 }
@@ -7074,6 +7228,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsSnapshotKinematicTest,
     DynamicsExternalTest,
     DynamicsSnapshotReuseTest,
+    DynamicsSensorTest,
     DynamicsSnapshotCacheMaxTest,
     DynamicsMeshArrayStatsTest,
     DynamicsShapeTest,

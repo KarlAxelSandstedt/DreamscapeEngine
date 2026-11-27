@@ -563,6 +563,7 @@ struct slot led_ShapePrefabAdd(struct led *led, const utf8 id, const utf8 cshape
 			prefab->restitution = restitution;
 			prefab->friction = friction;
 			prefab->density = density;
+			prefab->flags = 0;
 		}
 	}
 

@@ -238,6 +238,9 @@ struct ds_Dynamics ds_DynamicsAlloc(const struct ds_DynamicsConfig *config, cons
 
 	ds_PoolAlloc(NULL, pipeline.shape_pool, initial_size, GROWABLE);
 	ds_PoolAlloc(NULL, pipeline.shape_external_pool, initial_size, GROWABLE);
+	ds_PoolAlloc(NULL, pipeline.sensor_pool, 256, GROWABLE);
+	ds_PoolAlloc(NULL, pipeline.sensor_body_pair_pool, 256, GROWABLE);
+	ds_PoolAlloc(NULL, pipeline.sensor_shape_pair_pool, 256, GROWABLE);
     pipeline.shape_dynamic_usage_set = ds_BitSetAlloc(NULL, initial_size, 0, GROWABLE);
 	pipeline.bvh[DS_MOTION_DYNAMIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
 	pipeline.bvh[DS_MOTION_STATIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
@@ -306,6 +309,9 @@ void ds_DynamicsDealloc(struct ds_Dynamics *pipeline)
 	ds_PoolDealloc(pipeline->event_pool);
 	ds_PoolDealloc(pipeline->shape_pool);
 	ds_PoolDealloc(pipeline->shape_external_pool);
+	ds_PoolDealloc(pipeline->sensor_pool);
+	ds_PoolDealloc(pipeline->sensor_body_pair_pool);
+	ds_PoolDealloc(pipeline->sensor_shape_pair_pool);
     ds_PoolDealloc(pipeline->joint_pool);
     ds_PoolDealloc(pipeline->joint_external_pool);
     ds_CGraphDealloc(pipeline);
@@ -388,6 +394,9 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
 	DBVHFlush(&pipeline->bvh[DS_MOTION_KINEMATIC]);
 	ds_PoolFlush(pipeline->shape_pool);
 	ds_PoolFlush(pipeline->shape_external_pool);
+	ds_PoolFlush(pipeline->sensor_pool);
+	ds_PoolFlush(pipeline->sensor_body_pair_pool);
+	ds_PoolFlush(pipeline->sensor_shape_pair_pool);
 
 	ds_PoolFlush(pipeline->event_pool);
 	DLLFlush(pipeline->event_list);
@@ -424,6 +433,31 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
     {
         ds_Assert(ds_PoolSlotAllocated(pipeline->joint_external_pool.buf + i) == ds_PoolSlotAllocated(pipeline->joint_pool.buf + i));
     }
+
+    /* a sensor shape and its sensor name each other and hold the same flags; a solid shape names none */
+    u32 sensor_shape_count = 0;
+    for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
+    {
+        const struct ds_Shape *shape = pipeline->shape_pool.buf + i;
+        if (!ds_PoolSlotAllocated(shape))
+        {
+            continue;
+        }
+
+        if (ds_ShapeSensorCheck(shape))
+        {
+            ds_Assert(shape->sensor < pipeline->sensor_pool.count_max);
+            ds_Assert(ds_PoolSlotAllocated(pipeline->sensor_pool.buf + shape->sensor));
+            ds_Assert(pipeline->sensor_pool.buf[shape->sensor].shape == i);
+            ds_Assert(pipeline->sensor_pool.buf[shape->sensor].flags == shape->flags);
+            sensor_shape_count += 1;
+        }
+        else
+        {
+            ds_Assert(shape->sensor == POOL_NULL);
+        }
+    }
+    ds_Assert(sensor_shape_count == pipeline->sensor_pool.count);
 
     for (u32 i = 0; i < pipeline->solver_set_pool.count_max; ++i)
     {

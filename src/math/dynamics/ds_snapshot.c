@@ -446,7 +446,7 @@ u32 ds_ExternalTryDeserialize(struct SS *ss, struct ds_External *external)
 	return 1;
 }
 
-#define DS_SHAPE_SERIALIZE_SIZE (SNAPSHOT_DLL_NODE_SIZE + SNAPSHOT_ID_SIZE + 3*sizeof(u32) + SNAPSHOT_DLL_SIZE + 2*sizeof(u32) + 4*sizeof(f32) + SNAPSHOT_TRANSFORM_SIZE)
+#define DS_SHAPE_SERIALIZE_SIZE (SNAPSHOT_DLL_NODE_SIZE + sizeof(u32) + SNAPSHOT_ID_SIZE + 3*sizeof(u32) + SNAPSHOT_DLL_SIZE + 2*sizeof(u32) + 4*sizeof(f32) + SNAPSHOT_TRANSFORM_SIZE)
 
 u64 ds_ShapeSerializeSize(const struct ds_Shape *shape)
 {
@@ -456,6 +456,7 @@ u64 ds_ShapeSerializeSize(const struct ds_Shape *shape)
 void ds_ShapeSerialize(struct SS *ss, const struct ds_Shape *shape)
 {
 	WriteDLLNode(ss, shape->body_shape);
+	SSWriteU32Le(ss, shape->sensor);
 	SSWriteU64Le(ss, shape->id.val);
 	SSWriteU32Le(ss, shape->flags);
 	SSWriteU32Le(ss, shape->body);
@@ -478,6 +479,7 @@ u32 ds_ShapeTryDeserialize(struct SS *ss, struct ds_Shape *shape)
 	}
 
 	shape->body_shape = ReadDLLNode(ss);
+	shape->sensor = SSReadU32Le(ss);
 	shape->id.val = SSReadU64Le(ss);
 	shape->flags = SSReadU32Le(ss);
 	shape->body = SSReadU32Le(ss);
@@ -491,6 +493,103 @@ u32 ds_ShapeTryDeserialize(struct SS *ss, struct ds_Shape *shape)
 	shape->margin = SSReadF32Le(ss);
 	ds_TransformDeserialize(ss, &shape->t_local);
 	return shape->cshape_type < C_SHAPE_COUNT;
+}
+
+#define DS_SENSOR_SERIALIZE_SIZE (sizeof(u64) + 2*sizeof(u32) + 2*SNAPSHOT_DLL_SIZE)
+
+u64 ds_SensorSerializeSize(const struct ds_Sensor *sensor)
+{
+	return DS_SENSOR_SERIALIZE_SIZE;
+}
+
+void ds_SensorSerialize(struct SS *ss, const struct ds_Sensor *sensor)
+{
+	SSWriteU64Le(ss, sensor->ns_overlap_start);
+	SSWriteU32Le(ss, sensor->flags);
+	SSWriteU32Le(ss, sensor->shape);
+	DLLSerialize(ss, sensor->body_pair_list);
+	DLLSerialize(ss, sensor->shape_pair_list);
+}
+
+u32 ds_SensorTryDeserialize(struct SS *ss, struct ds_Sensor *sensor)
+{
+	if (SSBytesLeft(ss) < DS_SENSOR_SERIALIZE_SIZE)
+	{
+		return 0;
+	}
+
+	sensor->ns_overlap_start = SSReadU64Le(ss);
+	sensor->flags = SSReadU32Le(ss);
+	sensor->shape = SSReadU32Le(ss);
+	DLLDeserialize(ss, sensor->body_pair_list);
+	DLLDeserialize(ss, sensor->shape_pair_list);
+	return 1;
+}
+
+#define DS_SENSOR_BODY_PAIR_SERIALIZE_SIZE (sizeof(u64) + SNAPSHOT_ID_SIZE + 2*sizeof(u32) + SNAPSHOT_DLL_SIZE + SNAPSHOT_DLL_NODE_SIZE)
+
+u64 ds_SensorBodyPairSerializeSize(const struct ds_SensorBodyPair *pair)
+{
+	return DS_SENSOR_BODY_PAIR_SERIALIZE_SIZE;
+}
+
+void ds_SensorBodyPairSerialize(struct SS *ss, const struct ds_SensorBodyPair *pair)
+{
+	SSWriteU64Le(ss, pair->ns_overlap_start);
+	SSWriteU64Le(ss, pair->body.val);
+	SSWriteU32Le(ss, pair->generation);
+	SSWriteU32Le(ss, pair->sensor);
+	DLLSerialize(ss, pair->shape_pair_list);
+	WriteDLLNode(ss, pair->sensor_body_pair);
+}
+
+u32 ds_SensorBodyPairTryDeserialize(struct SS *ss, struct ds_SensorBodyPair *pair)
+{
+	if (SSBytesLeft(ss) < DS_SENSOR_BODY_PAIR_SERIALIZE_SIZE)
+	{
+		return 0;
+	}
+
+	pair->ns_overlap_start = SSReadU64Le(ss);
+	pair->body.val = SSReadU64Le(ss);
+	pair->generation = SSReadU32Le(ss);
+	pair->sensor = SSReadU32Le(ss);
+	DLLDeserialize(ss, pair->shape_pair_list);
+	pair->sensor_body_pair = ReadDLLNode(ss);
+	return 1;
+}
+
+#define DS_SENSOR_SHAPE_PAIR_SERIALIZE_SIZE (sizeof(u64) + SNAPSHOT_ID_SIZE + 2*sizeof(u32) + 2*SNAPSHOT_DLL_NODE_SIZE)
+
+u64 ds_SensorShapePairSerializeSize(const struct ds_SensorShapePair *pair)
+{
+	return DS_SENSOR_SHAPE_PAIR_SERIALIZE_SIZE;
+}
+
+void ds_SensorShapePairSerialize(struct SS *ss, const struct ds_SensorShapePair *pair)
+{
+	SSWriteU64Le(ss, pair->ns_overlap_start);
+	SSWriteU64Le(ss, pair->shape.val);
+	SSWriteU32Le(ss, pair->generation);
+	SSWriteU32Le(ss, pair->sensor);
+	WriteDLLNode(ss, pair->body_shape_pair);
+	WriteDLLNode(ss, pair->sensor_shape_pair);
+}
+
+u32 ds_SensorShapePairTryDeserialize(struct SS *ss, struct ds_SensorShapePair *pair)
+{
+	if (SSBytesLeft(ss) < DS_SENSOR_SHAPE_PAIR_SERIALIZE_SIZE)
+	{
+		return 0;
+	}
+
+	pair->ns_overlap_start = SSReadU64Le(ss);
+	pair->shape.val = SSReadU64Le(ss);
+	pair->generation = SSReadU32Le(ss);
+	pair->sensor = SSReadU32Le(ss);
+	pair->body_shape_pair = ReadDLLNode(ss);
+	pair->sensor_shape_pair = ReadDLLNode(ss);
+	return 1;
 }
 
 #define DS_JOINT_SERIALIZE_SIZE (SNAPSHOT_ID_SIZE + 3*sizeof(u32) + SNAPSHOT_DLL_NODE_SIZE + 2*sizeof(u32) + 2*SNAPSHOT_DLL_NODE_SIZE + 4*sizeof(u32))
@@ -1117,6 +1216,9 @@ static u32 SolverSetSlotTryDeserialize(struct SS *ss, struct ds_SolverSet *set)
 DEFINE_POOL_SERIALIZE(ds_Body, ds_Body)
 DEFINE_POOL_SERIALIZE(ds_External, ds_External)
 DEFINE_POOL_SERIALIZE(ds_Shape, ds_Shape)
+DEFINE_POOL_SERIALIZE(ds_Sensor, ds_Sensor)
+DEFINE_POOL_SERIALIZE(ds_SensorBodyPair, ds_SensorBodyPair)
+DEFINE_POOL_SERIALIZE(ds_SensorShapePair, ds_SensorShapePair)
 DEFINE_POOL_SERIALIZE(ds_Joint, ds_Joint)
 DEFINE_POOL_SERIALIZE(ds_PhysicsEvent, ds_PhysicsEvent)
 DEFINE_POOL_SERIALIZE(ds_Contact, ds_Contact)
@@ -1182,6 +1284,8 @@ DEFINE_POOL_FREE_FIELD_SERIALIZE(ds_Shape, id.val, 64)
 DEFINE_POOL_FREE_FIELD_SERIALIZE(ds_Joint, id.val, 64)
 DEFINE_POOL_FREE_FIELD_SERIALIZE(ds_Contact, generation, 32)
 DEFINE_POOL_FREE_FIELD_SERIALIZE(ds_Island, id.val, 64)
+DEFINE_POOL_FREE_FIELD_SERIALIZE(ds_SensorBodyPair, generation, 32)
+DEFINE_POOL_FREE_FIELD_SERIALIZE(ds_SensorShapePair, generation, 32)
 
 /*************************** contact data ***************************/
 
@@ -1621,6 +1725,11 @@ u64 ds_DynamicsSerializeSize(const struct ds_Dynamics *pipeline)
 		+ ds_ShapePoolSerializeSize(&pipeline->shape_pool)
 		+ ds_ShapePoolFreeSerializeSize(&pipeline->shape_pool)
 		+ ds_ExternalPoolSerializeSize(&pipeline->shape_external_pool)
+		+ ds_SensorPoolSerializeSize(&pipeline->sensor_pool)
+		+ ds_SensorBodyPairPoolSerializeSize(&pipeline->sensor_body_pair_pool)
+		+ ds_SensorBodyPairPoolFreeSerializeSize(&pipeline->sensor_body_pair_pool)
+		+ ds_SensorShapePairPoolSerializeSize(&pipeline->sensor_shape_pair_pool)
+		+ ds_SensorShapePairPoolFreeSerializeSize(&pipeline->sensor_shape_pair_pool)
 		+ ds_BitSetSerializeSize(&pipeline->shape_dynamic_usage_set)
 		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_DYNAMIC])
 		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_STATIC])
@@ -1709,6 +1818,11 @@ void ds_DynamicsSerialize(struct SS *ss, const struct ds_Dynamics *pipeline)
 	ds_ShapePoolSerialize(ss, &pipeline->shape_pool);
 	ds_ShapePoolFreeSerialize(ss, &pipeline->shape_pool);
 	ds_ExternalPoolSerialize(ss, &pipeline->shape_external_pool);
+	ds_SensorPoolSerialize(ss, &pipeline->sensor_pool);
+	ds_SensorBodyPairPoolSerialize(ss, &pipeline->sensor_body_pair_pool);
+	ds_SensorBodyPairPoolFreeSerialize(ss, &pipeline->sensor_body_pair_pool);
+	ds_SensorShapePairPoolSerialize(ss, &pipeline->sensor_shape_pair_pool);
+	ds_SensorShapePairPoolFreeSerialize(ss, &pipeline->sensor_shape_pair_pool);
 	ds_BitSetSerialize(ss, &pipeline->shape_dynamic_usage_set);
 	BVHSerialize(ss, &pipeline->bvh[DS_MOTION_DYNAMIC]);
 	BVHSerialize(ss, &pipeline->bvh[DS_MOTION_STATIC]);
@@ -1831,6 +1945,11 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		|| !ds_ShapePoolTryDeserialize(NULL, ss, &pipeline->shape_pool, GROWABLE)
 		|| !ds_ShapePoolFreeTryDeserialize(ss, &pipeline->shape_pool)
 		|| !ds_ExternalPoolTryDeserialize(NULL, ss, &pipeline->shape_external_pool, GROWABLE)
+		|| !ds_SensorPoolTryDeserialize(NULL, ss, &pipeline->sensor_pool, GROWABLE)
+		|| !ds_SensorBodyPairPoolTryDeserialize(NULL, ss, &pipeline->sensor_body_pair_pool, GROWABLE)
+		|| !ds_SensorBodyPairPoolFreeTryDeserialize(ss, &pipeline->sensor_body_pair_pool)
+		|| !ds_SensorShapePairPoolTryDeserialize(NULL, ss, &pipeline->sensor_shape_pair_pool, GROWABLE)
+		|| !ds_SensorShapePairPoolFreeTryDeserialize(ss, &pipeline->sensor_shape_pair_pool)
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->shape_dynamic_usage_set, GROWABLE)
 		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_DYNAMIC], GROWABLE)
 		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_STATIC], GROWABLE)

@@ -32,6 +32,7 @@
 #include "ds_solver.c"
 #include "ds_island.c"
 #include "ds_shape.c"
+#include "ds_sensor.c"
 #include "ds_body.c"
 #include "ds_numerics.c"
 #include "ds_joint.c"
