@@ -74,6 +74,12 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
     {
         const struct slot sensor_slot = ds_PoolAdd(pipeline->sensor_pool);
         struct ds_Sensor *sensor = sensor_slot.address;
+        if (pipeline->sensor_usage_set.bit_count <= sensor_slot.index)
+        {
+            ds_BitSetIncreaseSize(&pipeline->sensor_usage_set, pipeline->sensor_usage_set.bit_count << 1, 0);
+        }
+        ds_BitSetSet(&pipeline->sensor_usage_set, sensor_slot.index, 1);
+
         sensor->ns_overlap_start = 0;
         sensor->flags = shape->flags;
         sensor->shape = shape_slot.index;
@@ -166,6 +172,7 @@ void ds_ShapeDynamicRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, c
             ds_SensorShapePairRemove(pipeline, (u32) sensor->shape_pair_list.first);
         }
         ds_Assert(sensor->body_pair_list.count == 0);
+        ds_BitSetSet(&pipeline->sensor_usage_set, shape->sensor, 0);
         ds_PoolRemove(pipeline->sensor_pool, shape->sensor);
     }
 
@@ -193,6 +200,7 @@ void ds_ShapeStaticRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, co
             ds_SensorShapePairRemove(pipeline, (u32) sensor->shape_pair_list.first);
         }
         ds_Assert(sensor->body_pair_list.count == 0);
+        ds_BitSetSet(&pipeline->sensor_usage_set, shape->sensor, 0);
         ds_PoolRemove(pipeline->sensor_pool, shape->sensor);
     }
 

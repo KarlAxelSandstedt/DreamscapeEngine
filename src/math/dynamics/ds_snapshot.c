@@ -1758,6 +1758,7 @@ u64 ds_DynamicsSerializeSize(const struct ds_Dynamics *pipeline)
 		+ ds_ShapePoolFreeSerializeSize(&pipeline->shape_pool)
 		+ ds_ShapeAuxilliaryCPoolSerializeSize(&pipeline->shape_auxilliary_pool)
 		+ ds_SensorPoolSerializeSize(&pipeline->sensor_pool)
+		+ ds_BitSetSerializeSize(&pipeline->sensor_usage_set)
 		+ ds_SensorBodyPairPoolSerializeSize(&pipeline->sensor_body_pair_pool)
 		+ ds_SensorBodyPairPoolFreeSerializeSize(&pipeline->sensor_body_pair_pool)
 		+ ds_SensorShapePairPoolSerializeSize(&pipeline->sensor_shape_pair_pool)
@@ -1854,6 +1855,7 @@ void ds_DynamicsSerialize(struct SS *ss, const struct ds_Dynamics *pipeline)
 	ds_ShapePoolFreeSerialize(ss, &pipeline->shape_pool);
 	ds_ShapeAuxilliaryCPoolSerialize(ss, &pipeline->shape_auxilliary_pool);
 	ds_SensorPoolSerialize(ss, &pipeline->sensor_pool);
+	ds_BitSetSerialize(ss, &pipeline->sensor_usage_set);
 	ds_SensorBodyPairPoolSerialize(ss, &pipeline->sensor_body_pair_pool);
 	ds_SensorBodyPairPoolFreeSerialize(ss, &pipeline->sensor_body_pair_pool);
 	ds_SensorShapePairPoolSerialize(ss, &pipeline->sensor_shape_pair_pool);
@@ -1984,6 +1986,7 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		|| !ds_ShapePoolFreeTryDeserialize(ss, &pipeline->shape_pool)
 		|| !ds_ShapeAuxilliaryCPoolTryDeserialize(NULL, ss, &pipeline->shape_auxilliary_pool, GROWABLE)
 		|| !ds_SensorPoolTryDeserialize(NULL, ss, &pipeline->sensor_pool, GROWABLE)
+		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->sensor_usage_set, GROWABLE)
 		|| !ds_SensorBodyPairPoolTryDeserialize(NULL, ss, &pipeline->sensor_body_pair_pool, GROWABLE)
 		|| !ds_SensorBodyPairPoolFreeTryDeserialize(ss, &pipeline->sensor_body_pair_pool)
 		|| !ds_SensorShapePairPoolTryDeserialize(NULL, ss, &pipeline->sensor_shape_pair_pool, GROWABLE)

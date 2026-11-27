@@ -2039,6 +2039,47 @@ struct ds_RemovalJobPhase
 /* see ds_BroadJobPhaseDispatch */
 u32 ds_RemovalJobPhaseDispatch(const ds_JobId job);
 
+/*
+ds_SensorJobPhase
+=================
+*/
+
+enum ds_SensorJobType
+{
+    SENSOR_JOB,
+    SENSOR_JOB_COUNT
+};
+
+struct ds_SensorCandidate
+{
+    u32 sensor;
+    u32 shape;
+};
+
+struct ds_SensorRange
+{
+    struct ds_SensorCandidate * candidate;
+    u32                         count;
+};
+
+struct ds_Align(DS_CACHE_LINE) ds_SensorJob
+{
+    struct ds_BitSet    touched;
+};
+
+struct ds_SensorJobPhase
+{
+    struct ds_JobPhase              phase;
+    struct ds_SensorJob *           job;
+    u32                             job_count;
+    struct ds_ParallelForChain      pf;
+    struct ds_SensorRange *         range;
+    struct ds_Dynamics *            pipeline;
+};
+
+/* see ds_BroadJobPhaseDispatch */
+u32 ds_SensorJobPhaseDispatch(const ds_JobId job);
+
 
 /*
 =================================================================================================================
@@ -2180,6 +2221,7 @@ struct ds_DynamicsRuntime
     struct ds_SolverJobPhase *      solver_phase;
     struct ds_RebuildJobPhase *     rebuild_phase;
     struct ds_RemovalJobPhase *     removal_phase;
+    struct ds_SensorJobPhase *      sensor_phase;
 
     struct ds_DynamicsDraw          draw;                   /* debug drawing: what the serial phases push */
     struct ds_DynamicsDrawConfig    draw_config;
@@ -2226,6 +2268,7 @@ struct ds_Dynamics
 	ds_Pool(ds_Shape)	            shape_pool;
     ds_CPool(ds_ShapeAuxilliary)    shape_auxilliary_pool;  /* [shape index]; an entry per slot of shape_pool, only grows */
     ds_Pool(ds_Sensor)              sensor_pool;            /* one per DS_SHAPE_SENSOR shape; added and removed with it */
+    struct ds_BitSet                sensor_usage_set;       /* Sensors in use */
     ds_Pool(ds_SensorBodyPair)      sensor_body_pair_pool;
     struct ds_HashMap               sensor_body_pair_map;   /* (sensor index, visitor ds_BodyId) -> body pair */
     ds_Pool(ds_SensorShapePair)     sensor_shape_pair_pool;

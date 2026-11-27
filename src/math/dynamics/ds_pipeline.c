@@ -32,6 +32,7 @@ void ds_DynamicsStaticAssert(void)
     ds_StaticAssert(sizeof(struct ds_RebuildThreadCompute) == DS_CACHE_LINE, "");
     ds_StaticAssert(sizeof(struct ds_RebuildJob) == DS_CACHE_LINE, "");
     ds_StaticAssert(sizeof(struct ds_RemovalJob) == DS_CACHE_LINE, "");
+    ds_StaticAssert(sizeof(struct ds_SensorJob) == DS_CACHE_LINE, "");
     ds_StaticAssert(sizeof(struct ds_RebuildJobPhase) % DS_CACHE_LINE == 0, "");
     ds_StaticAssert(sizeof(struct ds_DynamicsWorker) % DS_CACHE_LINE == 0, "");
 }
@@ -114,6 +115,7 @@ void ds_DynamicsRuntimeAlloc(struct arena *mem, struct ds_DynamicsRuntime *runti
         runtime->solver_phase = ArenaPushAligned(mem, sizeof(struct ds_SolverJobPhase), DS_CACHE_LINE);
         runtime->rebuild_phase = ArenaPushAligned(mem, sizeof(struct ds_RebuildJobPhase), DS_CACHE_LINE);
         runtime->removal_phase = ArenaPushAligned(mem, sizeof(struct ds_RemovalJobPhase), DS_CACHE_LINE);
+        runtime->sensor_phase = ArenaPushAligned(mem, sizeof(struct ds_SensorJobPhase), DS_CACHE_LINE);
         runtime->worker = ArenaPushAligned(mem, worker_count*sizeof(struct ds_DynamicsWorker), DS_CACHE_LINE);
         runtime->profile_buf = ArenaPushZero(mem, DS_DYNAMICS_PROFILE_LENGTH*sizeof(struct ds_DynamicsProfile));
     }
@@ -124,6 +126,7 @@ void ds_DynamicsRuntimeAlloc(struct arena *mem, struct ds_DynamicsRuntime *runti
         runtime->solver_phase = ds_Alloc(sizeof(struct ds_SolverJobPhase), DS_CACHE_LINE);
         runtime->rebuild_phase = ds_Alloc(sizeof(struct ds_RebuildJobPhase), DS_CACHE_LINE);
         runtime->removal_phase = ds_Alloc(sizeof(struct ds_RemovalJobPhase), DS_CACHE_LINE);
+        runtime->sensor_phase = ds_Alloc(sizeof(struct ds_SensorJobPhase), DS_CACHE_LINE);
         runtime->worker = ds_Alloc(worker_count*sizeof(struct ds_DynamicsWorker), DS_CACHE_LINE);
         runtime->profile_buf = ds_Alloc(DS_DYNAMICS_PROFILE_LENGTH*sizeof(struct ds_DynamicsProfile), DEFAULT_MEMORY_ALIGNMENT);
         memset(runtime->profile_buf, 0, DS_DYNAMICS_PROFILE_LENGTH*sizeof(struct ds_DynamicsProfile));
@@ -133,6 +136,7 @@ void ds_DynamicsRuntimeAlloc(struct arena *mem, struct ds_DynamicsRuntime *runti
     ds_JobPhaseAlloc(mem, &runtime->solver_phase->phase, SOLVER_JOB_COUNT, ds_SolverJobPhaseDispatch);
     ds_JobPhaseAlloc(mem, &runtime->rebuild_phase->phase, REBUILD_JOB_COUNT, ds_RebuildJobPhaseDispatch);
     ds_JobPhaseAlloc(mem, &runtime->removal_phase->phase, REMOVAL_JOB_COUNT, ds_RemovalJobPhaseDispatch);
+    ds_JobPhaseAlloc(mem, &runtime->sensor_phase->phase, SENSOR_JOB_COUNT, ds_SensorJobPhaseDispatch);
 
     runtime->worker_count = worker_count;
     for (u32 i = 0; i < worker_count; ++i)
@@ -178,6 +182,7 @@ void ds_DynamicsRuntimeDealloc(struct ds_DynamicsRuntime *runtime)
         ds_JobPhaseDealloc(&runtime->solver_phase->phase);
         ds_JobPhaseDealloc(&runtime->rebuild_phase->phase);
         ds_JobPhaseDealloc(&runtime->removal_phase->phase);
+        ds_JobPhaseDealloc(&runtime->sensor_phase->phase);
     }
     if (runtime->heap_allocated)
     {
@@ -186,6 +191,7 @@ void ds_DynamicsRuntimeDealloc(struct ds_DynamicsRuntime *runtime)
         ds_Free(runtime->solver_phase);
         ds_Free(runtime->rebuild_phase);
         ds_Free(runtime->removal_phase);
+        ds_Free(runtime->sensor_phase);
         ds_Free(runtime->worker);
         ds_Free(runtime->profile_buf);
     }
@@ -239,6 +245,7 @@ struct ds_Dynamics ds_DynamicsAlloc(const struct ds_DynamicsConfig *config, cons
 	ds_PoolAlloc(NULL, pipeline.shape_pool, initial_size, GROWABLE);
 	ds_CPoolAlloc(NULL, pipeline.shape_auxilliary_pool, initial_size, GROWABLE);
 	ds_PoolAlloc(NULL, pipeline.sensor_pool, 256, GROWABLE);
+    pipeline.sensor_usage_set = ds_BitSetAlloc(NULL, 256, 0, GROWABLE);
 	ds_PoolAlloc(NULL, pipeline.sensor_body_pair_pool, 256, GROWABLE);
 	ds_PoolAlloc(NULL, pipeline.sensor_shape_pair_pool, 256, GROWABLE);
     pipeline.sensor_body_pair_map = ds_HashMapAlloc(NULL, 8*initial_size, 8*initial_size, GROWABLE);
@@ -313,6 +320,7 @@ void ds_DynamicsDealloc(struct ds_Dynamics *pipeline)
 	ds_PoolDealloc(pipeline->shape_pool);
 	ds_CPoolDealloc(pipeline->shape_auxilliary_pool);
 	ds_PoolDealloc(pipeline->sensor_pool);
+    ds_BitSetDealloc(&pipeline->sensor_usage_set);
 	ds_PoolDealloc(pipeline->sensor_body_pair_pool);
 	ds_PoolDealloc(pipeline->sensor_shape_pair_pool);
     ds_HashMapDealloc(&pipeline->sensor_body_pair_map);
@@ -401,6 +409,7 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
 	ds_PoolFlush(pipeline->shape_pool);
 	ds_CPoolFlush(pipeline->shape_auxilliary_pool);
 	ds_PoolFlush(pipeline->sensor_pool);
+    ds_BitSetClear(&pipeline->sensor_usage_set, 0);
 	ds_PoolFlush(pipeline->sensor_body_pair_pool);
 	ds_PoolFlush(pipeline->sensor_shape_pair_pool);
     ds_HashMapFlush(&pipeline->sensor_body_pair_map);
@@ -454,6 +463,10 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
         }
     }
     ds_Assert(sensor_shape_count == pipeline->sensor_pool.count);
+    for (u32 i = 0; i < pipeline->sensor_pool.count_max; ++i)
+    {
+        ds_Assert(ds_BitSetGet(&pipeline->sensor_usage_set, i) == ds_PoolSlotAllocated(pipeline->sensor_pool.buf + i));
+    }
 
     /* a shape pair in use is found through the map and names a live sensor and a body pair of that sensor */
     for (u32 i = 0; i < pipeline->sensor_shape_pair_pool.count_max; ++i)

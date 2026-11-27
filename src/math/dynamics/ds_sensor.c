@@ -190,15 +190,10 @@ void ds_SensorShapePairRemove(struct ds_Dynamics *pipeline, const u32 shape_pair
     ds_PoolRemove(pipeline->sensor_shape_pair_pool, shape_pair_index);
 }
 
-struct ds_SensorCandidate
-{
-    u32 sensor;
-    u32 shape;
-};
-
 /*
- * The sensors in slots [low, high): the pairs found again get their bit in touched; the overlaps without a pair
- * are pushed on mem, in sensor order, and returned with their count. Reads the pipeline only.
+ * The sensors in blocks [low, high) of sensor_usage_set: the pairs found again get their bit in touched; the
+ * overlaps without a pair are pushed on mem, in sensor order, and returned with their count. Reads the pipeline
+ * only.
  */
 static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *candidate_count, struct ds_BitSet *touched, const struct ds_Dynamics *pipeline, const u32 low, const u32 high)
 {
@@ -207,58 +202,58 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
     u32 count = 0;
 
     struct arena *tmp = ArenaPushScratch();
-    for (u32 si = low; si < high; ++si)
+    for (u64 block = low; block < high; ++block)
     {
-        const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + si;
-        if (!ds_PoolSlotAllocated(sensor))
+        struct ds_BitBlock it = ds_BitBlockInit(pipeline->sensor_usage_set.bits[block], block);
+        while (ds_BitBlockHasNext(&it))
         {
-            continue;
-        }
-
-        const struct ds_Shape *shape = pipeline->shape_pool.buf + sensor->shape;
-        const struct aabb *box = &pipeline->bvh[ ds_ShapeMotion(shape) ].pool.buf[shape->proxy].bbox;
-        for (u32 m = 0; m < 3; ++m)
-        {
-            ArenaPushRecord(tmp);
-            const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + m, box);
-            for (u32 h = 0; h < hits.length; ++h)
+            const u32 si = (u32) ds_BitBlockNext(&it);
+            const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + si;
+            const struct ds_Shape *shape = pipeline->shape_pool.buf + sensor->shape;
+            const struct aabb *box = &pipeline->bvh[ ds_ShapeMotion(shape) ].pool.buf[shape->proxy].bbox;
+            for (u32 m = 0; m < 3; ++m)
             {
-                const u32 vi = hits.buf[h];
-                const struct ds_Shape *visitor = pipeline->shape_pool.buf + vi;
-                if (!(visitor->flags & DS_SHAPE_SENSOR_DETECTABLE) || visitor->body == shape->body)
+                ArenaPushRecord(tmp);
+                const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + m, box);
+                for (u32 h = 0; h < hits.length; ++h)
                 {
-                    continue;
-                }
-
-                //TODO the mesh overlap tests (c_Mesh*Test) are not implemented
-                if (shape->cshape_type == C_SHAPE_TRI_MESH || visitor->cshape_type == C_SHAPE_TRI_MESH)
-                {
-                    continue;
-                }
-
-                if (!ds_ShapeTest(pipeline, shape, visitor))
-                {
-                    continue;
-                }
-
-                const u32 pair = ds_SensorShapePairLookup(pipeline, ds_SensorPairKeyInit(si, visitor->id.val)).index;
-                if (pair != U32_MAX)
-                {
-                    ds_BitSetSet(touched, pair, 1);
-                }
-                else
-                {
-                    if (count == arr.len)
+                    const u32 vi = hits.buf[h];
+                    const struct ds_Shape *visitor = pipeline->shape_pool.buf + vi;
+                    if (!(visitor->flags & DS_SHAPE_SENSOR_DETECTABLE) || visitor->body == shape->body)
                     {
-                        Log(T_SYSTEM, S_FATAL, "Out of memory in %s\n", __func__);
-                        FatalCleanupAndExit();
+                        continue;
                     }
 
-                    candidate[count] = (struct ds_SensorCandidate) { .sensor = si, .shape = vi };
-                    count += 1;
+                    //TODO the mesh overlap tests (c_Mesh*Test) are not implemented
+                    if (shape->cshape_type == C_SHAPE_TRI_MESH || visitor->cshape_type == C_SHAPE_TRI_MESH)
+                    {
+                        continue;
+                    }
+
+                    if (!ds_ShapeTest(pipeline, shape, visitor))
+                    {
+                        continue;
+                    }
+
+                    const u32 pair = ds_SensorShapePairLookup(pipeline, ds_SensorPairKeyInit(si, visitor->id.val)).index;
+                    if (pair != U32_MAX)
+                    {
+                        ds_BitSetSet(touched, pair, 1);
+                    }
+                    else
+                    {
+                        if (count == arr.len)
+                        {
+                            Log(T_SYSTEM, S_FATAL, "Out of memory in %s\n", __func__);
+                            FatalCleanupAndExit();
+                        }
+
+                        candidate[count] = (struct ds_SensorCandidate) { .sensor = si, .shape = vi };
+                        count += 1;
+                    }
                 }
+                ArenaPopRecord(tmp);
             }
-            ArenaPopRecord(tmp);
         }
     }
     ArenaPopScratch();
@@ -268,42 +263,101 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
     return candidate;
 }
 
-void ds_SensorPhase(struct ds_Dynamics *pipeline)
+u32 ds_SensorJobPhaseDispatch(const ds_JobId job_id)
 {
     ProfZone;
 
+    struct ds_SensorJobPhase *phase = (struct ds_SensorJobPhase *) g_scheduler->phase;
+    struct ds_ParallelForChain *chain = &phase->pf;
+    struct ds_ParallelFor *pf = chain->parallel_for + 0;
+    struct ds_SensorJob *job = phase->job + ds_JobIdIndex(job_id);
+    const struct ds_Dynamics *pipeline = phase->pipeline;
+    u32 low, high;
+
+    struct arena *frame = g_dynamics_worker[ ds_ThreadSelfIndex() ].frame;
+    job->touched = ds_BitSetAlloc(frame, pipeline->sensor_shape_pair_usage_set.bit_count, 0, NOT_GROWABLE);
+
+    ds_ParallelFor(pf, range_index)
+    {
+        ProfZoneNamed("Sensor Block");
+
+        ds_ParallelForRange(&low, &high, pf, range_index);
+        struct ds_SensorRange *range = phase->range + range_index;
+        range->candidate = ds_SensorSearchRange(frame, &range->count, &job->touched, pipeline, low, high);
+
+        ProfZoneEnd;
+    }
+
+    ProfZoneEnd;
+
+    return U32_MAX;
+}
+
+void ds_SensorPhase(struct ds_Dynamics *pipeline)
+{
     if (pipeline->sensor_pool.count)
     {
+        ProfZoneNamed("JobPhase(Sensor)");
+
+        struct ds_SensorJobPhase *phase = pipeline->runtime.sensor_phase;
         struct arena *mem = pipeline->runtime.mem_tick;
         ArenaPushRecord(mem);
 
-        struct ds_BitSet touched = ds_BitSetAlloc(mem, pipeline->sensor_shape_pair_usage_set.bit_count, 0, NOT_GROWABLE);
-        u32 candidate_count;
-        const struct ds_SensorCandidate *candidate = ds_SensorSearchRange(mem, &candidate_count, &touched, pipeline, 0, pipeline->sensor_pool.count_max);
+        ds_JobPhaseBegin(&phase->phase);
 
-        /* touched becomes the stale set: the pairs in use that were not found again */
-        for (u64 b = 0; b < touched.block_count; ++b)
+        phase->pipeline = pipeline;
+        phase->pf = ds_ParallelForChainAlloc(mem, 1);
+        ds_ParallelForInit(phase->pf.parallel_for, (u32) pipeline->sensor_usage_set.block_count, 1);
+        phase->range = ArenaPush(mem, phase->pf.parallel_for->range_count*sizeof(struct ds_SensorRange));
+        phase->job_count = g_scheduler->worker_count;
+        phase->job = ArenaPushAlignedZero(mem, phase->job_count*sizeof(struct ds_SensorJob), DS_CACHE_LINE);
+
+        ds_JobPhaseReserve(&phase->phase, SENSOR_JOB, phase->job_count);
+        for (u32 i = 0; i < phase->job_count; ++i)
         {
-            touched.bits[b] = pipeline->sensor_shape_pair_usage_set.bits[b] & ~touched.bits[b];
+            ds_WSDequePushBottom(g_scheduler->seed_deque, ds_JobIdInit(SENSOR_JOB, i));
         }
 
-        /* adds before removals: a body pair lives on when one of its shapes leaves as another enters */
-        for (u32 i = 0; i < candidate_count; ++i)
+        AtomicStoreRlx32(&g_scheduler->a_seeds_remaining, phase->job_count);
+        ds_JobPhaseAddFetchRemaining(&phase->phase, phase->job_count);
+        ds_WSDequePublish(g_scheduler->seed_deque);
+        for (u32 i = 1; i < g_scheduler->worker_count; ++i)
         {
-            ds_SensorShapePairAdd(pipeline, candidate[i].sensor, candidate[i].shape);
+            SemaphorePost(&g_scheduler->jobs_are_available);
         }
 
-        for (u64 b = 0; b < touched.block_count; ++b)
+        ds_MasterRunAvailableJobs();
+
+        ds_JobPhaseEnd();
+
+        /* in use and touched by no job: removed */
+        for (u64 bi = 0; bi < pipeline->sensor_shape_pair_usage_set.block_count; ++bi)
         {
-            struct ds_BitBlock it = ds_BitBlockInit(touched.bits[b], b);
+            u64 block = phase->job[0].touched.bits[bi];
+            for (u32 ji = 1; ji < phase->job_count; ++ji)
+            {
+                block |= phase->job[ji].touched.bits[bi];
+            }
+
+            struct ds_BitBlock it = ds_BitBlockInit(pipeline->sensor_shape_pair_usage_set.bits[bi] & ~block, bi);
             while (ds_BitBlockHasNext(&it))
             {
                 ds_SensorShapePairRemove(pipeline, (u32) ds_BitBlockNext(&it));
             }
         }
 
-        ArenaPopRecord(mem);
-    }
+        /* the new pairs, in range order */
+        for (u32 r = 0; r < phase->pf.parallel_for->range_count; ++r)
+        {
+            const struct ds_SensorRange *range = phase->range + r;
+            for (u32 i = 0; i < range->count; ++i)
+            {
+                ds_SensorShapePairAdd(pipeline, range->candidate[i].sensor, range->candidate[i].shape);
+            }
+        }
 
-    ProfZoneEnd;
+        ArenaPopRecord(mem);
+
+        ProfZoneEnd;
+    }
 }
