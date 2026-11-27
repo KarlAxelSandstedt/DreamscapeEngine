@@ -41,29 +41,173 @@ ds_Array(ds_SensorData) ds_SensorFetchShapeData(struct arena *mem, const struct 
     return (ds_Array(ds_SensorData)) { .buf = NULL, .length = 0, .base = U32_MAX };
 }
 
-struct slot ds_SensorShapePairAdd(struct ds_Dynamics *pipeline, const u32 sensor, const u32 shape)
+struct ds_SensorPairKey ds_SensorPairKeyInit(const u32 sensor, const u64 visitor)
 {
-    return (struct slot) { .address = NULL, .index = U32_MAX };
+    return (struct ds_SensorPairKey) { .visitor = visitor, .sensor = sensor };
 }
 
-void ds_SensorShapePairRemove(struct ds_Dynamics *pipeline, const u32 shape_pair)
+u32 ds_SensorPairKeyHash(const struct ds_SensorPairKey key)
 {
+    /* the fields as two words: the struct's own bytes include its padding */
+    const u64 words[2] = { key.visitor, key.sensor };
+    return (u32) XXH3_64bits(words, sizeof(words));
 }
 
-struct slot ds_SensorBodyPairAdd(struct ds_Dynamics *pipeline, const u32 sensor, const u32 body)
+struct slot ds_SensorBodyPairLookup(const struct ds_Dynamics *pipeline, const struct ds_SensorPairKey key)
 {
-    return (struct slot) { .address = NULL, .index = U32_MAX };
+    struct slot slot = { .address = NULL, .index = U32_MAX };
+    const u32 hash = ds_SensorPairKeyHash(key);
+    for (u32 i = ds_HashMapFirst(&pipeline->sensor_body_pair_map, hash); i != HASH_NULL; i = ds_HashMapNext(&pipeline->sensor_body_pair_map, i))
+    {
+        struct ds_SensorBodyPair *pair = pipeline->sensor_body_pair_pool.buf + i;
+        if (pair->sensor == key.sensor && pair->body.val == key.visitor)
+        {
+            slot.address = pair;
+            slot.index = i;
+            break;
+        }
+    }
+
+    return slot;
 }
 
-void ds_SensorBodyPairRemove(struct ds_Dynamics *pipeline, const u32 body_pair)
+struct slot ds_SensorBodyPairAdd(struct ds_Dynamics *pipeline, const u32 sensor_index, const u32 body_index)
 {
+    struct ds_Sensor *sensor = pipeline->sensor_pool.buf + sensor_index;
+    const struct ds_Body *body = pipeline->body_pool.buf + body_index;
+
+    const u32 old_max = pipeline->sensor_body_pair_pool.count_max;
+    const struct slot slot = ds_PoolAdd(pipeline->sensor_body_pair_pool);
+    struct ds_SensorBodyPair *pair = slot.address;
+    if (old_max != pipeline->sensor_body_pair_pool.count_max)
+    {
+        pair->generation = 0;
+    }
+    pair->generation += 1;
+
+    pair->ns_overlap_start = pipeline->frames_completed * pipeline->ns_tick;
+    pair->body = ds_BodyIdInit(body_index, body->generation);
+    pair->sensor = sensor_index;
+    DLLFlush(pair->shape_pair_list);
+    DLLAppend(sensor->body_pair_list, pipeline->sensor_body_pair_pool.buf, slot.index, sensor_body_pair);
+    ds_HashMapAdd(&pipeline->sensor_body_pair_map, ds_SensorPairKeyHash(ds_SensorPairKeyInit(sensor_index, pair->body.val)), slot.index);
+
+    return slot;
 }
 
-void ds_SensorPhase(struct ds_Dynamics *pipeline)
+void ds_SensorBodyPairRemove(struct ds_Dynamics *pipeline, const u32 body_pair_index)
 {
-    ProfZone;
+    struct ds_SensorBodyPair *pair = pipeline->sensor_body_pair_pool.buf + body_pair_index;
+    struct ds_Sensor *sensor = pipeline->sensor_pool.buf + pair->sensor;
+    ds_Assert(pair->shape_pair_list.count == 0);
 
-    for (u32 si = 0; si < pipeline->sensor_pool.count_max; ++si)
+    DLLRemove(sensor->body_pair_list, pipeline->sensor_body_pair_pool.buf, body_pair_index, sensor_body_pair);
+    ds_HashMapRemove(&pipeline->sensor_body_pair_map, ds_SensorPairKeyHash(ds_SensorPairKeyInit(pair->sensor, pair->body.val)), body_pair_index);
+    ds_PoolRemove(pipeline->sensor_body_pair_pool, body_pair_index);
+}
+
+struct slot ds_SensorShapePairLookup(const struct ds_Dynamics *pipeline, const struct ds_SensorPairKey key)
+{
+    struct slot slot = { .address = NULL, .index = U32_MAX };
+    const u32 hash = ds_SensorPairKeyHash(key);
+    for (u32 i = ds_HashMapFirst(&pipeline->sensor_shape_pair_map, hash); i != HASH_NULL; i = ds_HashMapNext(&pipeline->sensor_shape_pair_map, i))
+    {
+        struct ds_SensorShapePair *pair = pipeline->sensor_shape_pair_pool.buf + i;
+        if (pair->sensor == key.sensor && pair->shape.val == key.visitor)
+        {
+            slot.address = pair;
+            slot.index = i;
+            break;
+        }
+    }
+
+    return slot;
+}
+
+struct slot ds_SensorShapePairAdd(struct ds_Dynamics *pipeline, const u32 sensor_index, const u32 shape_index)
+{
+    struct ds_Sensor *sensor = pipeline->sensor_pool.buf + sensor_index;
+    const struct ds_Shape *visitor = pipeline->shape_pool.buf + shape_index;
+    const struct ds_Body *visitor_body = pipeline->body_pool.buf + visitor->body;
+
+    const ds_BodyId body_id = ds_BodyIdInit(visitor->body, visitor_body->generation);
+    u32 body_pair_index = ds_SensorBodyPairLookup(pipeline, ds_SensorPairKeyInit(sensor_index, body_id.val)).index;
+    if (body_pair_index == U32_MAX)
+    {
+        body_pair_index = ds_SensorBodyPairAdd(pipeline, sensor_index, visitor->body).index;
+    }
+
+    /* after the add: it may move the body pair pool */
+    struct ds_SensorBodyPair *body_pair = pipeline->sensor_body_pair_pool.buf + body_pair_index;
+
+    const u32 old_max = pipeline->sensor_shape_pair_pool.count_max;
+    const struct slot slot = ds_PoolAdd(pipeline->sensor_shape_pair_pool);
+    struct ds_SensorShapePair *pair = slot.address;
+    if (old_max != pipeline->sensor_shape_pair_pool.count_max)
+    {
+        pair->generation = 0;
+    }
+    pair->generation += 1;
+
+    if (pipeline->sensor_shape_pair_usage_set.bit_count <= slot.index)
+    {
+        ds_BitSetIncreaseSize(&pipeline->sensor_shape_pair_usage_set, pipeline->sensor_shape_pair_usage_set.bit_count << 1, 0);
+    }
+    ds_BitSetSet(&pipeline->sensor_shape_pair_usage_set, slot.index, 1);
+
+    const u64 ns = pipeline->frames_completed * pipeline->ns_tick;
+    if (sensor->shape_pair_list.count == 0)
+    {
+        sensor->ns_overlap_start = ns;
+    }
+
+    pair->ns_overlap_start = ns;
+    pair->shape = visitor->id;
+    pair->sensor = sensor_index;
+    pair->body_pair = body_pair_index;
+    DLLAppend(sensor->shape_pair_list, pipeline->sensor_shape_pair_pool.buf, slot.index, sensor_shape_pair);
+    DLLAppend(body_pair->shape_pair_list, pipeline->sensor_shape_pair_pool.buf, slot.index, body_shape_pair);
+    ds_HashMapAdd(&pipeline->sensor_shape_pair_map, ds_SensorPairKeyHash(ds_SensorPairKeyInit(sensor_index, pair->shape.val)), slot.index);
+
+    return slot;
+}
+
+void ds_SensorShapePairRemove(struct ds_Dynamics *pipeline, const u32 shape_pair_index)
+{
+    struct ds_SensorShapePair *pair = pipeline->sensor_shape_pair_pool.buf + shape_pair_index;
+    struct ds_Sensor *sensor = pipeline->sensor_pool.buf + pair->sensor;
+    struct ds_SensorBodyPair *body_pair = pipeline->sensor_body_pair_pool.buf + pair->body_pair;
+
+    DLLRemove(sensor->shape_pair_list, pipeline->sensor_shape_pair_pool.buf, shape_pair_index, sensor_shape_pair);
+    DLLRemove(body_pair->shape_pair_list, pipeline->sensor_shape_pair_pool.buf, shape_pair_index, body_shape_pair);
+    if (body_pair->shape_pair_list.count == 0)
+    {
+        ds_SensorBodyPairRemove(pipeline, pair->body_pair);
+    }
+
+    ds_HashMapRemove(&pipeline->sensor_shape_pair_map, ds_SensorPairKeyHash(ds_SensorPairKeyInit(pair->sensor, pair->shape.val)), shape_pair_index);
+    ds_BitSetSet(&pipeline->sensor_shape_pair_usage_set, shape_pair_index, 0);
+    ds_PoolRemove(pipeline->sensor_shape_pair_pool, shape_pair_index);
+}
+
+struct ds_SensorCandidate
+{
+    u32 sensor;
+    u32 shape;
+};
+
+/*
+ * The sensors in slots [low, high): the pairs found again get their bit in touched; the overlaps without a pair
+ * are pushed on mem, in sensor order, and returned with their count. Reads the pipeline only.
+ */
+static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *candidate_count, struct ds_BitSet *touched, const struct ds_Dynamics *pipeline, const u32 low, const u32 high)
+{
+    struct memArray arr = ArenaPushAlignedAll(mem, sizeof(struct ds_SensorCandidate), sizeof(u32));
+    struct ds_SensorCandidate *candidate = arr.addr;
+    u32 count = 0;
+
+    struct arena *tmp = ArenaPushScratch();
+    for (u32 si = low; si < high; ++si)
     {
         const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + si;
         if (!ds_PoolSlotAllocated(sensor))
@@ -71,13 +215,94 @@ void ds_SensorPhase(struct ds_Dynamics *pipeline)
             continue;
         }
 
-        /* candidates: per tree, the shapes whose proxy overlaps the proxy of shape_pool.buf[sensor->shape] */
+        const struct ds_Shape *shape = pipeline->shape_pool.buf + sensor->shape;
+        const struct aabb *box = &pipeline->bvh[ ds_ShapeMotion(shape) ].pool.buf[shape->proxy].bbox;
         for (u32 m = 0; m < 3; ++m)
         {
-            /* per candidate i: shape_auxilliary_pool.buf[i].filter, then the overlap test */
+            ArenaPushRecord(tmp);
+            const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + m, box);
+            for (u32 h = 0; h < hits.length; ++h)
+            {
+                const u32 vi = hits.buf[h];
+                const struct ds_Shape *visitor = pipeline->shape_pool.buf + vi;
+                if (!(visitor->flags & DS_SHAPE_SENSOR_DETECTABLE) || visitor->body == shape->body)
+                {
+                    continue;
+                }
+
+                //TODO the mesh overlap tests (c_Mesh*Test) are not implemented
+                if (shape->cshape_type == C_SHAPE_TRI_MESH || visitor->cshape_type == C_SHAPE_TRI_MESH)
+                {
+                    continue;
+                }
+
+                if (!ds_ShapeTest(pipeline, shape, visitor))
+                {
+                    continue;
+                }
+
+                const u32 pair = ds_SensorShapePairLookup(pipeline, ds_SensorPairKeyInit(si, visitor->id.val)).index;
+                if (pair != U32_MAX)
+                {
+                    ds_BitSetSet(touched, pair, 1);
+                }
+                else
+                {
+                    if (count == arr.len)
+                    {
+                        Log(T_SYSTEM, S_FATAL, "Out of memory in %s\n", __func__);
+                        FatalCleanupAndExit();
+                    }
+
+                    candidate[count] = (struct ds_SensorCandidate) { .sensor = si, .shape = vi };
+                    count += 1;
+                }
+            }
+            ArenaPopRecord(tmp);
+        }
+    }
+    ArenaPopScratch();
+
+    ArenaPopPacked(mem, sizeof(struct ds_SensorCandidate)*(arr.len - count));
+    *candidate_count = count;
+    return candidate;
+}
+
+void ds_SensorPhase(struct ds_Dynamics *pipeline)
+{
+    ProfZone;
+
+    if (pipeline->sensor_pool.count)
+    {
+        struct arena *mem = pipeline->runtime.mem_tick;
+        ArenaPushRecord(mem);
+
+        struct ds_BitSet touched = ds_BitSetAlloc(mem, pipeline->sensor_shape_pair_usage_set.bit_count, 0, NOT_GROWABLE);
+        u32 candidate_count;
+        const struct ds_SensorCandidate *candidate = ds_SensorSearchRange(mem, &candidate_count, &touched, pipeline, 0, pipeline->sensor_pool.count_max);
+
+        /* touched becomes the stale set: the pairs in use that were not found again */
+        for (u64 b = 0; b < touched.block_count; ++b)
+        {
+            touched.bits[b] = pipeline->sensor_shape_pair_usage_set.bits[b] & ~touched.bits[b];
         }
 
-        /* sensor->shape_pair_list against the candidates kept: ds_SensorShapePairAdd, ds_SensorShapePairRemove */
+        /* adds before removals: a body pair lives on when one of its shapes leaves as another enters */
+        for (u32 i = 0; i < candidate_count; ++i)
+        {
+            ds_SensorShapePairAdd(pipeline, candidate[i].sensor, candidate[i].shape);
+        }
+
+        for (u64 b = 0; b < touched.block_count; ++b)
+        {
+            struct ds_BitBlock it = ds_BitBlockInit(touched.bits[b], b);
+            while (ds_BitBlockHasNext(&it))
+            {
+                ds_SensorShapePairRemove(pipeline, (u32) ds_BitBlockNext(&it));
+            }
+        }
+
+        ArenaPopRecord(mem);
     }
 
     ProfZoneEnd;

@@ -649,7 +649,42 @@ static u32 SnapshotTestEqual(const struct ds_Dynamics *a, const struct ds_Dynami
             return 0;
         }
 
-        if (ds_PoolSlotAllocated(sensor_a) && (sensor_a->flags != sensor_b->flags || sensor_a->shape != sensor_b->shape || sensor_a->ns_overlap_start != sensor_b->ns_overlap_start))
+        if (ds_PoolSlotAllocated(sensor_a) && (sensor_a->flags != sensor_b->flags || sensor_a->shape != sensor_b->shape || sensor_a->ns_overlap_start != sensor_b->ns_overlap_start || sensor_a->shape_pair_list.count != sensor_b->shape_pair_list.count || sensor_a->body_pair_list.count != sensor_b->body_pair_list.count))
+        {
+            return 0;
+        }
+    }
+
+    if (a->sensor_shape_pair_pool.count_max != b->sensor_shape_pair_pool.count_max || a->sensor_body_pair_pool.count_max != b->sensor_body_pair_pool.count_max)
+    {
+        return 0;
+    }
+
+    for (u32 i = 0; i < a->sensor_shape_pair_pool.count_max; ++i)
+    {
+        const struct ds_SensorShapePair *pair_a = a->sensor_shape_pair_pool.buf + i;
+        const struct ds_SensorShapePair *pair_b = b->sensor_shape_pair_pool.buf + i;
+        if (ds_PoolSlotAllocated(pair_a) != ds_PoolSlotAllocated(pair_b))
+        {
+            return 0;
+        }
+
+        if (ds_PoolSlotAllocated(pair_a) && (pair_a->sensor != pair_b->sensor || !ds_ShapeIdEqual(pair_a->shape, pair_b->shape) || pair_a->body_pair != pair_b->body_pair || pair_a->generation != pair_b->generation || pair_a->ns_overlap_start != pair_b->ns_overlap_start))
+        {
+            return 0;
+        }
+    }
+
+    for (u32 i = 0; i < a->sensor_body_pair_pool.count_max; ++i)
+    {
+        const struct ds_SensorBodyPair *pair_a = a->sensor_body_pair_pool.buf + i;
+        const struct ds_SensorBodyPair *pair_b = b->sensor_body_pair_pool.buf + i;
+        if (ds_PoolSlotAllocated(pair_a) != ds_PoolSlotAllocated(pair_b))
+        {
+            return 0;
+        }
+
+        if (ds_PoolSlotAllocated(pair_a) && (pair_a->sensor != pair_b->sensor || !ds_BodyIdEqual(pair_a->body, pair_b->body) || pair_a->generation != pair_b->generation || pair_a->ns_overlap_start != pair_b->ns_overlap_start || pair_a->shape_pair_list.count != pair_b->shape_pair_list.count))
         {
             return 0;
         }
@@ -1672,6 +1707,253 @@ static struct test_Output DynamicsSensorTest(struct test_Environment *env)
 	struct test_Output output = { .success = 1, .id = __func__ };
 
     TEST_TRUE(SensorTestRun());
+
+	return output;
+}
+
+/* Add a body of the given motion at dynamics_test_origin[0] + position with one box shape per local offset */
+static ds_BodyId SensorPhaseTestBodyAdd(ds_ShapeId *shape, struct ds_Dynamics *pipeline, const u32 motion, const struct ds_ShapePrefab *prefab, const v3 position, const v3 *offset, const u32 offset_count)
+{
+    const struct ds_BodyPrefab body_prefab = { .motion = motion };
+    const ds_TransformWorld t_world = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(position)) };
+    const ds_BodyId body = ds_BodyAdd(pipeline, &body_prefab, &t_world, DS_EXTERNAL_ID_NULL);
+    for (u32 i = 0; i < offset_count; ++i)
+    {
+        const ds_Transform t_local = { .rotation = QIdentity(), .position = offset[i] };
+        shape[i] = ds_ShapeAdd(pipeline, prefab, &t_local, body, DS_EXTERNAL_ID_NULL);
+    }
+
+    return body;
+}
+
+static void SensorPhaseTestTickTo(struct ds_Dynamics *pipeline, const u64 frame)
+{
+    while (pipeline->frames_completed < frame)
+    {
+        SnapshotTestTick(pipeline);
+    }
+}
+
+/*
+ * The sensor phase (ds_SensorPhase), with static and kinematic bodies only (a sensor shape still collides with a
+ * dynamic body). Two static sensor boxes of half width 1 on the x axis, 10 m apart in z; all visitors are boxes of
+ * half width 0.5 moving along +x at 2 m/s (1/30 m per tick).
+ *   lane 1: a static detectable box and a static box without the flag inside the sensor; a kinematic body whose
+ *           shapes at x -0.6 and +0.6 enter at ticks 93 and 57 and leave at 183 and 147.
+ *   lane 2: a kinematic body whose shapes are 3 m apart and placed half a tick's travel off the sensor's faces, so
+ *           that the front one is in and the back one out at tick 149, and the reverse at tick 150: they swap within
+ *           one tick, with 1.67 cm to spare on either side.
+ * Checked: only detectable shapes of other bodies get pairs; the pairs, their body pairs and their start times at
+ * sampled ticks; a visitor removed between ticks and replaced in its slots is a new pair under its new id; the
+ * body pair of lane 2 is one and the same from the first shape's entry to the last one's exit, across the swap
+ * (it would end and begin again if the phase removed pairs before it added them); a snapshot taken
+ * before the entries gives the same pairs, tick for tick, in a restored copy (the pairs then made reuse the slots
+ * freed by the replacement); removing a sensor removes its pairs.
+ */
+static u32 SensorPhaseTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 128*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = 1;
+
+    const struct c_Shape zone_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(1.0f, 1.0f, 1.0f)) };
+    const struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.5f, 0.5f, 0.5f)) };
+    const u32 zone_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("phase_zone"), &zone_src).index;
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("phase_box"), &box_src).index;
+    const struct ds_ShapePrefab zone_prefab = { .cshape = zone_cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR };
+    const struct ds_ShapePrefab detectable_prefab = { .cshape = box_cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR_DETECTABLE };
+    const struct ds_ShapePrefab plain_prefab = { .cshape = box_cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
+    const v3 centre = V3Zero();
+    const v3 lane1_offset[2] = { V3(-0.6f, 0.0f, 0.0f), V3(0.6f, 0.0f, 0.0f) };
+    const v3 lane2_offset[2] = { V3(1.5167f, 0.0f, 0.0f), V3(-1.4833f, 0.0f, 0.0f) };
+
+    ds_ShapeId zone_shape[2];
+    ds_ShapeId resident_shape;
+    ds_ShapeId plain_shape;
+    ds_ShapeId lane1_shape[2];
+    ds_ShapeId lane2_shape[2];
+    const ds_BodyId zone1 = SensorPhaseTestBodyAdd(zone_shape + 0, &pipeline, DS_MOTION_STATIC, &zone_prefab, V3(0.0f, 1.0f, 0.0f), &centre, 1);
+    SensorPhaseTestBodyAdd(zone_shape + 1, &pipeline, DS_MOTION_STATIC, &zone_prefab, V3(0.0f, 1.0f, 10.0f), &centre, 1);
+    ds_BodyId resident = SensorPhaseTestBodyAdd(&resident_shape, &pipeline, DS_MOTION_STATIC, &detectable_prefab, V3(0.0f, 1.0f, 0.0f), &centre, 1);
+    SensorPhaseTestBodyAdd(&plain_shape, &pipeline, DS_MOTION_STATIC, &plain_prefab, V3(0.0f, 1.0f, 0.3f), &centre, 1);
+    const ds_BodyId lane1 = SensorPhaseTestBodyAdd(lane1_shape, &pipeline, DS_MOTION_KINEMATIC, &detectable_prefab, V3(-4.0f, 1.0f, 0.0f), lane1_offset, 2);
+    const ds_BodyId lane2 = SensorPhaseTestBodyAdd(lane2_shape, &pipeline, DS_MOTION_KINEMATIC, &detectable_prefab, V3(-5.0f, 1.0f, 10.0f), lane2_offset, 2);
+    ds_BodyVelocitySet(&pipeline, lane1, V3(2.0f, 0.0f, 0.0f), V3Zero());
+    ds_BodyVelocitySet(&pipeline, lane2, V3(2.0f, 0.0f, 0.0f), V3Zero());
+    const u32 sensor1 = ds_SensorLookup(&pipeline, zone_shape[0]).index;
+    const u32 sensor2 = ds_SensorLookup(&pipeline, zone_shape[1]).index;
+    const u64 ns_tick = pipeline.ns_tick;
+
+    /* tick 5: the resident only, since the first tick; the box without the flag has no pair */
+    SensorPhaseTestTickTo(&pipeline, 5);
+    const struct ds_SensorShapePair *resident_pair = ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, resident_shape.val)).address;
+    if (pipeline.sensor_shape_pair_pool.count != 1 || pipeline.sensor_body_pair_pool.count != 1 || !resident_pair || resident_pair->ns_overlap_start != ns_tick || ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, plain_shape.val)).address)
+    {
+        fprintf(stdout, "    tick 5: %u shape pairs, %u body pairs, the resident's pair %u (start %llu ns, a tick is %llu), a pair for the box without the flag %u\n", pipeline.sensor_shape_pair_pool.count, pipeline.sensor_body_pair_pool.count, resident_pair != NULL, (unsigned long long) ((resident_pair) ? resident_pair->ns_overlap_start : 0), (unsigned long long) ns_tick, ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, plain_shape.val)).address != NULL);
+        success = 0;
+    }
+
+    /* tick 20: the resident is removed and another body takes its slots; the next phase ends the old pair and makes a new one */
+    SensorPhaseTestTickTo(&pipeline, 20);
+    const ds_ShapeId removed_shape = resident_shape;
+    ds_BodyRemove(&mem, &pipeline, resident);
+    resident = SensorPhaseTestBodyAdd(&resident_shape, &pipeline, DS_MOTION_STATIC, &detectable_prefab, V3(0.0f, 1.0f, 0.0f), &centre, 1);
+    SensorPhaseTestTickTo(&pipeline, 21);
+    resident_pair = ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, resident_shape.val)).address;
+    if (ds_ShapeIdIndex(removed_shape) != ds_ShapeIdIndex(resident_shape) || ds_ShapeIdEqual(removed_shape, resident_shape) || ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, removed_shape.val)).address || !resident_pair || resident_pair->ns_overlap_start != 21*ns_tick || pipeline.sensor_shape_pair_pool.count != 1 || pipeline.sensor_body_pair_pool.count != 1)
+    {
+        fprintf(stdout, "    tick 21: the replaced visitor: shape slot %u then %u, a pair under the old id %u, under the new id %u, %u shape pairs, %u body pairs\n", ds_ShapeIdIndex(removed_shape), ds_ShapeIdIndex(resident_shape), ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, removed_shape.val)).address != NULL, resident_pair != NULL, pipeline.sensor_shape_pair_pool.count, pipeline.sensor_body_pair_pool.count);
+        success = 0;
+    }
+
+    /* tick 50: a snapshot; the copy then makes the same pairs as the original, tick for tick */
+    SensorPhaseTestTickTo(&pipeline, 50);
+    const u64 size = ds_DynamicsSerializeSize(&pipeline);
+    struct SS snap = SSAlloc(&mem, size);
+    ds_DynamicsSerialize(&snap, &pipeline);
+    snap.bit_index = 0;
+    struct ds_Dynamics copy;
+    if (!ds_DynamicsTryDeserialize(&mem, &snap, &copy, &external))
+    {
+        fprintf(stdout, "    tick 50: the snapshot did not restore\n");
+        success = 0;
+    }
+    else
+    {
+        u32 differs = (SnapshotTestEqual(&copy, &pipeline)) ? 0 : 50;
+        while (pipeline.frames_completed < 75)
+        {
+            SnapshotTestTick(&pipeline);
+            SnapshotTestTick(&copy);
+            if (!differs && !SnapshotTestEqual(&copy, &pipeline))
+            {
+                differs = (u32) pipeline.frames_completed;
+            }
+        }
+
+        if (differs || copy.sensor_shape_pair_pool.count != 3 || copy.sensor_body_pair_pool.count != 3)
+        {
+            fprintf(stdout, "    the copy: differs from the original at tick %u (0: never), %u shape pairs and %u body pairs at tick 75\n", differs, copy.sensor_shape_pair_pool.count, copy.sensor_body_pair_pool.count);
+            success = 0;
+        }
+
+        ds_DynamicsDealloc(&copy);
+        ds_DynamicsConfigPush(&pipeline);
+    }
+
+    /* tick 75: the front shapes of both lanes are in */
+    const struct slot lane2_first = ds_SensorBodyPairLookup(&pipeline, ds_SensorPairKeyInit(sensor2, lane2.val));
+    const struct ds_SensorBodyPair lane2_body_pair = (lane2_first.address) ? *((const struct ds_SensorBodyPair *) lane2_first.address) : (struct ds_SensorBodyPair) { 0 };
+    const u32 front_in = ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, lane1_shape[1].val)).address && !ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, lane1_shape[0].val)).address && ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor2, lane2_shape[0].val)).address && !ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor2, lane2_shape[1].val)).address;
+    if (pipeline.sensor_shape_pair_pool.count != 3 || pipeline.sensor_body_pair_pool.count != 3 || !front_in || !lane2_first.address)
+    {
+        fprintf(stdout, "    tick 75: %u shape pairs, %u body pairs, the front shapes in and the back ones out %u, lane 2's body pair %u\n", pipeline.sensor_shape_pair_pool.count, pipeline.sensor_body_pair_pool.count, front_in, lane2_first.address != NULL);
+        success = 0;
+    }
+
+    /* ticks 76 to 230: lane 2's body pair stays the one made at the first entry, also when its shapes swap */
+    u32 lane2_broken = 0;
+    u32 lane2_swapped = 0;
+    u32 lane2_both = 0;
+    u32 lane2_neither = 0;
+    while (pipeline.frames_completed < 230)
+    {
+        SnapshotTestTick(&pipeline);
+        const struct slot now = ds_SensorBodyPairLookup(&pipeline, ds_SensorPairKeyInit(sensor2, lane2.val));
+        const struct ds_SensorBodyPair *pair = now.address;
+        if (!lane2_broken && (!pair || now.index != lane2_first.index || pair->generation != lane2_body_pair.generation || pair->ns_overlap_start != lane2_body_pair.ns_overlap_start))
+        {
+            lane2_broken = (u32) pipeline.frames_completed;
+        }
+
+        const u32 front_pair = ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor2, lane2_shape[0].val)).address != NULL;
+        const u32 back_pair = ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor2, lane2_shape[1].val)).address != NULL;
+        if (!lane2_swapped && !front_pair && back_pair)
+        {
+            lane2_swapped = (u32) pipeline.frames_completed;
+        }
+
+        if (!lane2_both && front_pair && back_pair)
+        {
+            lane2_both = (u32) pipeline.frames_completed;
+        }
+
+        if (!lane2_neither && !front_pair && !back_pair)
+        {
+            lane2_neither = (u32) pipeline.frames_completed;
+        }
+
+        if (pipeline.frames_completed == 110)
+        {
+            /* both shapes of lane 1 are in: one body pair with two shape pairs, as old as the first shape's pair */
+            const struct ds_SensorBodyPair *lane1_pair = ds_SensorBodyPairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, lane1.val)).address;
+            const struct ds_SensorShapePair *front = ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, lane1_shape[1].val)).address;
+            const struct ds_SensorShapePair *back = ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, lane1_shape[0].val)).address;
+            if (pipeline.sensor_shape_pair_pool.count != 4 || pipeline.sensor_body_pair_pool.count != 3 || !lane1_pair || !front || !back || lane1_pair->shape_pair_list.count != 2 || lane1_pair->ns_overlap_start != front->ns_overlap_start || back->ns_overlap_start <= front->ns_overlap_start)
+            {
+                fprintf(stdout, "    tick 110: %u shape pairs, %u body pairs, lane 1's body pair %u with its two shape pairs %u %u\n", pipeline.sensor_shape_pair_pool.count, pipeline.sensor_body_pair_pool.count, lane1_pair != NULL, front != NULL, back != NULL);
+                success = 0;
+            }
+        }
+
+        if (pipeline.frames_completed == 165)
+        {
+            /* lane 1's front shape has left, its body pair goes on with the back one; lane 2 has swapped */
+            const struct ds_SensorBodyPair *lane1_pair = ds_SensorBodyPairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, lane1.val)).address;
+            if (pipeline.sensor_shape_pair_pool.count != 3 || pipeline.sensor_body_pair_pool.count != 3 || !lane1_pair || lane1_pair->shape_pair_list.count != 1 || ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, lane1_shape[1].val)).address || !ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, lane1_shape[0].val)).address)
+            {
+                fprintf(stdout, "    tick 165: %u shape pairs, %u body pairs, lane 1's body pair %u\n", pipeline.sensor_shape_pair_pool.count, pipeline.sensor_body_pair_pool.count, lane1_pair != NULL);
+                success = 0;
+            }
+        }
+
+        if (pipeline.frames_completed == 200 && (pipeline.sensor_shape_pair_pool.count != 2 || pipeline.sensor_body_pair_pool.count != 2 || ds_SensorBodyPairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, lane1.val)).address))
+        {
+            fprintf(stdout, "    tick 200: %u shape pairs, %u body pairs, lane 1 still has a body pair %u\n", pipeline.sensor_shape_pair_pool.count, pipeline.sensor_body_pair_pool.count, ds_SensorBodyPairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, lane1.val)).address != NULL);
+            success = 0;
+        }
+    }
+
+    if (lane2_broken || lane2_swapped != 150 || lane2_both || lane2_neither)
+    {
+        fprintf(stdout, "    lane 2: its body pair changed at tick %u (0: never), its shapes swapped at tick %u (150 expected), both in at tick %u and neither in at tick %u (0: never)\n", lane2_broken, lane2_swapped, lane2_both, lane2_neither);
+        success = 0;
+    }
+
+    /* tick 250: lane 2 has left; the resident's pair is the only one */
+    SensorPhaseTestTickTo(&pipeline, 250);
+    if (pipeline.sensor_shape_pair_pool.count != 1 || pipeline.sensor_body_pair_pool.count != 1 || !ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, resident_shape.val)).address)
+    {
+        fprintf(stdout, "    tick 250: %u shape pairs, %u body pairs\n", pipeline.sensor_shape_pair_pool.count, pipeline.sensor_body_pair_pool.count);
+        success = 0;
+    }
+
+    /* the sensor goes: so do its pairs */
+    ds_BodyRemove(&mem, &pipeline, zone1);
+    if (pipeline.sensor_shape_pair_pool.count != 0 || pipeline.sensor_body_pair_pool.count != 0 || pipeline.sensor_pool.count != 1 || ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor1, resident_shape.val)).address)
+    {
+        fprintf(stdout, "    after the sensor's removal: %u shape pairs, %u body pairs, %u sensors\n", pipeline.sensor_shape_pair_pool.count, pipeline.sensor_body_pair_pool.count, pipeline.sensor_pool.count);
+        success = 0;
+    }
+
+    SensorPhaseTestTickTo(&pipeline, 252);
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* the sensor phase: pairs made, kept and removed (SensorPhaseTestRun) */
+static struct test_Output DynamicsSensorPhaseTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SensorPhaseTestRun());
 
 	return output;
 }
@@ -7191,6 +7473,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsExternalTest,
     DynamicsSnapshotReuseTest,
     DynamicsSensorTest,
+    DynamicsSensorPhaseTest,
     DynamicsSnapshotCacheMaxTest,
     DynamicsMeshArrayStatsTest,
     DynamicsShapeTest,

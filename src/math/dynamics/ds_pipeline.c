@@ -241,6 +241,9 @@ struct ds_Dynamics ds_DynamicsAlloc(const struct ds_DynamicsConfig *config, cons
 	ds_PoolAlloc(NULL, pipeline.sensor_pool, 256, GROWABLE);
 	ds_PoolAlloc(NULL, pipeline.sensor_body_pair_pool, 256, GROWABLE);
 	ds_PoolAlloc(NULL, pipeline.sensor_shape_pair_pool, 256, GROWABLE);
+    pipeline.sensor_body_pair_map = ds_HashMapAlloc(NULL, 8*initial_size, 8*initial_size, GROWABLE);
+    pipeline.sensor_shape_pair_map = ds_HashMapAlloc(NULL, 8*initial_size, 8*initial_size, GROWABLE);
+    pipeline.sensor_shape_pair_usage_set = ds_BitSetAlloc(NULL, 256, 0, GROWABLE);
     pipeline.shape_dynamic_usage_set = ds_BitSetAlloc(NULL, initial_size, 0, GROWABLE);
 	pipeline.bvh[DS_MOTION_DYNAMIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
 	pipeline.bvh[DS_MOTION_STATIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
@@ -312,6 +315,9 @@ void ds_DynamicsDealloc(struct ds_Dynamics *pipeline)
 	ds_PoolDealloc(pipeline->sensor_pool);
 	ds_PoolDealloc(pipeline->sensor_body_pair_pool);
 	ds_PoolDealloc(pipeline->sensor_shape_pair_pool);
+    ds_HashMapDealloc(&pipeline->sensor_body_pair_map);
+    ds_HashMapDealloc(&pipeline->sensor_shape_pair_map);
+    ds_BitSetDealloc(&pipeline->sensor_shape_pair_usage_set);
     ds_PoolDealloc(pipeline->joint_pool);
     ds_CPoolDealloc(pipeline->joint_external_pool);
     ds_CGraphDealloc(pipeline);
@@ -397,6 +403,9 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
 	ds_PoolFlush(pipeline->sensor_pool);
 	ds_PoolFlush(pipeline->sensor_body_pair_pool);
 	ds_PoolFlush(pipeline->sensor_shape_pair_pool);
+    ds_HashMapFlush(&pipeline->sensor_body_pair_map);
+    ds_HashMapFlush(&pipeline->sensor_shape_pair_map);
+    ds_BitSetClear(&pipeline->sensor_shape_pair_usage_set, 0);
 
 	ds_PoolFlush(pipeline->event_pool);
 	DLLFlush(pipeline->event_list);
@@ -432,10 +441,11 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
 
         if (ds_ShapeSensorCheck(shape))
         {
+            const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + shape->sensor;
             ds_Assert(shape->sensor < pipeline->sensor_pool.count_max);
-            ds_Assert(ds_PoolSlotAllocated(pipeline->sensor_pool.buf + shape->sensor));
-            ds_Assert(pipeline->sensor_pool.buf[shape->sensor].shape == i);
-            ds_Assert(pipeline->sensor_pool.buf[shape->sensor].flags == shape->flags);
+            ds_Assert(ds_PoolSlotAllocated(sensor));
+            ds_Assert(sensor->shape == i);
+            ds_Assert(sensor->flags == shape->flags);
             sensor_shape_count += 1;
         }
         else
@@ -444,6 +454,37 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
         }
     }
     ds_Assert(sensor_shape_count == pipeline->sensor_pool.count);
+
+    /* a shape pair in use is found through the map and names a live sensor and a body pair of that sensor */
+    for (u32 i = 0; i < pipeline->sensor_shape_pair_pool.count_max; ++i)
+    {
+        const struct ds_SensorShapePair *pair = pipeline->sensor_shape_pair_pool.buf + i;
+        if (!ds_PoolSlotAllocated(pair))
+        {
+            ds_Assert(ds_BitSetGet(&pipeline->sensor_shape_pair_usage_set, i) == 0);
+            continue;
+        }
+
+        ds_Assert(ds_BitSetGet(&pipeline->sensor_shape_pair_usage_set, i) == 1);
+        ds_Assert(ds_SensorShapePairLookup(pipeline, ds_SensorPairKeyInit(pair->sensor, pair->shape.val)).index == i);
+        ds_Assert(pair->sensor < pipeline->sensor_pool.count_max && ds_PoolSlotAllocated(pipeline->sensor_pool.buf + pair->sensor));
+        const struct ds_SensorBodyPair *body_pair = pipeline->sensor_body_pair_pool.buf + pair->body_pair;
+        ds_Assert(pair->body_pair < pipeline->sensor_body_pair_pool.count_max && ds_PoolSlotAllocated(body_pair));
+        ds_Assert(body_pair->sensor == pair->sensor);
+    }
+
+    /* a body pair holds at least one shape pair */
+    for (u32 i = 0; i < pipeline->sensor_body_pair_pool.count_max; ++i)
+    {
+        const struct ds_SensorBodyPair *pair = pipeline->sensor_body_pair_pool.buf + i;
+        if (!ds_PoolSlotAllocated(pair))
+        {
+            continue;
+        }
+
+        ds_Assert(pair->shape_pair_list.count > 0);
+        ds_Assert(ds_SensorBodyPairLookup(pipeline, ds_SensorPairKeyInit(pair->sensor, pair->body.val)).index == i);
+    }
 
     for (u32 i = 0; i < pipeline->solver_set_pool.count_max; ++i)
     {

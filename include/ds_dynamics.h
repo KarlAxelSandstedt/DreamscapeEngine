@@ -296,7 +296,8 @@ transform, ds_Body must also store its center of mass:
 */
 
 /* bits 0-1: the motion (DS_MOTION_MASK) */
-#define DS_SHAPE_SENSOR         ((u32) 1 << 2)
+#define DS_SHAPE_SENSOR             ((u32) 1 << 2)
+#define DS_SHAPE_SENSOR_DETECTABLE  ((u32) 1 << 3)
 
 #define ds_ShapeMotion(b)	    ((b)->flags & DS_MOTION_MASK)
 #define ds_ShapeStaticCheck(b)	(ds_ShapeMotion(b) == DS_MOTION_STATIC)
@@ -462,6 +463,7 @@ struct ds_SensorShapePair
     POOL_NODE;
     u32             generation;
     u32             sensor;
+    u32             body_pair;
     struct DLLNode  body_shape_pair;
     struct DLLNode  sensor_shape_pair;
 };
@@ -534,11 +536,24 @@ ds_Array(ds_SensorData) ds_SensorFetchShapeData(struct arena *mem, const struct 
 struct slot             ds_SensorLookup(const struct ds_Dynamics *pipeline, const ds_ShapeId sensor);
 
 /* INTERNAL */
+struct ds_SensorPairKey
+{
+    u64     visitor;    /* the visitor's id: a ds_ShapeId's or a ds_BodyId's val */
+    u32     sensor;     /* the sensor's pool index */
+};
+
+/* Return the key of (sensor pool index, visitor id) */
+struct ds_SensorPairKey ds_SensorPairKeyInit(const u32 sensor, const u64 visitor);
+/* Return a 32-bit hash of the key */
+u32                     ds_SensorPairKeyHash(const struct ds_SensorPairKey key);
+
 void                    ds_SensorPhase(struct ds_Dynamics *pipeline);
-struct slot             ds_SensorShapePairAdd(struct ds_Dynamics *pipeline, const u32 sensor, const u32 shape);
-void                    ds_SensorShapePairRemove(struct ds_Dynamics *pipeline, const u32 shape_pair);
-struct slot             ds_SensorBodyPairAdd(struct ds_Dynamics *pipeline, const u32 sensor, const u32 body);
-void                    ds_SensorBodyPairRemove(struct ds_Dynamics *pipeline, const u32 body_pair);
+struct slot             ds_SensorShapePairLookup(const struct ds_Dynamics *pipeline, const struct ds_SensorPairKey key);
+struct slot             ds_SensorShapePairAdd(struct ds_Dynamics *pipeline, const u32 sensor_index, const u32 shape_index);
+void                    ds_SensorShapePairRemove(struct ds_Dynamics *pipeline, const u32 shape_pair_index);
+struct slot             ds_SensorBodyPairLookup(const struct ds_Dynamics *pipeline, const struct ds_SensorPairKey key);
+struct slot             ds_SensorBodyPairAdd(struct ds_Dynamics *pipeline, const u32 sensor_index, const u32 body_index);
+void                    ds_SensorBodyPairRemove(struct ds_Dynamics *pipeline, const u32 body_pair_index);
 
 /*
 rigid_body_prefab
@@ -2212,7 +2227,10 @@ struct ds_Dynamics
     ds_CPool(ds_ShapeAuxilliary)    shape_auxilliary_pool;  /* [shape index]; an entry per slot of shape_pool, only grows */
     ds_Pool(ds_Sensor)              sensor_pool;            /* one per DS_SHAPE_SENSOR shape; added and removed with it */
     ds_Pool(ds_SensorBodyPair)      sensor_body_pair_pool;
+    struct ds_HashMap               sensor_body_pair_map;   /* (sensor index, visitor ds_BodyId) -> body pair */
     ds_Pool(ds_SensorShapePair)     sensor_shape_pair_pool;
+    struct ds_HashMap               sensor_shape_pair_map;  /* (sensor index, visitor ds_ShapeId) -> shape pair */
+    struct ds_BitSet                sensor_shape_pair_usage_set; /* Shape pairs in use */
     struct ds_BitSet                shape_dynamic_usage_set;/* Shapes in use */
 	struct BVH 		                bvh[3];                 /* [motion]: the bvh of the static, dynamic and kinematic shapes */
 

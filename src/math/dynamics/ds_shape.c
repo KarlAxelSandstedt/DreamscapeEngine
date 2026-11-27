@@ -160,7 +160,12 @@ void ds_ShapeDynamicRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, c
 
     if (ds_ShapeSensorCheck(shape))
     {
-        ds_Assert(pipeline->sensor_pool.buf[shape->sensor].body_pair_list.count == 0 && pipeline->sensor_pool.buf[shape->sensor].shape_pair_list.count == 0);
+        const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + shape->sensor;
+        while (sensor->shape_pair_list.count)
+        {
+            ds_SensorShapePairRemove(pipeline, (u32) sensor->shape_pair_list.first);
+        }
+        ds_Assert(sensor->body_pair_list.count == 0);
         ds_PoolRemove(pipeline->sensor_pool, shape->sensor);
     }
 
@@ -182,7 +187,12 @@ void ds_ShapeStaticRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, co
     DLLRemove(body->shape_list, pipeline->shape_pool.buf, index, body_shape);
     if (ds_ShapeSensorCheck(shape))
     {
-        ds_Assert(pipeline->sensor_pool.buf[shape->sensor].body_pair_list.count == 0 && pipeline->sensor_pool.buf[shape->sensor].shape_pair_list.count == 0);
+        const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + shape->sensor;
+        while (sensor->shape_pair_list.count)
+        {
+            ds_SensorShapePairRemove(pipeline, (u32) sensor->shape_pair_list.first);
+        }
+        ds_Assert(sensor->body_pair_list.count == 0);
         ds_PoolRemove(pipeline->sensor_pool, shape->sensor);
     }
 
