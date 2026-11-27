@@ -70,6 +70,12 @@ boxes dropped onto a relief terrain (mesh contacts): a copy's mesh contacts hold
 entry for entry (a separation entry's feature ids are not written, so they are not compared). A restore points the dynamics globals at the copy, so the test points
 them back at the original (ds_DynamicsConfigPush) before calling into it outside a tick.
 
+Kinematic bodies (DynamicsSnapshotKinematicTest): the checks of DynamicsSnapshotTest on a moving kinematic slab with
+three riders, two boxes hanging from it by distance joints and a box dropped onto it; a resting kinematic slab
+whose island (two boxes on it) falls asleep; a resting and a spinning kinematic box. Between checks the moving slab
+is reversed and the resting one set moving (ds_BodyVelocitySet). Some snapshot must hold a contact and a joint in a
+kinematic colour, and a sleeping set with a kinematic body and a box.
+
 Lowered cache max (DynamicsSnapshotCacheMaxTest): boxes asleep on a flat terrain mesh, then cache_count_max lowered
 below a sleeping mesh contact's triangle cache, which keeps its length (the max only bounds rebuilt caches). The
 snapshot restores with no config pushed and with the original's pushed; both copies equal the original, also when
@@ -912,6 +918,152 @@ static struct test_Output DynamicsSnapshotMeshTest(struct test_Environment *env)
 	struct test_Output output = { .success = 1, .id = __func__ };
 
     TEST_TRUE(SnapshotMeshTestRun());
+
+	return output;
+}
+
+#define SNAPSHOT_KINEMATIC_TEST_REVERSE_FRAME    120     /* the moving slab is reversed before this check */
+#define SNAPSHOT_KINEMATIC_TEST_MOVE_FRAME       180     /* the resting slab is set moving before this check */
+
+/* kinematic bodies with riders, hanging boxes and a sleeping island (file comment); the checks of SnapshotTestRun */
+static u32 SnapshotKinematicTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 128*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    ds_SDB(ds_BodyPrefab) prefab_db = { 0 };
+    ds_SDBAlloc(NULL, prefab_db, 32, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    pipeline.config_pending.solver.sleep_enabled = 1;
+    ds_DynamicsConfigUpdatePending(&pipeline);
+
+    /* 0: the moving slab, 1: the resting slab, 2: the resting box, 3: the spinning box */
+    const v3 kinematic_position[4] = { V3(0.0f, 3.0f, 0.0f), V3(10.0f, 2.0f, 10.0f), V3(-10.0f, 2.0f, 10.0f), V3(-10.0f, 2.0f, -10.0f) };
+    const v3 kinematic_hw[4] = { V3(2.0f, 0.25f, 2.0f), V3(2.0f, 0.25f, 2.0f), V3(0.5f, 0.5f, 0.5f), V3(0.5f, 0.5f, 0.5f) };
+    ds_BodyId kinematic[4];
+    for (u32 i = 0; i < 4; ++i)
+    {
+        const utf8 id = Utf8Format(&mem, "kinematic%u", i);
+        const struct c_Shape src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, kinematic_hw[i]) };
+        const struct slot slot = c_ShapeDBAdd(&cshape_db, id, &src);
+        const struct ds_BodyPrefab body_prefab = { .motion = DS_MOTION_KINEMATIC };
+        const ds_TransformWorld t_world = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(kinematic_position[i])) };
+        kinematic[i] = ds_BodyAdd(&pipeline, &body_prefab, &t_world, 100 + i);
+        const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
+        const ds_Transform t_local = ds_TransformIdentity();
+        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, kinematic[i]);
+    }
+
+    /* 0: the floor; 1-3: riders on the moving slab; 4, 5: hanging 1 m under it; 6: dropped onto it; 7, 8: on the resting slab */
+    const v3 hw = V3(0.5f, 0.5f, 0.5f);
+    const struct dynamics_TestBox box[9] =
+    {
+        { .position = V3(0.0f, -0.5f, 0.0f), .rotation = QIdentity(), .hw = V3(20.0f, 0.5f, 20.0f), .dynamic = 0, .friction = 0.8f },
+        { .position = V3(-1.2f, 3.76f, 0.0f), .rotation = QIdentity(), .hw = hw, .dynamic = 1, .friction = 0.8f },
+        { .position = V3(1.2f, 3.76f, 0.0f), .rotation = QIdentity(), .hw = hw, .dynamic = 1, .friction = 0.8f },
+        { .position = V3(0.0f, 3.76f, 1.3f), .rotation = QIdentity(), .hw = hw, .dynamic = 1, .friction = 0.8f },
+        { .position = V3(-1.0f, 1.25f, 0.0f), .rotation = QIdentity(), .hw = hw, .dynamic = 1, .friction = 0.8f },
+        { .position = V3(1.0f, 1.25f, 0.0f), .rotation = QIdentity(), .hw = hw, .dynamic = 1, .friction = 0.8f },
+        { .position = V3(0.7f, 6.0f, -1.2f), .rotation = QIdentity(), .hw = hw, .dynamic = 1, .friction = 0.8f },
+        { .position = V3(9.2f, 2.76f, 10.0f), .rotation = QIdentity(), .hw = hw, .dynamic = 1, .friction = 0.8f },
+        { .position = V3(10.8f, 2.76f, 10.0f), .rotation = QIdentity(), .hw = hw, .dynamic = 1, .friction = 0.8f },
+    };
+    ds_BodyId body[9];
+    for (u32 i = 0; i < 9; ++i)
+    {
+        body[i] = DynamicsTestBoxAdd(&mem, &pipeline, &cshape_db, box + i, dynamics_test_origin[0], i);
+    }
+
+    /* a rigid joint and a range from the moving slab's bottom face to the top faces of boxes 4 and 5 */
+    struct ds_DistanceJointPrefab joint_prefab[2];
+    ds_DistanceJointPrefab(joint_prefab + 0, 1.0f, ds_BreakageOptionNone());
+    ds_DistanceJointPrefabRange(joint_prefab + 1, Intv(0.8f, 1.2f), ds_BreakageOptionNone());
+    const ds_Transform box_anchor = { .rotation = QIdentity(), .position = V3(0.0f, 0.5f, 0.0f) };
+    u32 success = 1;
+    for (u32 i = 0; i < 2; ++i)
+    {
+        const ds_Transform slab_anchor = { .rotation = QIdentity(), .position = V3(-1.0f + 2.0f * (f32) i, -0.25f, 0.0f) };
+        const ds_JointId joint = ds_DistanceJointAdd(&pipeline, joint_prefab + i, body[4 + i], &box_anchor, kinematic[0], &slab_anchor);
+        success &= !ds_JointIdNullCheck(joint);
+    }
+
+    ds_BodyVelocitySet(&pipeline, kinematic[0], V3(1.0f, 0.0f, 0.0f), V3Zero());
+    ds_BodyVelocitySet(&pipeline, kinematic[3], V3Zero(), V3(0.0f, 2.0f, 0.0f));
+
+    /* the check after the last listed frame wakes every sleeping set */
+    u32 held_contact = 0;
+    u32 held_joint = 0;
+    u32 held_sleeping = 0;
+    const u32 check_count = sizeof(snapshot_test_frame) / sizeof(snapshot_test_frame[0]);
+    for (u32 k = 0; k <= check_count; ++k)
+    {
+        const u64 target = (k < check_count) ? snapshot_test_frame[k] : pipeline.frames_completed;
+        while (pipeline.frames_completed < target)
+        {
+            SnapshotTestTick(&pipeline);
+        }
+
+        if (k < check_count && target == SNAPSHOT_KINEMATIC_TEST_REVERSE_FRAME)
+        {
+            ds_BodyVelocitySet(&pipeline, kinematic[0], V3(-1.0f, 0.0f, 0.0f), V3Zero());
+        }
+
+        if (k < check_count && target == SNAPSHOT_KINEMATIC_TEST_MOVE_FRAME)
+        {
+            ds_BodyVelocitySet(&pipeline, kinematic[1], V3(0.0f, 0.0f, 1.0f), V3Zero());
+        }
+
+        /* what this snapshot holds */
+        for (u32 i = 0; i < pipeline.contact_pool.count_max; ++i)
+        {
+            const struct ds_Contact *c = pipeline.contact_pool.buf + i;
+            if (ds_PoolSlotAllocated(c) && ds_ContactMotion(c) == DS_MOTION_KINEMATIC && CG_KINEMATIC_COLOR_FIRST <= c->color && c->color <= CG_KINEMATIC_COLOR_LAST)
+            {
+                held_contact = 1;
+            }
+        }
+
+        for (u32 i = 0; i < pipeline.joint_pool.count_max; ++i)
+        {
+            const struct ds_Joint *j = pipeline.joint_pool.buf + i;
+            if (ds_PoolSlotAllocated(j) && ds_JointMotion(j) == DS_MOTION_KINEMATIC && CG_KINEMATIC_COLOR_FIRST <= j->color && j->color <= CG_KINEMATIC_COLOR_LAST)
+            {
+                held_joint = 1;
+            }
+        }
+
+        const struct ds_Body *resting_slab = ds_BodyLookup(&pipeline, kinematic[1]).address;
+        const struct ds_Body *resting_box = ds_BodyLookup(&pipeline, body[7]).address;
+        if (resting_slab->set >= SOLVER_SET_SLEEPING_FIRST && resting_box->set == resting_slab->set)
+        {
+            held_sleeping = 1;
+        }
+
+        success &= SnapshotTestCheck(&mem, &pipeline, &cshape_db, k == check_count);
+    }
+
+    if (!held_contact || !held_joint || !held_sleeping)
+    {
+        fprintf(stdout, "    no snapshot held: a contact in a kinematic colour (%u), a joint in a kinematic colour (%u), a sleeping set with a kinematic body and a box (%u)\n", held_contact, held_joint, held_sleeping);
+        success = 0;
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    ds_SDBDealloc(prefab_db);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* snapshot round trips of kinematic bodies (file comment) */
+static struct test_Output DynamicsSnapshotKinematicTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SnapshotKinematicTestRun());
 
 	return output;
 }
@@ -6427,6 +6579,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsRestingSlopeTest,
     DynamicsSnapshotTest,
     DynamicsSnapshotMeshTest,
+    DynamicsSnapshotKinematicTest,
     DynamicsSnapshotCacheMaxTest,
     DynamicsMeshArrayStatsTest,
     DynamicsShapeTest,
