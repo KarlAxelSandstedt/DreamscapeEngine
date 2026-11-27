@@ -1128,6 +1128,61 @@ DEFINE_CPOOL_SERIALIZE(ds_BodyCompute, ds_BodyCompute)
 DEFINE_CPOOL_SERIALIZE(ds_ContactCompute, ds_ContactCompute)
 DEFINE_CPOOL_SERIALIZE(ds_JointSim, ds_JointSim)
 
+/*
+ * What a free slot keeps for the next add into it: FIELD (BITS wide), the generation or id the add derives the
+ * new id from. The pool serializers write allocated slots only, so every pool whose add reads a reused slot
+ * needs an instance, called right after the pool's own serializer. Per free slot in index order, little-endian.
+ */
+#define DEFINE_POOL_FREE_FIELD_SERIALIZE(T, FIELD, BITS)                                                \
+static u64 T##PoolFreeSerializeSize(const ds_Pool(T) *pool)                                             \
+{                                                                                                       \
+	return (u64) (pool->count_max - pool->count)*sizeof(u##BITS);                                       \
+}                                                                                                       \
+                                                                                                        \
+static void T##PoolFreeSerialize(struct SS *ss, const ds_Pool(T) *pool)                                 \
+{                                                                                                       \
+	const u64 offset = ds_PoolSlotOffset(*pool);                                                        \
+	for (u32 i = 0; i < pool->count_max; ++i)                                                           \
+	{                                                                                                   \
+		if (!ds_PoolSlotAllocated(pool->buf + i))                                                       \
+		{                                                                                               \
+			u8 *slot = (u8 *) (pool->buf + i);                                                          \
+			UnpoisonAddress(&pool->buf[i].FIELD, sizeof(pool->buf[i].FIELD));                           \
+			SSWriteU##BITS##Le(ss, pool->buf[i].FIELD);                                                 \
+			PoisonAddress(slot, offset);                                                                \
+			PoisonAddress(slot + offset + sizeof(u32), sizeof(pool->buf[0]) - offset - sizeof(u32));    \
+		}                                                                                               \
+	}                                                                                                   \
+}                                                                                                       \
+                                                                                                        \
+static u32 T##PoolFreeTryDeserialize(struct SS *ss, ds_Pool(T) *pool)                                   \
+{                                                                                                       \
+	if (SSBytesLeft(ss) < (u64) (pool->count_max - pool->count)*sizeof(u##BITS))                        \
+	{                                                                                                   \
+		return 0;                                                                                       \
+	}                                                                                                   \
+                                                                                                        \
+	const u64 offset = ds_PoolSlotOffset(*pool);                                                        \
+	for (u32 i = 0; i < pool->count_max; ++i)                                                           \
+	{                                                                                                   \
+		if (!ds_PoolSlotAllocated(pool->buf + i))                                                       \
+		{                                                                                               \
+			u8 *slot = (u8 *) (pool->buf + i);                                                          \
+			UnpoisonAddress(&pool->buf[i].FIELD, sizeof(pool->buf[i].FIELD));                           \
+			pool->buf[i].FIELD = SSReadU##BITS##Le(ss);                                                 \
+			PoisonAddress(slot, offset);                                                                \
+			PoisonAddress(slot + offset + sizeof(u32), sizeof(pool->buf[0]) - offset - sizeof(u32));    \
+		}                                                                                               \
+	}                                                                                                   \
+	return 1;                                                                                           \
+}
+
+DEFINE_POOL_FREE_FIELD_SERIALIZE(ds_Body, generation, 32)
+DEFINE_POOL_FREE_FIELD_SERIALIZE(ds_Shape, id.val, 64)
+DEFINE_POOL_FREE_FIELD_SERIALIZE(ds_Joint, id.val, 64)
+DEFINE_POOL_FREE_FIELD_SERIALIZE(ds_Contact, generation, 32)
+DEFINE_POOL_FREE_FIELD_SERIALIZE(ds_Island, id.val, 64)
+
 /*************************** contact data ***************************/
 
 #define SAT_CACHE_SERIALIZE_SIZE    (sizeof(u32) + 2*sizeof(u32) + sizeof(f32) + 3*sizeof(f32))
@@ -1557,11 +1612,14 @@ u64 ds_DynamicsSerializeSize(const struct ds_Dynamics *pipeline)
 {
 	u64 size = DS_SNAPSHOT_HEADER_FIXED_SIZE + ds_DynamicsConfigSerializeBitPackedSize(&pipeline->config) / 8
 		+ ds_BodyPoolSerializeSize(&pipeline->body_pool)
+		+ ds_BodyPoolFreeSerializeSize(&pipeline->body_pool)
 		+ ds_ExternalPoolSerializeSize(&pipeline->body_external_pool)
 		+ ds_BitSetSerializeSize(&pipeline->body_usage_set)
 		+ ds_JointPoolSerializeSize(&pipeline->joint_pool)
+		+ ds_JointPoolFreeSerializeSize(&pipeline->joint_pool)
 		+ ds_ExternalPoolSerializeSize(&pipeline->joint_external_pool)
 		+ ds_ShapePoolSerializeSize(&pipeline->shape_pool)
+		+ ds_ShapePoolFreeSerializeSize(&pipeline->shape_pool)
 		+ ds_ExternalPoolSerializeSize(&pipeline->shape_external_pool)
 		+ ds_BitSetSerializeSize(&pipeline->shape_dynamic_usage_set)
 		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_DYNAMIC])
@@ -1572,9 +1630,11 @@ u64 ds_DynamicsSerializeSize(const struct ds_Dynamics *pipeline)
 		+ ds_PhysicsEventPoolSerializeSize(&pipeline->event_pool)
 		+ DLLSerializeSize(pipeline->event_list)
 		+ ds_ContactPoolSerializeSize(&pipeline->contact_pool)
+		+ ds_ContactPoolFreeSerializeSize(&pipeline->contact_pool)
 		+ ds_HashMapSerializeSize(&pipeline->contact_map)
 		+ ds_BitSetSerializeSize(&pipeline->contact_usage_set)
 		+ ds_IslandPoolSerializeSize(&pipeline->island_pool)
+		+ ds_IslandPoolFreeSerializeSize(&pipeline->island_pool)
 		+ ds_BitSetSerializeSize(&pipeline->island_high_energy_set)
 		+ ds_CGraphSerializeSize(pipeline)
 		+ ds_SolverSetPoolSerializeSize(&pipeline->solver_set_pool);
@@ -1640,11 +1700,14 @@ void ds_DynamicsSerialize(struct SS *ss, const struct ds_Dynamics *pipeline)
 	SSWriteU32Le(ss, pipeline->manifold_slab.shared.a_count_max);
 
 	ds_BodyPoolSerialize(ss, &pipeline->body_pool);
+	ds_BodyPoolFreeSerialize(ss, &pipeline->body_pool);
 	ds_ExternalPoolSerialize(ss, &pipeline->body_external_pool);
 	ds_BitSetSerialize(ss, &pipeline->body_usage_set);
 	ds_JointPoolSerialize(ss, &pipeline->joint_pool);
+	ds_JointPoolFreeSerialize(ss, &pipeline->joint_pool);
 	ds_ExternalPoolSerialize(ss, &pipeline->joint_external_pool);
 	ds_ShapePoolSerialize(ss, &pipeline->shape_pool);
+	ds_ShapePoolFreeSerialize(ss, &pipeline->shape_pool);
 	ds_ExternalPoolSerialize(ss, &pipeline->shape_external_pool);
 	ds_BitSetSerialize(ss, &pipeline->shape_dynamic_usage_set);
 	BVHSerialize(ss, &pipeline->bvh[DS_MOTION_DYNAMIC]);
@@ -1655,6 +1718,7 @@ void ds_DynamicsSerialize(struct SS *ss, const struct ds_Dynamics *pipeline)
 	ds_PhysicsEventPoolSerialize(ss, &pipeline->event_pool);
 	DLLSerialize(ss, pipeline->event_list);
 	ds_ContactPoolSerialize(ss, &pipeline->contact_pool);
+	ds_ContactPoolFreeSerialize(ss, &pipeline->contact_pool);
 	for (u32 i = 0; i < pipeline->contact_pool.count_max; ++i)
 	{
 		const struct ds_Contact *c = pipeline->contact_pool.buf + i;
@@ -1674,6 +1738,7 @@ void ds_DynamicsSerialize(struct SS *ss, const struct ds_Dynamics *pipeline)
 	ds_HashMapSerialize(ss, &pipeline->contact_map);
 	ds_BitSetSerialize(ss, &pipeline->contact_usage_set);
 	ds_IslandPoolSerialize(ss, &pipeline->island_pool);
+	ds_IslandPoolFreeSerialize(ss, &pipeline->island_pool);
 	ds_BitSetSerialize(ss, &pipeline->island_high_energy_set);
 
 	ds_CGraphSerialize(ss, pipeline);
@@ -1757,11 +1822,14 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 
 	/* the contact pool precedes its owners, which check their contact indices against it */
 	if (!ds_BodyPoolTryDeserialize(NULL, ss, &pipeline->body_pool, GROWABLE)
+		|| !ds_BodyPoolFreeTryDeserialize(ss, &pipeline->body_pool)
 		|| !ds_ExternalPoolTryDeserialize(NULL, ss, &pipeline->body_external_pool, GROWABLE)
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->body_usage_set, GROWABLE)
 		|| !ds_JointPoolTryDeserialize(NULL, ss, &pipeline->joint_pool, GROWABLE)
+		|| !ds_JointPoolFreeTryDeserialize(ss, &pipeline->joint_pool)
 		|| !ds_ExternalPoolTryDeserialize(NULL, ss, &pipeline->joint_external_pool, GROWABLE)
 		|| !ds_ShapePoolTryDeserialize(NULL, ss, &pipeline->shape_pool, GROWABLE)
+		|| !ds_ShapePoolFreeTryDeserialize(ss, &pipeline->shape_pool)
 		|| !ds_ExternalPoolTryDeserialize(NULL, ss, &pipeline->shape_external_pool, GROWABLE)
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->shape_dynamic_usage_set, GROWABLE)
 		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_DYNAMIC], GROWABLE)
@@ -1771,7 +1839,8 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		|| !ds_ProxyQueryCPoolTryDeserialize(NULL, ss, &pipeline->dirty_shape_query, GROWABLE)
 		|| !ds_PhysicsEventPoolTryDeserialize(NULL, ss, &pipeline->event_pool, GROWABLE)
 		|| !DLLTryDeserialize(ss, pipeline->event_list)
-		|| !ds_ContactPoolTryDeserialize(NULL, ss, &pipeline->contact_pool, GROWABLE))
+		|| !ds_ContactPoolTryDeserialize(NULL, ss, &pipeline->contact_pool, GROWABLE)
+		|| !ds_ContactPoolFreeTryDeserialize(ss, &pipeline->contact_pool))
 	{
 		goto failure;
 	}
@@ -1807,6 +1876,7 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 	if (!ds_HashMapTryDeserialize(NULL, ss, &pipeline->contact_map, GROWABLE)
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->contact_usage_set, GROWABLE)
 		|| !ds_IslandPoolTryDeserialize(NULL, ss, &pipeline->island_pool, GROWABLE)
+		|| !ds_IslandPoolFreeTryDeserialize(ss, &pipeline->island_pool)
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->island_high_energy_set, GROWABLE)
 		|| !ds_CGraphTryDeserialize(ss, pipeline)
 		|| !ds_SolverSetPoolTryDeserialize(NULL, ss, &pipeline->solver_set_pool, GROWABLE))

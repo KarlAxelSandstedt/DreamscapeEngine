@@ -616,9 +616,58 @@ static u32 SnapshotTestEqual(const struct ds_Dynamics *a, const struct ds_Dynami
         || a->contact_pool.count_max != b->contact_pool.count_max
         || a->island_pool.count != b->island_pool.count
         || a->solver_set_pool.count != b->solver_set_pool.count
+        || a->shape_pool.count_max != b->shape_pool.count_max
+        || a->joint_pool.count_max != b->joint_pool.count_max
+        || a->island_pool.count_max != b->island_pool.count_max
         || ds_DynamicsHash(a) != ds_DynamicsHash(b))
     {
         return 0;
+    }
+
+    /* the ids, slot for slot: an add into a reused slot derives its id from what the freed slot kept */
+    for (u32 i = 0; i < a->shape_pool.count_max; ++i)
+    {
+        const struct ds_Shape *shape_a = a->shape_pool.buf + i;
+        const struct ds_Shape *shape_b = b->shape_pool.buf + i;
+        if (ds_PoolSlotAllocated(shape_a) != ds_PoolSlotAllocated(shape_b))
+        {
+            return 0;
+        }
+
+        if (ds_PoolSlotAllocated(shape_a) && !ds_ShapeIdEqual(shape_a->id, shape_b->id))
+        {
+            return 0;
+        }
+    }
+
+    for (u32 i = 0; i < a->joint_pool.count_max; ++i)
+    {
+        const struct ds_Joint *joint_a = a->joint_pool.buf + i;
+        const struct ds_Joint *joint_b = b->joint_pool.buf + i;
+        if (ds_PoolSlotAllocated(joint_a) != ds_PoolSlotAllocated(joint_b))
+        {
+            return 0;
+        }
+
+        if (ds_PoolSlotAllocated(joint_a) && !ds_JointIdEqual(joint_a->id, joint_b->id))
+        {
+            return 0;
+        }
+    }
+
+    for (u32 i = 0; i < a->island_pool.count_max; ++i)
+    {
+        const struct ds_Island *island_a = a->island_pool.buf + i;
+        const struct ds_Island *island_b = b->island_pool.buf + i;
+        if (ds_PoolSlotAllocated(island_a) != ds_PoolSlotAllocated(island_b))
+        {
+            return 0;
+        }
+
+        if (ds_PoolSlotAllocated(island_a) && !ds_IslandIdEqual(island_a->id, island_b->id))
+        {
+            return 0;
+        }
     }
 
     for (u32 i = 0; i < a->body_pool.count_max; ++i)
@@ -650,9 +699,17 @@ static u32 SnapshotTestEqual(const struct ds_Dynamics *a, const struct ds_Dynami
         }
     }
 
-    if (!SnapshotTestExternalEqual(a->body_external_pool.buf, a->body_external_pool.count_max, b->body_external_pool.buf, b->body_external_pool.count_max)
-        || !SnapshotTestExternalEqual(a->shape_external_pool.buf, a->shape_external_pool.count_max, b->shape_external_pool.buf, b->shape_external_pool.count_max)
-        || !SnapshotTestExternalEqual(a->joint_external_pool.buf, a->joint_external_pool.count_max, b->joint_external_pool.buf, b->joint_external_pool.count_max))
+    if (!SnapshotTestExternalEqual(a->body_external_pool.buf, a->body_external_pool.count_max, b->body_external_pool.buf, b->body_external_pool.count_max))
+    {
+        return 0;
+    }
+
+    if (!SnapshotTestExternalEqual(a->shape_external_pool.buf, a->shape_external_pool.count_max, b->shape_external_pool.buf, b->shape_external_pool.count_max))
+    {
+        return 0;
+    }
+
+    if (!SnapshotTestExternalEqual(a->joint_external_pool.buf, a->joint_external_pool.count_max, b->joint_external_pool.buf, b->joint_external_pool.count_max))
     {
         return 0;
     }
@@ -666,6 +723,12 @@ static u32 SnapshotTestEqual(const struct ds_Dynamics *a, const struct ds_Dynami
         {
             return 0;
         }
+
+        if (ds_PoolSlotAllocated(c_a) && c_a->generation != c_b->generation)
+        {
+            return 0;
+        }
+
         if (!ds_PoolSlotAllocated(c_a) || ds_ContactConvexCheck(c_a))
         {
             continue;
@@ -1145,9 +1208,10 @@ static u32 ExternalTestMirrorsAll(struct arena *mem, const struct ds_Dynamics *p
         joint[i] = ds_PoolSlotAllocated(pipeline->joint_pool.buf + i);
     }
 
-    const u32 mirrors = ExternalTestMirrors(pipeline->body_external_pool.buf, pipeline->body_external_pool.count_max, body, pipeline->body_pool.count_max)
-        && ExternalTestMirrors(pipeline->shape_external_pool.buf, pipeline->shape_external_pool.count_max, shape, pipeline->shape_pool.count_max)
-        && ExternalTestMirrors(pipeline->joint_external_pool.buf, pipeline->joint_external_pool.count_max, joint, pipeline->joint_pool.count_max);
+    const u32 mirrors_body = ExternalTestMirrors(pipeline->body_external_pool.buf, pipeline->body_external_pool.count_max, body, pipeline->body_pool.count_max);
+    const u32 mirrors_shape = ExternalTestMirrors(pipeline->shape_external_pool.buf, pipeline->shape_external_pool.count_max, shape, pipeline->shape_pool.count_max);
+    const u32 mirrors_joint = ExternalTestMirrors(pipeline->joint_external_pool.buf, pipeline->joint_external_pool.count_max, joint, pipeline->joint_pool.count_max);
+    const u32 mirrors = mirrors_body && mirrors_shape && mirrors_joint;
     ArenaPopRecord(mem);
     return mirrors;
 }
@@ -1317,6 +1381,181 @@ static struct test_Output DynamicsExternalTest(struct test_Environment *env)
 	struct test_Output output = { .success = 1, .id = __func__ };
 
     TEST_TRUE(DynamicsExternalTestRun());
+
+	return output;
+}
+
+/* Add a dynamic box with collision shape cshape as entity at dynamics_test_origin[0] + position */
+static ds_BodyId SnapshotReuseTestBoxAdd(struct ds_Dynamics *pipeline, const u32 cshape, const v3 position, const u32 entity)
+{
+    const struct ds_BodyPrefab body_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const ds_TransformWorld t_world = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(position)) };
+    const ds_BodyId body = ds_BodyAdd(pipeline, &body_prefab, &t_world, entity);
+    const struct ds_ShapePrefab shape_prefab = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
+    const ds_Transform t_local = ds_TransformIdentity();
+    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body);
+    return body;
+}
+
+/*
+ * Ids made in reused slots after a restore. An add into a reused slot derives its id from what the freed slot
+ * kept (a body's and a contact's generation, a shape's, a joint's and an island's whole id), so the snapshot must
+ * keep that for the free slots. Before the snapshot a body, its shape, a joint, a contact and two islands are
+ * freed; after it the same adds are made in the original and in the restored copy, and every id made must be equal
+ * and sit in a slot that was free in the snapshot.
+ */
+static u32 SnapshotReuseTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 128*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = 1;
+
+    const struct c_Shape src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.5f, 0.5f, 0.5f)) };
+    const u32 cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("reuse_box"), &src).index;
+
+    /* a and the temporary box overlap (a contact, their islands merge); b and c are joined (their islands merge) */
+    const v3 temporary_position = V3(0.6f, 1.0f, 0.0f);
+    const ds_BodyId a = SnapshotReuseTestBoxAdd(&pipeline, cshape, V3(0.0f, 1.0f, 0.0f), 1);
+    const ds_BodyId b = SnapshotReuseTestBoxAdd(&pipeline, cshape, V3(3.0f, 1.0f, 0.0f), 2);
+    const ds_BodyId c = SnapshotReuseTestBoxAdd(&pipeline, cshape, V3(6.0f, 1.0f, 0.0f), 3);
+    const ds_BodyId temporary = SnapshotReuseTestBoxAdd(&pipeline, cshape, temporary_position, 4);
+    struct ds_DistanceJointPrefab joint_prefab;
+    ds_DistanceJointPrefab(&joint_prefab, 3.0f, ds_BreakageOptionNone());
+    const ds_Transform anchor_local = ds_TransformIdentity();
+    const ds_JointId joint = ds_DistanceJointAdd(&pipeline, &joint_prefab, b, &anchor_local, c, &anchor_local);
+    for (u32 t = 0; t < 2; ++t)
+    {
+        SnapshotTestTick(&pipeline);
+    }
+
+    /* what is freed: the temporary box with its shape and its contact, and the joint */
+    const u32 shape_a = ((const struct ds_Body *) ds_BodyLookup(&pipeline, a).address)->shape_list.first;
+    const u32 freed_body = ds_BodyIdIndex(temporary);
+    const u32 freed_shape = ((const struct ds_Body *) ds_BodyLookup(&pipeline, temporary).address)->shape_list.first;
+    const u32 freed_contact = ds_ContactKeyLookup(&pipeline, ds_ContactKeyCanonical(shape_a, freed_shape)).index;
+    const u32 freed_joint = ds_JointLookup(&pipeline, joint).index;
+    if (freed_contact == U32_MAX || freed_joint == U32_MAX)
+    {
+        fprintf(stdout, "    setup: no contact between a and the temporary box (%u) or no joint (%u)\n", freed_contact, freed_joint);
+        success = 0;
+    }
+
+    ds_BodyRemove(&mem, &pipeline, temporary);
+    ds_JointRemove(&pipeline, joint);
+    const u32 island_count_max = pipeline.island_pool.count_max;
+    u32 *island_free = ArenaPush(&mem, (island_count_max + 1)*sizeof(u32));
+    u32 island_free_count = 0;
+    for (u32 i = 0; i < island_count_max; ++i)
+    {
+        island_free[i] = !ds_PoolSlotAllocated(pipeline.island_pool.buf + i);
+        island_free_count += island_free[i];
+    }
+
+    if (island_free_count == 0)
+    {
+        fprintf(stdout, "    setup: no island slot is free at the snapshot\n");
+        success = 0;
+    }
+
+    const u64 size = ds_DynamicsSerializeSize(&pipeline);
+    struct SS snap = SSAlloc(&mem, size);
+    ds_DynamicsSerialize(&snap, &pipeline);
+    snap.bit_index = 0;
+    struct ds_Dynamics copy;
+    if (!success || !ds_DynamicsTryDeserialize(&mem, &snap, &copy, &external))
+    {
+        fprintf(stdout, "    the setup failed or the snapshot did not restore\n");
+        ds_DynamicsConfigPop(&pipeline);
+        ds_DynamicsDealloc(&pipeline);
+        c_ShapeDBDealloc(&cshape_db);
+        ArenaFree(&mem);
+        return 0;
+    }
+
+    /* the same adds in both: a box where the temporary one was, then a joint from a to b */
+    struct ds_Dynamics *world[2] = { &pipeline, &copy };
+    ds_BodyId body_new[2];
+    ds_ShapeId shape_new[2];
+    ds_IslandId island_new[2];
+    ds_JointId joint_new[2];
+    u32 contact_new[2];
+    u32 contact_generation[2];
+    for (u32 w = 0; w < 2; ++w)
+    {
+        body_new[w] = SnapshotReuseTestBoxAdd(world[w], cshape, temporary_position, 5);
+        const struct ds_Body *added = ds_BodyLookup(world[w], body_new[w]).address;
+        shape_new[w] = world[w]->shape_pool.buf[added->shape_list.first].id;
+        island_new[w] = world[w]->island_pool.buf[added->island].id;
+        if (ds_BodyIdIndex(body_new[w]) != freed_body || (u32) added->shape_list.first != freed_shape || added->island >= island_count_max || !island_free[added->island])
+        {
+            fprintf(stdout, "    world %u: the new box is not in the freed slots: body %u (freed %u), shape %u (freed %u), island %u\n", w, ds_BodyIdIndex(body_new[w]), freed_body, added->shape_list.first, freed_shape, added->island);
+            success = 0;
+        }
+    }
+
+    fprintf(stdout, "    ids made in reused slots, index/generation, original | copy: body %u/%u | %u/%u, shape %u/%u | %u/%u, island %u/%u | %u/%u\n", ds_BodyIdIndex(body_new[0]), ds_BodyIdGeneration(body_new[0]), ds_BodyIdIndex(body_new[1]), ds_BodyIdGeneration(body_new[1]), ds_ShapeIdIndex(shape_new[0]), ds_ShapeIdGeneration(shape_new[0]), ds_ShapeIdIndex(shape_new[1]), ds_ShapeIdGeneration(shape_new[1]), ds_IslandIdIndex(island_new[0]), ds_IslandIdGeneration(island_new[0]), ds_IslandIdIndex(island_new[1]), ds_IslandIdGeneration(island_new[1]));
+    if (!ds_BodyIdEqual(body_new[0], body_new[1]) || !ds_ShapeIdEqual(shape_new[0], shape_new[1]) || !ds_IslandIdEqual(island_new[0], island_new[1]))
+    {
+        success = 0;
+    }
+
+    /* the contact between a and the new box comes with the next ticks */
+    for (u32 w = 0; w < 2; ++w)
+    {
+        for (u32 t = 0; t < 2; ++t)
+        {
+            SnapshotTestTick(world[w]);
+        }
+
+        const struct ds_Body *added = ds_BodyLookup(world[w], body_new[w]).address;
+        const struct slot contact = ds_ContactKeyLookup(world[w], ds_ContactKeyCanonical(shape_a, added->shape_list.first));
+        contact_new[w] = contact.index;
+        contact_generation[w] = (contact.address) ? ((const struct ds_Contact *) contact.address)->generation : U32_MAX;
+    }
+
+    fprintf(stdout, "    contact made in a reused slot, index/generation, original | copy: %u/%u | %u/%u (freed %u)\n", contact_new[0], contact_generation[0], contact_new[1], contact_generation[1], freed_contact);
+    if (contact_new[0] != freed_contact || contact_new[1] != freed_contact || contact_generation[0] != contact_generation[1])
+    {
+        success = 0;
+    }
+
+    for (u32 w = 0; w < 2; ++w)
+    {
+        ds_DynamicsConfigPush(world[w]);
+        joint_new[w] = ds_DistanceJointAdd(world[w], &joint_prefab, a, &anchor_local, b, &anchor_local);
+    }
+
+    fprintf(stdout, "    joint made in a reused slot, index/generation, original | copy: %u/%u | %u/%u (freed %u)\n", ds_JointIdIndex(joint_new[0]), ds_JointIdGeneration(joint_new[0]), ds_JointIdIndex(joint_new[1]), ds_JointIdGeneration(joint_new[1]), freed_joint);
+    if (ds_JointIdNullCheck(joint_new[0]) || ds_JointIdIndex(joint_new[0]) != freed_joint || !ds_JointIdEqual(joint_new[0], joint_new[1]))
+    {
+        success = 0;
+    }
+
+    if (!SnapshotTestEqual(&copy, &pipeline))
+    {
+        fprintf(stdout, "    the copy differs from the original after the same adds\n");
+        success = 0;
+    }
+
+    ds_DynamicsDealloc(&copy);
+    ds_DynamicsConfigPush(&pipeline);
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* ids made in reused slots after a restore (SnapshotReuseTestRun) */
+static struct test_Output DynamicsSnapshotReuseTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SnapshotReuseTestRun());
 
 	return output;
 }
@@ -6834,6 +7073,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsSnapshotMeshTest,
     DynamicsSnapshotKinematicTest,
     DynamicsExternalTest,
+    DynamicsSnapshotReuseTest,
     DynamicsSnapshotCacheMaxTest,
     DynamicsMeshArrayStatsTest,
     DynamicsShapeTest,
