@@ -298,7 +298,7 @@ static ds_BodyId DynamicsTestBoxAdd(struct arena *mem, struct ds_Dynamics *pipel
         .friction = box->friction,
     };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body);
+    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body, DS_EXTERNAL_ID_NULL);
     return body;
 }
 
@@ -999,7 +999,7 @@ static u32 SnapshotMeshTestRun(void)
     const ds_BodyId terrain_body = ds_BodyAdd(&pipeline, &body_prefab, &t_world, 0);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, terrain_body);
+    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, terrain_body, DS_EXTERNAL_ID_NULL);
 
     u32 index = 1;
     for (u32 i = 0; i < SNAPSHOT_MESH_TEST_BOXES; ++i)
@@ -1072,7 +1072,7 @@ static u32 SnapshotKinematicTestRun(void)
         kinematic[i] = ds_BodyAdd(&pipeline, &body_prefab, &t_world, 100 + i);
         const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
         const ds_Transform t_local = ds_TransformIdentity();
-        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, kinematic[i]);
+        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, kinematic[i], DS_EXTERNAL_ID_NULL);
     }
 
     /* 0: the floor; 1-3: riders on the moving slab; 4, 5: hanging 1 m under it; 6: dropped onto it; 7, 8: on the resting slab */
@@ -1104,7 +1104,7 @@ static u32 SnapshotKinematicTestRun(void)
     for (u32 i = 0; i < 2; ++i)
     {
         const ds_Transform slab_anchor = { .rotation = QIdentity(), .position = V3(-1.0f + 2.0f * (f32) i, -0.25f, 0.0f) };
-        const ds_JointId joint = ds_DistanceJointAdd(&pipeline, joint_prefab + i, body[4 + i], &box_anchor, kinematic[0], &slab_anchor);
+        const ds_JointId joint = ds_DistanceJointAdd(&pipeline, joint_prefab + i, body[4 + i], &box_anchor, kinematic[0], &slab_anchor, DS_EXTERNAL_ID_NULL);
         success &= !ds_JointIdNullCheck(joint);
     }
 
@@ -1188,9 +1188,9 @@ static struct test_Output DynamicsSnapshotKinematicTest(struct test_Environment 
 }
 
 #define EXTERNAL_TEST_BOXES     12
-#define EXTERNAL_TEST_ENTITY    1000    /* box i is added as entity EXTERNAL_TEST_ENTITY + i */
-#define EXTERNAL_TEST_SHAPE     2000    /* the id written to box i's shape */
-#define EXTERNAL_TEST_JOINT     3000    /* the id written to the joint from box i to box i + 1 */
+#define EXTERNAL_TEST_ENTITY    1000    /* box i's body is added with the id EXTERNAL_TEST_ENTITY + i */
+#define EXTERNAL_TEST_SHAPE     2000    /* its shape with EXTERNAL_TEST_SHAPE + i */
+#define EXTERNAL_TEST_JOINT     3000    /* the joint from box i to box i + 1 with EXTERNAL_TEST_JOINT + i */
 
 /* Whether each side pool holds an entry for every slot its resource pool has handed out */
 static u32 ExternalTestCounts(const struct ds_Dynamics *pipeline)
@@ -1200,10 +1200,11 @@ static u32 ExternalTestCounts(const struct ds_Dynamics *pipeline)
 
 /*
  * The external ids (ds_External; a shape's sits in its ds_ShapeAuxilliary): a row of boxes joined in a chain, in a
- * pipeline whose pools start at 2 slots so every pool grows. Checked: a body's id is the entity it was added with,
- * a shape's and a joint's start at U64_MAX, written ids stay with their slots through pool growth and ticks, each
- * side pool holds an entry per slot of its resource pool after adds and removes, a reused slot starts over, and a
- * snapshot restores the ids (and the next add lands on the same slot in the original and in the copy).
+ * pipeline whose pools start at 2 slots so every pool grows. Checked: a body, a shape and a joint hold the id they
+ * were added with (the mouse anchor DS_EXTERNAL_ID_NULL), the ids stay with their slots through pool growth and
+ * ticks, each side pool holds an entry per slot of its resource pool after adds and removes, a reused slot takes
+ * the new id, and a snapshot restores the ids (and the next add lands on the same slot in the original and in the
+ * copy).
  */
 static u32 DynamicsExternalTestRun(void)
 {
@@ -1219,27 +1220,29 @@ static u32 DynamicsExternalTestRun(void)
 
     /* the mouse anchor is the first body */
     const u32 anchor = ds_BodyIdIndex(DS_BODY_MOUSE_ANCHOR_ID);
-    if (pipeline.body_external_pool.buf[anchor].id != U32_MAX)
+    if (pipeline.body_external_pool.buf[anchor].id != DS_EXTERNAL_ID_NULL)
     {
         fprintf(stdout, "    the mouse anchor's id is %llu\n", (unsigned long long) pipeline.body_external_pool.buf[anchor].id);
         success = 0;
     }
 
+    /* the row: each body and shape is added with its id */
+    const struct c_Shape src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.5f, 0.5f, 0.5f)) };
+    const struct ds_ShapePrefab shape_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("external_box"), &src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
+    const struct ds_BodyPrefab body_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const ds_Transform t_local = ds_TransformIdentity();
     ds_BodyId body[EXTERNAL_TEST_BOXES];
     u32 shape[EXTERNAL_TEST_BOXES];
     for (u32 i = 0; i < EXTERNAL_TEST_BOXES; ++i)
     {
-        const struct dynamics_TestBox box = { .position = V3(3.0f * (f32) i, 1.0f, 0.0f), .rotation = QIdentity(), .hw = V3(0.5f, 0.5f, 0.5f), .dynamic = 1, .friction = 0.8f };
-        body[i] = DynamicsTestBoxAdd(&mem, &pipeline, &cshape_db, &box, dynamics_test_origin[0], EXTERNAL_TEST_ENTITY + i);
-        const struct ds_Body *b = ds_BodyLookup(&pipeline, body[i]).address;
-        shape[i] = b->shape_list.first;
-        if (pipeline.body_external_pool.buf[ds_BodyIdIndex(body[i])].id != EXTERNAL_TEST_ENTITY + i || pipeline.shape_auxilliary_pool.buf[shape[i]].external.id != U64_MAX)
+        const ds_TransformWorld t_world = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(V3(3.0f * (f32) i, 1.0f, 0.0f))) };
+        body[i] = ds_BodyAdd(&pipeline, &body_prefab, &t_world, EXTERNAL_TEST_ENTITY + i);
+        shape[i] = ds_ShapeIdIndex(ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, body[i], EXTERNAL_TEST_SHAPE + i));
+        if (pipeline.body_external_pool.buf[ds_BodyIdIndex(body[i])].id != EXTERNAL_TEST_ENTITY + i || pipeline.shape_auxilliary_pool.buf[shape[i]].external.id != EXTERNAL_TEST_SHAPE + i)
         {
             fprintf(stdout, "    box %u: body id %llu, shape id %llu at add\n", i, (unsigned long long) pipeline.body_external_pool.buf[ds_BodyIdIndex(body[i])].id, (unsigned long long) pipeline.shape_auxilliary_pool.buf[shape[i]].external.id);
             success = 0;
         }
-
-        pipeline.shape_auxilliary_pool.buf[shape[i]].external.id = EXTERNAL_TEST_SHAPE + i;
     }
 
     struct ds_DistanceJointPrefab joint_prefab;
@@ -1248,16 +1251,13 @@ static u32 DynamicsExternalTestRun(void)
     ds_JointId joint[EXTERNAL_TEST_BOXES - 1];
     for (u32 i = 0; i + 1 < EXTERNAL_TEST_BOXES; ++i)
     {
-        joint[i] = ds_DistanceJointAdd(&pipeline, &joint_prefab, body[i], &anchor_local, body[i + 1], &anchor_local);
+        joint[i] = ds_DistanceJointAdd(&pipeline, &joint_prefab, body[i], &anchor_local, body[i + 1], &anchor_local, EXTERNAL_TEST_JOINT + i);
         const struct slot slot = ds_JointLookup(&pipeline, joint[i]);
-        if (!slot.address || pipeline.joint_external_pool.buf[slot.index].id != U64_MAX)
+        if (!slot.address || pipeline.joint_external_pool.buf[slot.index].id != EXTERNAL_TEST_JOINT + i)
         {
-            fprintf(stdout, "    joint %u: not added, or its id is not U64_MAX at add\n", i);
+            fprintf(stdout, "    joint %u: not added, or it does not hold the id it was added with\n", i);
             success = 0;
-            continue;
         }
-
-        pipeline.joint_external_pool.buf[slot.index].id = EXTERNAL_TEST_JOINT + i;
     }
 
     for (u32 t = 0; t < 4; ++t)
@@ -1302,11 +1302,11 @@ static u32 DynamicsExternalTestRun(void)
         success = 0;
     }
 
-    /* the next add reuses the slots removed last, and they start over */
+    /* the next add reuses the slots removed last, and they take the new ids (the helper adds the shape without one) */
     const struct dynamics_TestBox reused = { .position = V3(0.0f, 5.0f, 0.0f), .rotation = QIdentity(), .hw = V3(0.5f, 0.5f, 0.5f), .dynamic = 1, .friction = 0.8f };
     const ds_BodyId reused_body = DynamicsTestBoxAdd(&mem, &pipeline, &cshape_db, &reused, dynamics_test_origin[0], EXTERNAL_TEST_ENTITY + EXTERNAL_TEST_BOXES);
     const u32 reused_shape = ((const struct ds_Body *) ds_BodyLookup(&pipeline, reused_body).address)->shape_list.first;
-    if (ds_BodyIdIndex(reused_body) != ds_BodyIdIndex(body[last_removed]) || reused_shape != shape[last_removed] || pipeline.body_external_pool.buf[ds_BodyIdIndex(reused_body)].id != EXTERNAL_TEST_ENTITY + EXTERNAL_TEST_BOXES || pipeline.shape_auxilliary_pool.buf[reused_shape].external.id != U64_MAX)
+    if (ds_BodyIdIndex(reused_body) != ds_BodyIdIndex(body[last_removed]) || reused_shape != shape[last_removed] || pipeline.body_external_pool.buf[ds_BodyIdIndex(reused_body)].id != EXTERNAL_TEST_ENTITY + EXTERNAL_TEST_BOXES || pipeline.shape_auxilliary_pool.buf[reused_shape].external.id != DS_EXTERNAL_ID_NULL)
     {
         fprintf(stdout, "    the reused slots: body %u (removed %u), shape %u (removed %u), body id %llu, shape id %llu\n", ds_BodyIdIndex(reused_body), ds_BodyIdIndex(body[last_removed]), reused_shape, shape[last_removed], (unsigned long long) pipeline.body_external_pool.buf[ds_BodyIdIndex(reused_body)].id, (unsigned long long) pipeline.shape_auxilliary_pool.buf[reused_shape].external.id);
         success = 0;
@@ -1375,7 +1375,7 @@ static ds_BodyId SnapshotReuseTestBoxAdd(struct ds_Dynamics *pipeline, const u32
     const ds_BodyId body = ds_BodyAdd(pipeline, &body_prefab, &t_world, entity);
     const struct ds_ShapePrefab shape_prefab = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body);
+    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body, DS_EXTERNAL_ID_NULL);
     return body;
 }
 
@@ -1408,7 +1408,7 @@ static u32 SnapshotReuseTestRun(void)
     struct ds_DistanceJointPrefab joint_prefab;
     ds_DistanceJointPrefab(&joint_prefab, 3.0f, ds_BreakageOptionNone());
     const ds_Transform anchor_local = ds_TransformIdentity();
-    const ds_JointId joint = ds_DistanceJointAdd(&pipeline, &joint_prefab, b, &anchor_local, c, &anchor_local);
+    const ds_JointId joint = ds_DistanceJointAdd(&pipeline, &joint_prefab, b, &anchor_local, c, &anchor_local, DS_EXTERNAL_ID_NULL);
     for (u32 t = 0; t < 2; ++t)
     {
         SnapshotTestTick(&pipeline);
@@ -1508,7 +1508,7 @@ static u32 SnapshotReuseTestRun(void)
     for (u32 w = 0; w < 2; ++w)
     {
         ds_DynamicsConfigPush(world[w]);
-        joint_new[w] = ds_DistanceJointAdd(world[w], &joint_prefab, a, &anchor_local, b, &anchor_local);
+        joint_new[w] = ds_DistanceJointAdd(world[w], &joint_prefab, a, &anchor_local, b, &anchor_local, DS_EXTERNAL_ID_NULL);
     }
 
     fprintf(stdout, "    joint made in a reused slot, index/generation, original | copy: %u/%u | %u/%u (freed %u)\n", ds_JointIdIndex(joint_new[0]), ds_JointIdGeneration(joint_new[0]), ds_JointIdIndex(joint_new[1]), ds_JointIdGeneration(joint_new[1]), freed_joint);
@@ -1588,11 +1588,11 @@ static u32 SensorTestRun(void)
     const struct ds_ShapePrefab sensor_prefab_static = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A };
     const struct ds_ShapePrefab sensor_prefab_dynamic = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_B };
     const ds_BodyId body_static = ds_BodyAdd(&pipeline, &static_prefab, &t_static, 1);
-    const ds_ShapeId solid_static = ds_ShapeAdd(&pipeline, &solid_prefab, &t_local, body_static);
-    const ds_ShapeId sensor_static = ds_ShapeAdd(&pipeline, &sensor_prefab_static, &t_local, body_static);
+    const ds_ShapeId solid_static = ds_ShapeAdd(&pipeline, &solid_prefab, &t_local, body_static, DS_EXTERNAL_ID_NULL);
+    const ds_ShapeId sensor_static = ds_ShapeAdd(&pipeline, &sensor_prefab_static, &t_local, body_static, DS_EXTERNAL_ID_NULL);
     const ds_BodyId body_dynamic = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_dynamic, 2);
-    const ds_ShapeId solid_dynamic = ds_ShapeAdd(&pipeline, &solid_prefab, &t_local, body_dynamic);
-    const ds_ShapeId sensor_dynamic = ds_ShapeAdd(&pipeline, &sensor_prefab_dynamic, &t_local, body_dynamic);
+    const ds_ShapeId solid_dynamic = ds_ShapeAdd(&pipeline, &solid_prefab, &t_local, body_dynamic, DS_EXTERNAL_ID_NULL);
+    const ds_ShapeId sensor_dynamic = ds_ShapeAdd(&pipeline, &sensor_prefab_dynamic, &t_local, body_dynamic, DS_EXTERNAL_ID_NULL);
 
     const u32 flags_static = DS_MOTION_STATIC | DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A;
     const u32 flags_dynamic = DS_MOTION_DYNAMIC | DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_B;
@@ -1623,7 +1623,7 @@ static u32 SensorTestRun(void)
     /* the next sensor shape takes the freed slot and starts over */
     const struct ds_ShapePrefab sensor_prefab_next = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A | SENSOR_TEST_FLAG_B };
     const ds_BodyId body_next = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_dynamic, 3);
-    const ds_ShapeId sensor_next = ds_ShapeAdd(&pipeline, &sensor_prefab_next, &t_local, body_next);
+    const ds_ShapeId sensor_next = ds_ShapeAdd(&pipeline, &sensor_prefab_next, &t_local, body_next, DS_EXTERNAL_ID_NULL);
     if (pipeline.sensor_pool.count != 2 || ds_SensorLookup(&pipeline, sensor_next).index != freed_sensor || !SensorTestCheck(&pipeline, sensor_next, flags_next))
     {
         fprintf(stdout, "    the reused slot: %u sensors, sensor %u (freed %u)\n", pipeline.sensor_pool.count, ds_SensorLookup(&pipeline, sensor_next).index, freed_sensor);
@@ -1739,7 +1739,7 @@ static u32 SnapshotCacheMaxTestRun(void)
     const ds_BodyId terrain_body = ds_BodyAdd(&pipeline, &body_prefab, &t_world, 0);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, terrain_body);
+    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, terrain_body, DS_EXTERNAL_ID_NULL);
 
     u32 index = 1;
     for (u32 i = 0; i < SNAPSHOT_CACHE_TEST_BOXES; ++i)
@@ -1976,7 +1976,7 @@ static struct test_Output DynamicsMeshArrayStatsTest(struct test_Environment *en
     const ds_BodyId terrain_body = ds_BodyAdd(&pipeline, &body_prefab, &t_world, 0);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, terrain_body);
+    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, terrain_body, DS_EXTERNAL_ID_NULL);
 
     u32 index = 1;
     const f32 extent = cell*12.0f;
@@ -2118,7 +2118,7 @@ static struct test_Output DynamicsShapeTest(struct test_Environment *env)
     for (u32 i = 0; i < 3; ++i)
     {
         const struct ds_ShapePrefab prefab = { .cshape = cshape_index[i], .density = 1.0f, .friction = 0.5f };
-        shape_id[i] = ds_ShapeAdd(&pipeline, &prefab, &t_local[i], body_id);
+        shape_id[i] = ds_ShapeAdd(&pipeline, &prefab, &t_local[i], body_id, DS_EXTERNAL_ID_NULL);
         TEST_NOT_ZERO(!ds_ShapeIdNullCheck(shape_id[i]));
     }
     TEST_NOT_ZERO(body->shape_list.count == 3 && DynamicsTestBodyMass(&pipeline, body) > 0.0f);
@@ -2208,7 +2208,7 @@ static struct test_Output DynamicsShapeTest(struct test_Environment *env)
     ds_ShapeDynamicRemove(&pipeline, body, removed_index, 1);
     TEST_NOT_ZERO(ds_ShapeLookup(&pipeline, removed).address == NULL && body->shape_list.count == 2);
     const struct ds_ShapePrefab again = { .cshape = cshape_index[1], .density = 1.0f, .friction = 0.5f };
-    const ds_ShapeId reused = ds_ShapeAdd(&pipeline, &again, &t_local[1], body_id);
+    const ds_ShapeId reused = ds_ShapeAdd(&pipeline, &again, &t_local[1], body_id, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_ShapeIdNullCheck(reused) && !ds_ShapeIdEqual(reused, removed));
     TEST_NOT_ZERO(ds_ShapeLookup(&pipeline, removed).address == NULL && ds_ShapeLookup(&pipeline, reused).address != NULL);
     TEST_NOT_ZERO(ds_ShapeLookup(&pipeline, ds_ShapeIdNull()).address == NULL);
@@ -2271,9 +2271,9 @@ static struct test_Output DynamicsBodyTest(struct test_Environment *env)
     const struct ds_ShapePrefab heavy = { .cshape = slot.index, .density = 3.0f, .friction = 0.5f };
     const ds_Transform at_plus = { .rotation = QIdentity(), .position = V3(1.0f, 0.0f, 0.0f) };
     const ds_Transform at_minus = { .rotation = QIdentity(), .position = V3(-1.0f, 0.0f, 0.0f) };
-    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &light, &at_plus, a)));
-    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &heavy, &at_minus, a)));
-    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &heavy, &at_minus, b)));
+    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &light, &at_plus, a, DS_EXTERNAL_ID_NULL)));
+    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &heavy, &at_minus, a, DS_EXTERNAL_ID_NULL)));
+    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &heavy, &at_minus, b, DS_EXTERNAL_ID_NULL)));
 
     /* closed forms: masses V and 3V, com at -0.5; I_xx = 2/5 (4V) r^2, I_yy = I_zz = I_xx + V 1.5^2 + 3V 0.5^2 */
     const f32 mass = 4.0f * volume;
@@ -2390,7 +2390,7 @@ static struct test_Output DynamicsBodyExtentTest(struct test_Environment *env)
     const ds_BodyId c = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_world, 2);
 
     /* one sphere: the center of mass is its center */
-    const ds_ShapeId shape0 = ds_ShapeAdd(&pipeline, prefab + 0, t + 0, a);
+    const ds_ShapeId shape0 = ds_ShapeAdd(&pipeline, prefab + 0, t + 0, a, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_ShapeIdNullCheck(shape0));
     {
         const struct ds_Body *body = ds_BodyLookup(&pipeline, a).address;
@@ -2399,8 +2399,8 @@ static struct test_Output DynamicsBodyExtentTest(struct test_Environment *env)
         TEST_NOT_ZERO(DynamicsTestNear(sim->max_extent.x, 0.5f, 1.0f) && DynamicsTestNear(sim->max_extent.y, 0.5f, 1.0f) && DynamicsTestNear(sim->max_extent.z, 0.5f, 1.0f));
     }
 
-    const ds_ShapeId shape1 = ds_ShapeAdd(&pipeline, prefab + 1, t + 1, a);
-    const ds_ShapeId shape2 = ds_ShapeAdd(&pipeline, prefab + 2, t + 2, a);
+    const ds_ShapeId shape1 = ds_ShapeAdd(&pipeline, prefab + 1, t + 1, a, DS_EXTERNAL_ID_NULL);
+    const ds_ShapeId shape2 = ds_ShapeAdd(&pipeline, prefab + 2, t + 2, a, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_ShapeIdNullCheck(shape1) && !ds_ShapeIdNullCheck(shape2));
     {
         const struct ds_Body *body = ds_BodyLookup(&pipeline, a).address;
@@ -2417,7 +2417,7 @@ static struct test_Output DynamicsBodyExtentTest(struct test_Environment *env)
     }
 
     /* no extents for a static body or a body without shapes */
-    const ds_ShapeId shape3 = ds_ShapeAdd(&pipeline, prefab + 0, t + 0, b);
+    const ds_ShapeId shape3 = ds_ShapeAdd(&pipeline, prefab + 0, t + 0, b, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_ShapeIdNullCheck(shape3));
     const ds_BodyId no_extent[2] = { b, c };
     for (u32 i = 0; i < 2; ++i)
@@ -2995,7 +2995,7 @@ static struct test_Output DynamicsParkingTest(struct test_Environment *env)
     const struct slot cshape = c_ShapeDBAdd(&cshape_db, Utf8Format(&mem, "box_upper"), &src);
     const struct ds_ShapePrefab shape_prefab = { .cshape = cshape.index, .density = 1.0f, .friction = 0.5f };
     const ds_Transform t_local = { .rotation = QIdentity(), .position = V3(0.0f, 1.03f, 0.0f) };
-    const ds_ShapeId upper = ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id[5]);
+    const ds_ShapeId upper = ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id[5], DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(lone->set == SOLVER_SET_ACTIVE && box->set >= SOLVER_SET_SLEEPING_FIRST);
     SnapshotTestTick(&pipeline);
     const u32 upper_wall = ds_ContactKeyLookup(&pipeline, ds_ContactKeyCanonical(ds_ShapeLookup(&pipeline, upper).index, wall->shape_list.first)).index;
@@ -3423,10 +3423,10 @@ static struct test_Output DynamicsJointTest(struct test_Environment *env)
     const ds_Transform frame_b = { .rotation = QIdentity(), .position = V3(-0.5f, 0.0f, 0.0f) };
     struct ds_DistanceJointPrefab prefab;
     ds_DistanceJointPrefab(&prefab, 1.0f, ds_BreakageOptionNone());
-    const ds_JointId j0 = ds_DistanceJointAdd(&pipeline, &prefab, id[0], &frame_ground, id[1], &frame_a);
-    const ds_JointId j1 = ds_DistanceJointAdd(&pipeline, &prefab, id[1], &frame_a, id[2], &frame_b);
+    const ds_JointId j0 = ds_DistanceJointAdd(&pipeline, &prefab, id[0], &frame_ground, id[1], &frame_a, DS_EXTERNAL_ID_NULL);
+    const ds_JointId j1 = ds_DistanceJointAdd(&pipeline, &prefab, id[1], &frame_a, id[2], &frame_b, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_JointIdNullCheck(j0) && !ds_JointIdNullCheck(j1) && !ds_JointIdEqual(j0, j1));
-    TEST_NOT_ZERO(ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &prefab, id[0], &frame_ground, ds_BodyIdNull(), &frame_a)));
+    TEST_NOT_ZERO(ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &prefab, id[0], &frame_ground, ds_BodyIdNull(), &frame_a, DS_EXTERNAL_ID_NULL)));
     TEST_NOT_ZERO(ds_JointLookup(&pipeline, ds_JointIdNull()).address == NULL);
     TEST_NOT_ZERO(ds_JointLookup(&pipeline, ds_JointIdNextGeneration(j0)).address == NULL);
     const struct slot s0 = ds_JointLookup(&pipeline, j0);
@@ -3456,7 +3456,7 @@ static struct test_Output DynamicsJointTest(struct test_Environment *env)
     TEST_NOT_ZERO(pipeline.joint_pool.count == 1 && a->joint_list.first == (i32) s1.index);
 
     /* a reused slot gets a new generation; removing a body takes its joints */
-    const ds_JointId j2 = ds_DistanceJointAdd(&pipeline, &prefab, id[0], &frame_ground, id[2], &frame_b);
+    const ds_JointId j2 = ds_DistanceJointAdd(&pipeline, &prefab, id[0], &frame_ground, id[2], &frame_b, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(ds_JointIdIndex(j2) == ds_JointIdIndex(j0) && !ds_JointIdEqual(j2, j0) && ds_JointLookup(&pipeline, j0).address == NULL);
     TEST_NOT_ZERO(b->joint_list.count == 2 && ground->joint_list.count == 1);
     ds_BodyRemove(&mem, &pipeline, id[2]);
@@ -3520,7 +3520,7 @@ static struct test_Output DynamicsJointIslandTest(struct test_Environment *env)
     TEST_NOT_ZERO(a->island != b->island && b->island != c->island && a->island != c->island);
 
     /* a joint merges a and b: one island holding both bodies and the joint */
-    const ds_JointId jab = ds_DistanceJointAdd(&pipeline, &prefab, id[1], &frame, id[2], &frame);
+    const ds_JointId jab = ds_DistanceJointAdd(&pipeline, &prefab, id[1], &frame, id[2], &frame, DS_EXTERNAL_ID_NULL);
     const struct ds_Joint *joint_ab = ds_JointLookup(&pipeline, jab).address;
     TEST_NOT_ZERO(joint_ab != NULL && a->island == b->island && joint_ab->island == a->island);
     const struct ds_Island *island = pipeline.island_pool.buf + a->island;
@@ -3529,7 +3529,7 @@ static struct test_Output DynamicsJointIslandTest(struct test_Environment *env)
     SnapshotTestTick(&pipeline);
 
     /* a second joint merges c; removing it marks the island, and the split keeps the jointed pair together */
-    const ds_JointId jbc = ds_DistanceJointAdd(&pipeline, &prefab, id[2], &frame, id[3], &frame);
+    const ds_JointId jbc = ds_DistanceJointAdd(&pipeline, &prefab, id[2], &frame, id[3], &frame, DS_EXTERNAL_ID_NULL);
     island = pipeline.island_pool.buf + a->island;
     TEST_NOT_ZERO(a->island == c->island && island->body_list.count == 3 && island->joint_list.count == 2);
     ds_DynamicsValidate(&pipeline);
@@ -3558,7 +3558,7 @@ static struct test_Output DynamicsJointIslandTest(struct test_Environment *env)
     ds_DynamicsValidate(&pipeline);
 
     /* the jointed pair's set carries the joint: in the set's pool, out of the colours */
-    const ds_JointId jab2 = ds_DistanceJointAdd(&pipeline, &prefab, id[1], &frame, id[2], &frame);
+    const ds_JointId jab2 = ds_DistanceJointAdd(&pipeline, &prefab, id[1], &frame, id[2], &frame, DS_EXTERNAL_ID_NULL);
     for (t = 0; t < 600 && (a->set < SOLVER_SET_SLEEPING_FIRST || c->set < SOLVER_SET_SLEEPING_FIRST); ++t)
     {
         SnapshotTestTick(&pipeline);
@@ -3577,7 +3577,7 @@ static struct test_Output DynamicsJointIslandTest(struct test_Environment *env)
     ds_DynamicsValidate(&pipeline);
 
     /* a joint to the sleeping third box wakes both sets and merges the islands; both joints are coloured again */
-    const ds_JointId jbc2 = ds_DistanceJointAdd(&pipeline, &prefab, id[2], &frame, id[3], &frame);
+    const ds_JointId jbc2 = ds_DistanceJointAdd(&pipeline, &prefab, id[2], &frame, id[3], &frame, DS_EXTERNAL_ID_NULL);
     joint_ab2 = ds_JointLookup(&pipeline, jab2).address;
     const struct ds_Joint *joint_bc2 = ds_JointLookup(&pipeline, jbc2).address;
     TEST_NOT_ZERO(joint_ab2 != NULL && joint_bc2 != NULL);
@@ -3670,7 +3670,7 @@ static struct test_Output DynamicsJointCollisionTest(struct test_Environment *en
     const u32 contact_count = pipeline.contact_pool.count;
 
     /* a suppressing joint removes the pair's contact at once, without a counted constraint removal, and ticks do not bring it back */
-    const ds_JointId j0 = ds_DistanceJointAdd(&pipeline, &suppress, id[1], &frame, id[2], &frame);
+    const ds_JointId j0 = ds_DistanceJointAdd(&pipeline, &suppress, id[1], &frame, id[2], &frame, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_JointIdNullCheck(j0) && ds_BodyPairMayCollide(&pipeline, ia, ib) == 0);
     TEST_NOT_ZERO(JointTestContact(&pipeline, a, b) == NULL && JointTestContact(&pipeline, ground, a) != NULL);
     TEST_NOT_ZERO(pipeline.contact_pool.count == contact_count - 1 && a->island == b->island);
@@ -3683,7 +3683,7 @@ static struct test_Output DynamicsJointCollisionTest(struct test_Environment *en
     TEST_NOT_ZERO(JointTestContact(&pipeline, a, b) == NULL && pipeline.contact_pool.count == contact_count - 1);
 
     /* a second joint allowing collision changes nothing: the suppressing one wins */
-    const ds_JointId j1 = ds_DistanceJointAdd(&pipeline, &allow, id[1], &frame, id[2], &frame);
+    const ds_JointId j1 = ds_DistanceJointAdd(&pipeline, &allow, id[1], &frame, id[2], &frame, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_JointIdNullCheck(j1) && ds_BodyPairMayCollide(&pipeline, ia, ib) == 0);
     for (t = 0; t < 3; ++t)
     {
@@ -3760,7 +3760,7 @@ static struct test_Output DynamicsPendulumTest(struct test_Environment *env)
     const ds_Transform frame = ds_TransformIdentity();
     struct ds_DistanceJointPrefab prefab;
     ds_DistanceJointPrefab(&prefab, L, ds_BreakageOptionNone());
-    TEST_NOT_ZERO(!ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &prefab, id[0], &frame, id[1], &frame)));
+    TEST_NOT_ZERO(!ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &prefab, id[0], &frame, id[1], &frame, DS_EXTERNAL_ID_NULL)));
 
     /*
      * 10 s of swing. The length error, the bob's spin and its motion out of the swing plane stay small; the
@@ -3872,7 +3872,7 @@ static struct test_Output DynamicsSlackRopeTest(struct test_Environment *env)
     const ds_Transform frame = ds_TransformIdentity();
     struct ds_DistanceJointPrefab prefab;
     ds_DistanceJointPrefabRange(&prefab, range, ds_BreakageOptionNone());
-    TEST_NOT_ZERO(!ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &prefab, id[0], &frame, id[1], &frame)));
+    TEST_NOT_ZERO(!ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &prefab, id[0], &frame, id[1], &frame, DS_EXTERNAL_ID_NULL)));
     {
         const struct ds_Body *body = ds_BodyLookup(&pipeline, id[1]).address;
         TEST_NOT_ZERO(body->set == SOLVER_SET_ACTIVE);
@@ -4054,7 +4054,7 @@ static struct dynamics_SpringRun DynamicsSpringRun(f32 *distance, const u32 tick
         id[i] = DynamicsTestBoxAdd(&mem, &pipeline, &cshape_db, scene + i, (v3f64) { 0 }, i);
     }
     const ds_Transform frame = ds_TransformIdentity();
-    const ds_JointId joint = ds_DistanceJointAdd(&pipeline, prefab, id[0], &frame, id[1], &frame);
+    const ds_JointId joint = ds_DistanceJointAdd(&pipeline, prefab, id[0], &frame, id[1], &frame, DS_EXTERNAL_ID_NULL);
     ds_Assert(!ds_JointIdNullCheck(joint));
     const struct ds_Body *body = ds_BodyLookup(&pipeline, id[1]).address;
     const f32 mass = DynamicsTestBodyMass(&pipeline, body);
@@ -4255,7 +4255,7 @@ static struct test_Output DynamicsCoincidentAnchorsTest(struct test_Environment 
     struct ds_DistanceJointPrefab rigid, spring;
     ds_DistanceJointPrefab(&rigid, L, ds_BreakageOptionNone());
     ds_DistanceJointPrefabSpring(&spring, L, 1.0f, 1.0f, ds_BreakageOptionNone());
-    const ds_JointId rigid_id = ds_DistanceJointAdd(&pipeline, &rigid, id[0], &frame_static, id[1], &frame_up);
+    const ds_JointId rigid_id = ds_DistanceJointAdd(&pipeline, &rigid, id[0], &frame_static, id[1], &frame_up, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_JointIdNullCheck(rigid_id));
     SnapshotTestTick(&pipeline);
     {
@@ -4287,7 +4287,7 @@ static struct test_Output DynamicsCoincidentAnchorsTest(struct test_Environment 
 
     /* a spring with its free lower bound starts there without a warning */
     DynamicsTestTeleport(&pipeline, id[1], scene[1].position);
-    const ds_JointId spring_id = ds_DistanceJointAdd(&pipeline, &spring, id[0], &frame_static, id[1], &frame_up);
+    const ds_JointId spring_id = ds_DistanceJointAdd(&pipeline, &spring, id[0], &frame_static, id[1], &frame_up, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_JointIdNullCheck(spring_id));
 
     /*
@@ -4320,7 +4320,7 @@ static struct test_Output DynamicsCoincidentAnchorsTest(struct test_Environment 
      * a few ticks, and holds through the swing that follows.
      */
     DynamicsTestTeleport(&pipeline, id[1], V3Add(P, V3(L, 0.0f, 0.0f)));
-    TEST_NOT_ZERO(!ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &rigid, id[0], &frame_static, id[1], &frame)));
+    TEST_NOT_ZERO(!ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &rigid, id[0], &frame_static, id[1], &frame, DS_EXTERNAL_ID_NULL)));
     SnapshotTestTick(&pipeline);
     DynamicsTestTeleport(&pipeline, id[1], P);
     SnapshotTestTick(&pipeline);
@@ -4420,7 +4420,7 @@ static struct test_Output DynamicsJointSleepTest(struct test_Environment *env)
     ds_JointId jid[4];
     for (u32 i = 0; i < 3; ++i)
     {
-        jid[i] = ds_DistanceJointAdd(&pipeline, &prefab, id[i], &frame, id[i + 1], &frame);
+        jid[i] = ds_DistanceJointAdd(&pipeline, &prefab, id[i], &frame, id[i + 1], &frame, DS_EXTERNAL_ID_NULL);
         TEST_NOT_ZERO(!ds_JointIdNullCheck(jid[i]));
     }
     const struct ds_Body *box[4] = { ds_BodyLookup(&pipeline, id[1]).address, ds_BodyLookup(&pipeline, id[2]).address, ds_BodyLookup(&pipeline, id[3]).address, NULL };
@@ -4502,7 +4502,7 @@ static struct test_Output DynamicsJointSleepTest(struct test_Environment *env)
     TEST_NOT_ZERO(t < 600);
     ds_BodyId id4 = DynamicsTestBoxAdd(&mem, &pipeline, &cshape_db, scene + 4, (v3f64) { 0 }, 4);
     box[3] = ds_BodyLookup(&pipeline, id4).address;
-    jid[3] = ds_DistanceJointAdd(&pipeline, &prefab, id[3], &frame, id4, &frame);
+    jid[3] = ds_DistanceJointAdd(&pipeline, &prefab, id[3], &frame, id4, &frame, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_JointIdNullCheck(jid[3]));
     TEST_NOT_ZERO(box[0]->set == SOLVER_SET_ACTIVE && box[3]->set == SOLVER_SET_ACTIVE && box[3]->island == box[0]->island);
     TEST_NOT_ZERO((pipeline.island_pool.buf + box[0]->island)->joint_list.count == 4 && SnapshotTestSleepingSetCount(&pipeline) == 0);
@@ -4670,7 +4670,7 @@ static struct test_Output DynamicsMouseJointTest(struct test_Environment *env)
         v3f64 target = V3Promote(start);
         struct ds_MouseJointPrefab prefab;
         ds_MouseJointPrefabFromBody(&prefab, &rig.pipeline, rig.box, target, hertz, 1.0f, 100.0f, 0.0f, ds_BreakageOptionNone());
-        const ds_JointId joint = ds_MouseJointAdd(&rig.pipeline, &prefab, rig.box, &frame);
+        const ds_JointId joint = ds_MouseJointAdd(&rig.pipeline, &prefab, rig.box, &frame, DS_EXTERNAL_ID_NULL);
         TEST_NOT_ZERO(!ds_JointIdNullCheck(joint));
 
         const f32 omega = 2.0f * F32_PI * hertz;
@@ -4709,7 +4709,7 @@ static struct test_Output DynamicsMouseJointTest(struct test_Environment *env)
         const v3f64 target = V3F64Add(V3Promote(start), V3F64(0.0, 1.0, 0.0));
         struct ds_MouseJointPrefab prefab;
         ds_MouseJointPrefabFromBody(&prefab, &rig.pipeline, rig.box, target, 2.0f, 1.0f, force_scale, 0.0f, ds_BreakageOptionNone());
-        const ds_JointId joint = ds_MouseJointAdd(&rig.pipeline, &prefab, rig.box, &frame);
+        const ds_JointId joint = ds_MouseJointAdd(&rig.pipeline, &prefab, rig.box, &frame, DS_EXTERNAL_ID_NULL);
         TEST_NOT_ZERO(!ds_JointIdNullCheck(joint));
         const f32 weight = DynamicsTestBodyMass(&rig.pipeline, rig.body) * g;
         TEST_NOT_ZERO(F32Abs(prefab.max_force - force_scale * weight) <= 1e-5f * weight);
@@ -4741,7 +4741,7 @@ static struct test_Output DynamicsMouseJointTest(struct test_Environment *env)
         struct dynamics_MouseRig rig = DynamicsMouseRigAlloc(start, 0);
         struct ds_MouseJointPrefab prefab;
         ds_MouseJointPrefabFromBody(&prefab, &rig.pipeline, rig.box, V3Promote(start), 2.0f, 1.0f, 100.0f, torque_scale, ds_BreakageOptionNone());
-        const ds_JointId joint = ds_MouseJointAdd(&rig.pipeline, &prefab, rig.box, &frame);
+        const ds_JointId joint = ds_MouseJointAdd(&rig.pipeline, &prefab, rig.box, &frame, DS_EXTERNAL_ID_NULL);
         TEST_NOT_ZERO(!ds_JointIdNullCheck(joint));
         const f32 w0 = 5.0f;
         DynamicsMouseRigCompute(&rig)->angular_velocity = V3(0.0f, 0.0f, w0);
@@ -4790,7 +4790,7 @@ static struct test_Output DynamicsMouseJointSleepTest(struct test_Environment *e
     v3f64 target = V3Promote(start);
     struct ds_MouseJointPrefab prefab;
     ds_MouseJointPrefabFromBody(&prefab, &rig.pipeline, rig.box, target, 2.0f, 1.0f, 100.0f, 0.0f, ds_BreakageOptionNone());
-    const ds_JointId joint = ds_MouseJointAdd(&rig.pipeline, &prefab, rig.box, &frame);
+    const ds_JointId joint = ds_MouseJointAdd(&rig.pipeline, &prefab, rig.box, &frame, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_JointIdNullCheck(joint));
     const f32 sag = g / (4.0f * F32_PI * F32_PI * 4.0f);
 
@@ -5043,7 +5043,7 @@ static struct test_Output DynamicsVelocityCapTest(struct test_Environment *env)
     const ds_TransformWorld t_body = { .rotation = QIdentity(), .position = V3F64(0.0, 10.0, 0.0) };
     const ds_BodyId id = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_body, 1);
     const struct ds_ShapePrefab shape_prefab = { .cshape = cube_slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.5f };
-    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id);
+    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id, DS_EXTERNAL_ID_NULL);
 
     const f32 v_max = pipeline.config.solver.max_linear_velocity_magnitude;
     const f32 w_max = pipeline.config.solver.max_angular_velocity_magnitude;
@@ -5113,12 +5113,12 @@ static struct test_Output DynamicsSpeculativeSphereTest(struct test_Environment 
         const ds_TransformWorld t_fixed = { .rotation = QIdentity(), .position = V3F64(x, 0.0, 0.0) };
         const ds_BodyId fixed = ds_BodyAdd(&pipeline, &static_prefab, &t_fixed, 2*i);
         const struct ds_ShapePrefab big_prefab = { .cshape = big_slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.5f };
-        ds_ShapeAdd(&pipeline, &big_prefab, &t_local, fixed);
+        ds_ShapeAdd(&pipeline, &big_prefab, &t_local, fixed, DS_EXTERNAL_ID_NULL);
 
         const ds_TransformWorld t_ball = { .rotation = QIdentity(), .position = V3F64(x, rest + gap, 0.0) };
         ball[i] = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_ball, 2*i + 1);
         const struct ds_ShapePrefab small_prefab = { .cshape = small_slot.index, .density = 1.0f, .restitution = (f32) i, .friction = 0.5f };
-        ds_ShapeAdd(&pipeline, &small_prefab, &t_local, ball[i]);
+        ds_ShapeAdd(&pipeline, &small_prefab, &t_local, ball[i], DS_EXTERNAL_ID_NULL);
 
         const struct ds_Body *body = ds_BodyLookup(&pipeline, ball[i]).address;
         TEST_NOT_ZERO(body->set == SOLVER_SET_ACTIVE);
@@ -5194,7 +5194,7 @@ static struct test_Output DynamicsSpeculativeHullTest(struct test_Environment *e
         const ds_TransformWorld t_body = { .rotation = rotation[kind], .position = V3F64(4.0 * (f64) i - 10.0, rest[kind] + gap, 0.0) };
         id[i] = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_body, i + 1);
         const struct ds_ShapePrefab shape_prefab = { .cshape = cshape[kind], .density = 1.0f, .restitution = (f32) (i % 2), .friction = 0.5f };
-        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id[i]);
+        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id[i], DS_EXTERNAL_ID_NULL);
 
         const struct ds_Body *body = ds_BodyLookup(&pipeline, id[i]).address;
         TEST_NOT_ZERO(body->set == SOLVER_SET_ACTIVE);
@@ -5295,7 +5295,7 @@ static struct test_Output DynamicsFirstTickTest(struct test_Environment *env)
     struct ds_DistanceJointPrefab prefab;
     ds_DistanceJointPrefab(&prefab, 3.0f, ds_BreakageOptionNone());
     const ds_Transform centre = ds_TransformIdentity();
-    const ds_JointId joint = ds_DistanceJointAdd(&pipeline, &prefab, id[98], &centre, id[99], &centre);
+    const ds_JointId joint = ds_DistanceJointAdd(&pipeline, &prefab, id[98], &centre, id[99], &centre, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_JointIdNullCheck(joint));
     const u32 joint_colour = pipeline.joint_pool.buf[ds_JointIdIndex(joint)].color;
     TEST_NOT_ZERO(CG_DYNAMIC_COLOR_FIRST <= joint_colour && joint_colour <= CG_DYNAMIC_COLOR_LAST);
@@ -5460,7 +5460,7 @@ static ds_BodyId DynamicsWarmShapeAdd(struct arena *mem, struct ds_Dynamics *pip
     const ds_BodyId body = ds_BodyAdd(pipeline, &body_prefab, &t_world, index);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = ws->friction };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body);
+    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body, DS_EXTERNAL_ID_NULL);
     return body;
 }
 
@@ -5666,7 +5666,7 @@ static ds_BodyId SlideWarmAdd(struct arena *mem, struct ds_Dynamics *pipeline, s
     const ds_BodyId body = ds_BodyAdd(pipeline, &body_prefab, &t_world, index);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = friction };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body);
+    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body, DS_EXTERNAL_ID_NULL);
     return body;
 }
 
@@ -5792,26 +5792,26 @@ static struct test_Output DynamicsMassRejectTest(struct test_Environment *env)
 
     /* density zero, negative and NaN: refused on the dynamic body; the static body takes any */
     volatile f32 zero = 0.0f;
-    TEST_NOT_ZERO(ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic)));
+    TEST_NOT_ZERO(ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic, DS_EXTERNAL_ID_NULL)));
     prefab.density = -1.0f;
-    TEST_NOT_ZERO(ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic)));
+    TEST_NOT_ZERO(ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic, DS_EXTERNAL_ID_NULL)));
     prefab.density = zero / zero;
-    TEST_NOT_ZERO(ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic)));
+    TEST_NOT_ZERO(ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic, DS_EXTERNAL_ID_NULL)));
     prefab.density = 0.0f;
-    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, fixed)));
+    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, fixed, DS_EXTERNAL_ID_NULL)));
 
     /* joints on the shapeless dynamic body: refused; with a shape: accepted */
     struct ds_DistanceJointPrefab distance_prefab;
     ds_DistanceJointPrefab(&distance_prefab, 1.0f, ds_BreakageOptionNone());
     struct ds_MouseJointPrefab mouse_prefab;
     ds_MouseJointPrefab(&mouse_prefab, V3F64(0.0, 1.0, 0.0), 2.0f, 1.0f, 10.0f, 1.0f, ds_BreakageOptionNone());
-    TEST_NOT_ZERO(ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &distance_prefab, dynamic, &t_local, fixed, &t_local)));
-    TEST_NOT_ZERO(ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &distance_prefab, fixed, &t_local, dynamic, &t_local)));
-    TEST_NOT_ZERO(ds_JointIdNullCheck(ds_MouseJointAdd(&pipeline, &mouse_prefab, dynamic, &t_local)));
+    TEST_NOT_ZERO(ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &distance_prefab, dynamic, &t_local, fixed, &t_local, DS_EXTERNAL_ID_NULL)));
+    TEST_NOT_ZERO(ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &distance_prefab, fixed, &t_local, dynamic, &t_local, DS_EXTERNAL_ID_NULL)));
+    TEST_NOT_ZERO(ds_JointIdNullCheck(ds_MouseJointAdd(&pipeline, &mouse_prefab, dynamic, &t_local, DS_EXTERNAL_ID_NULL)));
     prefab.density = 1.0f;
-    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic)));
-    TEST_NOT_ZERO(!ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &distance_prefab, dynamic, &t_local, fixed, &t_local)));
-    TEST_NOT_ZERO(!ds_JointIdNullCheck(ds_MouseJointAdd(&pipeline, &mouse_prefab, dynamic, &t_local)));
+    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic, DS_EXTERNAL_ID_NULL)));
+    TEST_NOT_ZERO(!ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &distance_prefab, dynamic, &t_local, fixed, &t_local, DS_EXTERNAL_ID_NULL)));
+    TEST_NOT_ZERO(!ds_JointIdNullCheck(ds_MouseJointAdd(&pipeline, &mouse_prefab, dynamic, &t_local, DS_EXTERNAL_ID_NULL)));
 
     ds_DynamicsConfigPop(&pipeline);
     ds_DynamicsDealloc(&pipeline);
@@ -5850,7 +5850,7 @@ static struct test_Output DynamicsIslandSplitTest(struct test_Environment *env)
     struct ds_DistanceJointPrefab prefab;
     ds_DistanceJointPrefab(&prefab, 2.0f, ds_BreakageOptionNone());
     const ds_Transform frame = ds_TransformIdentity();
-    const ds_JointId joint = ds_DistanceJointAdd(&pipeline, &prefab, a, &frame, b, &frame);
+    const ds_JointId joint = ds_DistanceJointAdd(&pipeline, &prefab, a, &frame, b, &frame, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_JointIdNullCheck(joint));
 
     /* 10 ticks of rest (below the sleep threshold), then cut and push */
@@ -5937,8 +5937,8 @@ static struct test_Output DynamicsJointBreakingTest(struct test_Environment *env
     struct ds_DistanceJointPrefab strong, weak;
     ds_DistanceJointPrefab(&strong, L, ds_BreakageOption(1.5f * weight, F32_INFINITY));
     ds_DistanceJointPrefab(&weak, L, ds_BreakageOption(0.5f * weight, F32_INFINITY));
-    const ds_JointId j_strong = ds_DistanceJointAdd(&pipeline, &strong, id[0], &anchor_strong, id[1], &frame);
-    const ds_JointId j_weak = ds_DistanceJointAdd(&pipeline, &weak, id[0], &anchor_weak, id[2], &frame);
+    const ds_JointId j_strong = ds_DistanceJointAdd(&pipeline, &strong, id[0], &anchor_strong, id[1], &frame, DS_EXTERNAL_ID_NULL);
+    const ds_JointId j_weak = ds_DistanceJointAdd(&pipeline, &weak, id[0], &anchor_weak, id[2], &frame, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_JointIdNullCheck(j_strong) && !ds_JointIdNullCheck(j_weak));
 
     /* 60 ticks: every tick one event, the weak joint's */
@@ -6071,7 +6071,7 @@ static void DynamicsTestFloorAdd(struct arena *mem, struct ds_Dynamics *pipeline
     const ds_BodyId floor = ds_BodyAdd(pipeline, &body_prefab, &t_world, 0);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, floor);
+    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, floor, DS_EXTERNAL_ID_NULL);
 }
 
 /*
@@ -6267,7 +6267,7 @@ static struct test_Output DynamicsSpeculativeMeshTest(struct test_Environment *e
         const ds_TransformWorld t_body = { .rotation = rotation[kind], .position = V3F64(1.3 + 1.9 * (f64) i, rest[kind] + gap, 6.4) };
         id[i] = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_body, i + 1);
         const struct ds_ShapePrefab shape_prefab = { .cshape = cshape[kind], .density = 1.0f, .restitution = (f32) (i % 2), .friction = 0.5f };
-        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id[i]);
+        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id[i], DS_EXTERNAL_ID_NULL);
 
         const struct ds_Body *body = ds_BodyLookup(&pipeline, id[i]).address;
         TEST_NOT_ZERO(body->set == SOLVER_SET_ACTIVE);
@@ -7499,7 +7499,7 @@ static void DynamicsPerfSnapshotBuild(const enum dynamics_PerfScene scene)
         const ds_BodyId body = ds_BodyAdd(&pipeline, &body_prefab, &t_world, index++);
         const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
         const ds_Transform t_local = ds_TransformIdentity();
-        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, body);
+        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, body, DS_EXTERNAL_ID_NULL);
 
         /* a grid of boxes dropped onto it, inside the grid's extent */
         const f32 extent = DYNAMICS_PERF_TERRAIN_CELL * 12.0f;

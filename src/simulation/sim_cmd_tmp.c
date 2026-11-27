@@ -131,7 +131,7 @@ static u32 ds_ShapeAddCmdTryExecute(struct ds_Sim *sim, const struct ds_ShapeAdd
     }
 
     const struct ds_ShapePrefab *prefab = ds_SDBLookup(*sim->dynamics.external->shape_prefab_db, cmd->prefab).address;
-    ds_ShapeAdd(&sim->dynamics, prefab, &cmd->t_local, ds_GameBodyByEntity(&sim->game, &sim->dynamics, cmd->entity));
+    ds_ShapeAdd(&sim->dynamics, prefab, &cmd->t_local, ds_GameBodyByEntity(&sim->game, &sim->dynamics, cmd->entity), DS_EXTERNAL_ID_NULL);
     return 1;
 }
 
@@ -202,7 +202,7 @@ static u32 ds_JointAddCmdTryExecute(struct ds_Sim *sim, const struct ds_JointAdd
     }
     prefab.target = F32Clamp(cmd->target, prefab.range.low, prefab.range.high);
     prefab.collide_connected = cmd->collide_connected;
-    ds_DistanceJointAdd(&sim->dynamics, &prefab, ds_GameBodyByEntity(&sim->game, &sim->dynamics, cmd->entity[0]), cmd->local_frame + 0, ds_GameBodyByEntity(&sim->game, &sim->dynamics, cmd->entity[1]), cmd->local_frame + 1);
+    ds_DistanceJointAdd(&sim->dynamics, &prefab, ds_GameBodyByEntity(&sim->game, &sim->dynamics, cmd->entity[0]), cmd->local_frame + 0, ds_GameBodyByEntity(&sim->game, &sim->dynamics, cmd->entity[1]), cmd->local_frame + 1, DS_EXTERNAL_ID_NULL);
     return 1;
 }
 
@@ -282,7 +282,7 @@ static u32 ds_MouseJointAddCmdTryExecute(struct ds_Sim *sim, const struct ds_Mou
 
     struct ds_MouseJointPrefab prefab;
     ds_MouseJointPrefabFromBody(&prefab, &sim->dynamics, id, cmd->target, cmd->hertz, cmd->damping_ratio, cmd->force_scale, cmd->torque_scale, ds_BreakageOptionNone());
-    const ds_JointId joint = ds_MouseJointAdd(&sim->dynamics, &prefab, id, &local_frame);
+    const ds_JointId joint = ds_MouseJointAdd(&sim->dynamics, &prefab, id, &local_frame, cmd->joint_entity);
     if (ds_JointIdNullCheck(joint))
     {
         Log(T_SYSTEM, S_ERROR, "ds_MouseJointAddCmdTryExecute: no joint for entity %u", cmd->joint_entity);

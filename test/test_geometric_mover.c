@@ -103,7 +103,7 @@ static ds_BodyId MoverTestAdd(struct mover_TestWorld *world, const struct c_Shap
     const ds_BodyId body = ds_BodyAdd(&world->pipeline, &body_prefab, &t_world, world->count);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.5f };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(&world->pipeline, &shape_prefab, &t_local, body);
+    ds_ShapeAdd(&world->pipeline, &shape_prefab, &t_local, body, DS_EXTERNAL_ID_NULL);
     world->count += 1;
     return body;
 }

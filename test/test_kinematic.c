@@ -118,7 +118,7 @@ static ds_BodyId KinematicTestBodyAdd(struct kinematic_TestWorld *world, const u
     const ds_BodyId id = ds_BodyAdd(&world->pipeline, &body_prefab, &t_world, entity);
     const struct ds_ShapePrefab shape_prefab = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.5f };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(&world->pipeline, &shape_prefab, &t_local, id);
+    ds_ShapeAdd(&world->pipeline, &shape_prefab, &t_local, id, DS_EXTERNAL_ID_NULL);
     return id;
 }
 
@@ -732,7 +732,7 @@ static f64 KinematicTestTumblerRun(u64 hash[KINEMATIC_TUMBLER_TICKS])
     const ds_BodyId box = ds_BodyAdd(&world.pipeline, &box_prefab, &box_world, 1);
     for (u32 i = 0; i < 6; ++i)
     {
-        ds_ShapeAdd(&world.pipeline, &wall_prefab, wall_local + i, box);
+        ds_ShapeAdd(&world.pipeline, &wall_prefab, wall_local + i, box, DS_EXTERNAL_ID_NULL);
     }
 
     ds_BodyId cube[27];
@@ -814,7 +814,7 @@ static u32 KinematicTestOverflowRun(u64 hash[KINEMATIC_OVERFLOW_TICKS])
         };
         for (u32 i = 0; i < 5; ++i)
         {
-            ds_ShapeAdd(&world.pipeline, &cube_prefab, local + i, tray);
+            ds_ShapeAdd(&world.pipeline, &cube_prefab, local + i, tray, DS_EXTERNAL_ID_NULL);
         }
 
         KinematicTestBodyAdd(&world, world.cube, DS_MOTION_DYNAMIC, V3F64(3.5 * (f64) p, 0.005, 0.0), 2 + p);
@@ -900,7 +900,7 @@ static struct kinematic_JingleResult KinematicTestJingleRun(u64 hash[KINEMATIC_J
         const f32 z = -1.5f + 1.5f * (f32) (i / 4);
         slab_anchor[i] = (ds_Transform) { .rotation = QIdentity(), .position = V3(x, -0.25f, z) };
         hanging[i] = KinematicTestBodyAdd(&world, world.cube, DS_MOTION_DYNAMIC, V3F64((f64) x, 10.0 - 0.25 - 2.0 - 0.5, (f64) z), 2 + i);
-        joint[i] = ds_DistanceJointAdd(&world.pipeline, prefab + (i % 3), hanging[i], &cube_anchor, slab, slab_anchor + i);
+        joint[i] = ds_DistanceJointAdd(&world.pipeline, prefab + (i % 3), hanging[i], &cube_anchor, slab, slab_anchor + i, DS_EXTERNAL_ID_NULL);
         if (ds_JointIdNullCheck(joint[i]))
         {
             joints_added = 0;
@@ -1023,7 +1023,7 @@ static struct test_Output KinematicJointSleepTest(struct test_Environment *env)
     ds_DistanceJointPrefab(&prefab, 2.0f, ds_BreakageOptionNone());
     const ds_Transform top_anchor = { .rotation = QIdentity(), .position = V3(0.0f, -0.5f, 0.0f) };
     const ds_Transform hanging_anchor = { .rotation = QIdentity(), .position = V3(0.0f, 0.5f, 0.0f) };
-    const ds_JointId joint = ds_DistanceJointAdd(&world.pipeline, &prefab, top, &top_anchor, hanging, &hanging_anchor);
+    const ds_JointId joint = ds_DistanceJointAdd(&world.pipeline, &prefab, top, &top_anchor, hanging, &hanging_anchor, DS_EXTERNAL_ID_NULL);
     TEST_FALSE(ds_JointIdNullCheck(joint));
 
     /* the joint merged the islands at once; at rest both sleep in one set, the hanging cube still 2 m under its anchor */
@@ -1063,14 +1063,14 @@ static struct test_Output KinematicJointRejectTest(struct test_Environment *env)
     struct ds_DistanceJointPrefab prefab;
     ds_DistanceJointPrefab(&prefab, 2.0f, ds_BreakageOptionNone());
     const ds_Transform local = ds_TransformIdentity();
-    TEST_TRUE(ds_JointIdNullCheck(ds_DistanceJointAdd(&world.pipeline, &prefab, kinematic[0], &local, kinematic[1], &local)));
-    TEST_TRUE(ds_JointIdNullCheck(ds_DistanceJointAdd(&world.pipeline, &prefab, kinematic[0], &local, fixed, &local)));
-    TEST_TRUE(ds_JointIdNullCheck(ds_DistanceJointAdd(&world.pipeline, &prefab, fixed, &local, kinematic[0], &local)));
+    TEST_TRUE(ds_JointIdNullCheck(ds_DistanceJointAdd(&world.pipeline, &prefab, kinematic[0], &local, kinematic[1], &local, DS_EXTERNAL_ID_NULL)));
+    TEST_TRUE(ds_JointIdNullCheck(ds_DistanceJointAdd(&world.pipeline, &prefab, kinematic[0], &local, fixed, &local, DS_EXTERNAL_ID_NULL)));
+    TEST_TRUE(ds_JointIdNullCheck(ds_DistanceJointAdd(&world.pipeline, &prefab, fixed, &local, kinematic[0], &local, DS_EXTERNAL_ID_NULL)));
 
     /* the mouse joint's other body is the static anchor */
     struct ds_MouseJointPrefab mouse;
     ds_MouseJointPrefab(&mouse, V3F64(0.0, 5.0, 0.0), 5.0f, 0.7f, 1000.0f, 100.0f, ds_BreakageOptionNone());
-    TEST_TRUE(ds_JointIdNullCheck(ds_MouseJointAdd(&world.pipeline, &mouse, kinematic[0], &local)));
+    TEST_TRUE(ds_JointIdNullCheck(ds_MouseJointAdd(&world.pipeline, &mouse, kinematic[0], &local, DS_EXTERNAL_ID_NULL)));
     TEST_EQUAL(world.pipeline.joint_pool.count, 0);
     KinematicTestTick(&world, 2);
 

@@ -228,6 +228,8 @@ static if one body is static, kinematic if one is kinematic, dynamic if both are
 ds_External
 ===========
 */
+#define DS_EXTERNAL_ID_NULL     U64_MAX
+
 struct ds_External
 {
     u64     id;
@@ -379,7 +381,7 @@ DEFINE_POOL(ds_ShapePrefabInstance);
  * not finite and positive), the null id is returned. A dynamic shape wakes its body; a static shape wakes the
  * dynamic bodies whose proxies overlap its proxy and adds their contacts.
  */
-ds_ShapeId  ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab *prefab, const ds_Transform *t, const ds_BodyId body);
+ds_ShapeId  ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab *prefab, const ds_Transform *t, const ds_BodyId body, const u64 external_id);
 /* 
  * INTERNAL: Remove the specified shape of a DYNAMIC body and update the island database and contact database state.  
  */
@@ -657,7 +659,7 @@ DEFINE_CPOOL_STRUCT(ds_BodyCompute);
 #define DS_BODY_MOUSE_ANCHOR_ID ds_BodyIdInit(0,1)
 
 /* Add a new rigid body with the prefab properties, and return its unique identifier. */
-ds_BodyId  ds_BodyAdd(struct ds_Dynamics *pipeline, const struct ds_BodyPrefab *prefab, const ds_TransformWorld *t_world, const u32 entity);
+ds_BodyId  ds_BodyAdd(struct ds_Dynamics *pipeline, const struct ds_BodyPrefab *prefab, const ds_TransformWorld *t_world, const u64 external_id);
 /* Free the given body */
 void            ds_BodyRemove(struct arena *mem_tmp, struct ds_Dynamics *pipeline, const ds_BodyId id);
 /* Lookup the given body and return it. If it does not exist, return (NULL, POOL_NULL). */
@@ -1085,13 +1087,13 @@ void        ds_RevoluteJointPrefabDefault(struct ds_RevoluteJointPrefab *prefab,
  * body without mass), return the null id. The prefab's hertz is clamped to the pipeline's spring_hertz_max. Anchors closer than
  * linear_slop get +x as the joint's first axis.
  */
-ds_JointId ds_DistanceJointAdd(struct ds_Dynamics *pipeline, const struct ds_DistanceJointPrefab *prefab, const ds_BodyId b0, const ds_Transform *local_frame0, const ds_BodyId b1, const ds_Transform *local_frame1);
-ds_JointId ds_RevoluteJointAdd(struct ds_Dynamics *pipeline, const struct ds_RevoluteJointPrefab *prefab, const ds_BodyId b0, const ds_Transform *local_frame0, const ds_BodyId b1, const ds_Transform *local_frame1);
+ds_JointId ds_DistanceJointAdd(struct ds_Dynamics *pipeline, const struct ds_DistanceJointPrefab *prefab, const ds_BodyId b0, const ds_Transform *local_frame0, const ds_BodyId b1, const ds_Transform *local_frame1, const u64 external_id);
+ds_JointId ds_RevoluteJointAdd(struct ds_Dynamics *pipeline, const struct ds_RevoluteJointPrefab *prefab, const ds_BodyId b0, const ds_Transform *local_frame0, const ds_BodyId b1, const ds_Transform *local_frame1, const u64 external_id);
 /*
  * Add a mouse joint pulling body at local_frame's origin towards the prefab's target. On success, return the
  * joint's id. On failure (a missing body, body not dynamic or without mass), return the null id.
  */
-ds_JointId ds_MouseJointAdd(struct ds_Dynamics *pipeline, const struct ds_MouseJointPrefab *prefab, const ds_BodyId body, const ds_Transform *local_frame);
+ds_JointId ds_MouseJointAdd(struct ds_Dynamics *pipeline, const struct ds_MouseJointPrefab *prefab, const ds_BodyId body, const ds_Transform *local_frame, const u64 external_id);
 
 
 
@@ -1149,7 +1151,7 @@ DEFINE_POOL(ds_Joint);
  * dynamic body without mass), the null id is returned. Canonical slot: a static body becomes
  * body 1 (its frame with it), whatever the caller's order; joint->body[] and the sim's local_frame[] follow it.
  */
-ds_JointId  ds_JointAdd(struct ds_Dynamics *pipeline, const enum ds_JointType type, const u32 collide_connected, const struct ds_BreakageOption breakage, const ds_BodyId b0, const ds_Transform *t0, const ds_BodyId b1, const ds_Transform *t1);
+ds_JointId  ds_JointAdd(struct ds_Dynamics *pipeline, const enum ds_JointType type, const u32 collide_connected, const struct ds_BreakageOption breakage, const ds_BodyId b0, const ds_Transform *t0, const ds_BodyId b1, const ds_Transform *t1, const u64 external_id);
 /*
  * Remove the specified joint corresponding to the id. If the joint no longer exist, the call becomes a NO-OP.
  */

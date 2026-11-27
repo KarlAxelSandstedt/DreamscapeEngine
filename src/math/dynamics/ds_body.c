@@ -23,7 +23,7 @@
 #include "ds_matrix.h"
 
 
-ds_BodyId ds_BodyAdd(struct ds_Dynamics *pipeline, const struct ds_BodyPrefab *prefab, const ds_TransformWorld *world, const u32 entity)
+ds_BodyId ds_BodyAdd(struct ds_Dynamics *pipeline, const struct ds_BodyPrefab *prefab, const ds_TransformWorld *world, const u64 external_id)
 {
     const u32 old_max = pipeline->body_pool.count_max;
 	const struct slot body_slot = ds_PoolAdd(pipeline->body_pool);
@@ -55,7 +55,7 @@ ds_BodyId ds_BodyAdd(struct ds_Dynamics *pipeline, const struct ds_BodyPrefab *p
     DLLFlush(body->joint_list);
     DLLFlush(body->shape_list);
 
-	pipeline->body_external_pool.buf[body_slot.index] = (struct ds_External) { .id = entity };
+	pipeline->body_external_pool.buf[body_slot.index] = (struct ds_External) { .id = external_id };
 
 	ds_Assert(prefab->motion == DS_MOTION_STATIC || prefab->motion == DS_MOTION_DYNAMIC || prefab->motion == DS_MOTION_KINEMATIC);
 	body->flags = prefab->motion;

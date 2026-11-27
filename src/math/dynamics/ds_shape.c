@@ -23,7 +23,7 @@
 #include "ds_matrix.h"
 
 
-ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab *prefab, const ds_Transform *t, const ds_BodyId body_id)
+ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab *prefab, const ds_Transform *t, const ds_BodyId body_id, const u64 external_id)
 {
     struct slot	body_slot = ds_BodyLookup(pipeline, body_id);
     struct ds_Body *body = body_slot.address;
@@ -47,7 +47,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
     {
         ds_CPoolPushBatch(pipeline->shape_auxilliary_pool, shape_slot.index + 1 - pipeline->shape_auxilliary_pool.count);
     }
-    pipeline->shape_auxilliary_pool.buf[shape_slot.index] = (struct ds_ShapeAuxilliary) { .filter = { 0 }, .external = { .id = U64_MAX } };
+    pipeline->shape_auxilliary_pool.buf[shape_slot.index] = (struct ds_ShapeAuxilliary) { .filter = { 0 }, .external = { .id = external_id } };
 
     if (old_max != pipeline->shape_pool.count_max)
     {

@@ -17,7 +17,7 @@
 ==========================================================================
 */
 
-ds_JointId ds_JointAdd(struct ds_Dynamics *pipeline, const enum ds_JointType type, const u32 collide_connected, const struct ds_BreakageOption breakage, const ds_BodyId b0_id, const ds_Transform *local_frame0, const ds_BodyId b1_id, const ds_Transform *local_frame1)
+ds_JointId ds_JointAdd(struct ds_Dynamics *pipeline, const enum ds_JointType type, const u32 collide_connected, const struct ds_BreakageOption breakage, const ds_BodyId b0_id, const ds_Transform *local_frame0, const ds_BodyId b1_id, const ds_Transform *local_frame1, const u64 external_id)
 {
     ds_Assert(breakage.force_threshold >= 0.0f && breakage.torque_threshold >= 0.0f);
     struct slot slot_b0 = ds_BodyLookup(pipeline, b0_id);
@@ -85,7 +85,7 @@ ds_JointId ds_JointAdd(struct ds_Dynamics *pipeline, const enum ds_JointType typ
     {
         ds_CPoolPushBatch(pipeline->joint_external_pool, slot_joint.index + 1 - pipeline->joint_external_pool.count);
     }
-    pipeline->joint_external_pool.buf[slot_joint.index] = (struct ds_External) { .id = U64_MAX };
+    pipeline->joint_external_pool.buf[slot_joint.index] = (struct ds_External) { .id = external_id };
 
     if (old_max != pipeline->joint_pool.count_max)
     {
@@ -523,9 +523,9 @@ void ds_DistanceJointPrefabRangeSpring(struct ds_DistanceJointPrefab *prefab, co
     ds_DistanceJointPrefabSpringSet(prefab, hertz, damping_ratio);
 }
 
-ds_JointId ds_DistanceJointAdd(struct ds_Dynamics *pipeline, const struct ds_DistanceJointPrefab *prefab, const ds_BodyId b0, const ds_Transform *local_frame0, const ds_BodyId b1, const ds_Transform *local_frame1)
+ds_JointId ds_DistanceJointAdd(struct ds_Dynamics *pipeline, const struct ds_DistanceJointPrefab *prefab, const ds_BodyId b0, const ds_Transform *local_frame0, const ds_BodyId b1, const ds_Transform *local_frame1, const u64 external_id)
 {
-    const ds_JointId id = ds_JointAdd(pipeline, DS_JOINT_TYPE_DISTANCE, prefab->collide_connected, prefab->breakage, b0, local_frame0, b1, local_frame1);
+    const ds_JointId id = ds_JointAdd(pipeline, DS_JOINT_TYPE_DISTANCE, prefab->collide_connected, prefab->breakage, b0, local_frame0, b1, local_frame1, external_id);
     if (ds_JointIdNullCheck(id))
     {
         return ds_JointIdNull();
@@ -931,10 +931,10 @@ void ds_MouseJointFrictionSet(struct ds_Dynamics *pipeline, const ds_JointId id,
     }
 }
 
-ds_JointId ds_MouseJointAdd(struct ds_Dynamics *pipeline, const struct ds_MouseJointPrefab *prefab, const ds_BodyId body, const ds_Transform *local_frame)
+ds_JointId ds_MouseJointAdd(struct ds_Dynamics *pipeline, const struct ds_MouseJointPrefab *prefab, const ds_BodyId body, const ds_Transform *local_frame, const u64 external_id)
 {
     const ds_Transform anchor_frame = ds_TransformIdentity();
-    const ds_JointId id = ds_JointAdd(pipeline, DS_JOINT_TYPE_MOUSE, 0, prefab->breakage, body, local_frame, DS_BODY_MOUSE_ANCHOR_ID, &anchor_frame);
+    const ds_JointId id = ds_JointAdd(pipeline, DS_JOINT_TYPE_MOUSE, 0, prefab->breakage, body, local_frame, DS_BODY_MOUSE_ANCHOR_ID, &anchor_frame, external_id);
     if (ds_JointIdNullCheck(id))
     {
         return ds_JointIdNull();
