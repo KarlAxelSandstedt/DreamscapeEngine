@@ -33,7 +33,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
     }
 
     /* a dynamic body's mass is density times volume, and the solvers divide by it */
-    if (ds_BodyDynamicCheck(body) && !(F32FiniteCheck(prefab->density) && prefab->density > 0.0f))
+    if (ds_BodyDynamicCheck(body) && !(prefab->flags & DS_SHAPE_SENSOR) && !(F32FiniteCheck(prefab->density) && prefab->density > 0.0f))
     {
         Log(T_PHYSICS, S_WARNING, "shape add rejected: density %f on dynamic body %u, it must be finite and positive", prefab->density, ds_BodyIdIndex(body_id));
         return ds_ShapeIdNull();
@@ -107,6 +107,20 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 	struct aabb bbox_proxy = ds_ShapeWorldBbox(pipeline, shape);
 	bbox_proxy.min = V3AddConstant(bbox_proxy.min, -pipeline->config.solver.speculative_distance);
 	bbox_proxy.max = V3AddConstant(bbox_proxy.max, pipeline->config.solver.speculative_distance);
+
+    /* a sensor is its proxy only: no mass, no contacts, nobody woken */
+    if (ds_ShapeSensorCheck(shape))
+    {
+        if (!ds_BodyStaticCheck(body))
+        {
+            bbox_proxy.min = V3AddConstant(bbox_proxy.min, -shape->margin);
+            bbox_proxy.max = V3AddConstant(bbox_proxy.max, shape->margin);
+        }
+
+        shape->proxy = DBVHInsert(pipeline->bvh + ds_ShapeMotion(shape), shape->body, shape_slot.index, &bbox_proxy);
+        return shape->id;
+    }
+
     if (ds_BodyDynamicCheck(body))
     {
         ds_SolverSetWakeUp(pipeline, body->set);
@@ -135,8 +149,11 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
         for (u32 i = 0; i < overlap.length; ++i)
         {
             const struct ds_Shape *neighbour = pipeline->shape_pool.buf + overlap.buf[i];
-            ds_SolverSetWakeUp(pipeline, pipeline->body_pool.buf[ neighbour->body ].set);
-            ds_ContactTryAdd(pipeline, ds_ContactKeyCanonical(shape_slot.index, overlap.buf[i]));
+            if (!ds_ShapeSensorCheck(neighbour))
+            {
+                ds_SolverSetWakeUp(pipeline, pipeline->body_pool.buf[ neighbour->body ].set);
+                ds_ContactTryAdd(pipeline, ds_ContactKeyCanonical(shape_slot.index, overlap.buf[i]));
+            }
         }
         ArenaPopScratch();
     }
@@ -146,24 +163,18 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
     return shape->id;
 }
 
-void ds_ShapeDynamicRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, const u32 shape_index, const u32 mass_properties_update)
+void ds_ShapeRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, const u32 shape_index)
 {
     struct ds_Shape *shape = pipeline->shape_pool.buf + shape_index;
 
     while (shape->contact_list.count)
 	{
-        ds_ContactRemove(pipeline, shape->contact_list.first, 1);
+        ds_ContactRemove(pipeline, shape->contact_list.first, !ds_ShapeStaticCheck(shape));
     }
 
     ds_BitSetSet(&pipeline->shape_dynamic_usage_set, shape_index, 0);
     ds_BitSetSet(&pipeline->shape_dirty_set, shape_index, 0);
     DLLRemove(body->shape_list, pipeline->shape_pool.buf, shape_index, body_shape);
-    if (mass_properties_update)
-    {
-        const ds_BodyId body_id = ds_BodyIdInit(shape->body, body->generation);
-        ds_BodyUpdateMassProperties(pipeline, body_id);
-    }
-
     if (ds_ShapeSensorCheck(shape))
     {
         const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + shape->sensor;
@@ -179,34 +190,6 @@ void ds_ShapeDynamicRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, c
 	c_ShapeDBDereference(pipeline->external->cshape_db, shape->cshape_handle);
 	DBVHRemove(pipeline->bvh + ds_ShapeMotion(shape), shape->proxy);
 	ds_PoolRemove(pipeline->shape_pool, shape_index);
-}
-
-void ds_ShapeStaticRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, const u32 index)
-{
-	struct ds_Shape *shape = pipeline->shape_pool.buf + index;
-
-    while (shape->contact_list.count)
-	{
-        ds_ContactRemove(pipeline, shape->contact_list.first, 0);
-    }
-
-    ds_BitSetSet(&pipeline->shape_dirty_set, index, 0);
-    DLLRemove(body->shape_list, pipeline->shape_pool.buf, index, body_shape);
-    if (ds_ShapeSensorCheck(shape))
-    {
-        const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + shape->sensor;
-        while (sensor->shape_pair_list.count)
-        {
-            ds_SensorShapePairRemove(pipeline, (u32) sensor->shape_pair_list.first);
-        }
-        ds_Assert(sensor->body_pair_list.count == 0);
-        ds_BitSetSet(&pipeline->sensor_usage_set, shape->sensor, 0);
-        ds_PoolRemove(pipeline->sensor_pool, shape->sensor);
-    }
-
-	c_ShapeDBDereference(pipeline->external->cshape_db, shape->cshape_handle);
-	DBVHRemove(&pipeline->bvh[DS_MOTION_STATIC], shape->proxy);
-	ds_PoolRemove(pipeline->shape_pool, index);
 }
 
 struct slot ds_ShapeLookup(const struct ds_Dynamics *pipeline, const ds_ShapeId shape_id)

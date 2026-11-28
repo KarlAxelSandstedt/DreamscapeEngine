@@ -295,6 +295,11 @@ void ds_BodyCCDStatic(struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pi
     for (i32 i = b->shape_list.first; i != DLL_SENTINEL; i = s->body_shape.next)
     {
         s = pipeline->shape_pool.buf + i;
+        if (ds_ShapeSensorCheck(s))
+        {
+            continue;
+        }
+
 	    cs = c_ShapeDBShape(pipeline->external->cshape_db, s->cshape_handle);
 
         /* motion upper-bound of any shape particle: */
@@ -324,6 +329,11 @@ void ds_BodyCCDStatic(struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pi
         for (u32 j = 0; j < query.length; ++j)
         {
             const struct ds_Shape *s_static = pipeline->shape_pool.buf + query.buf[j];
+            if (ds_ShapeSensorCheck(s_static))
+            {
+                continue;
+            }
+
             const struct c_Shape *cs_static = c_ShapeDBShape(pipeline->external->cshape_db, s_static->cshape_handle);
             const struct ds_Body *b_static = pipeline->body_pool.buf + s_static->body;
             const struct ds_BodySim *sim_static = pipeline->solver_set_pool.buf[b_static->set].body_sim_pool.buf + b_static->sim;

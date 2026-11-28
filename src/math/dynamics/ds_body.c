@@ -129,8 +129,6 @@ void ds_BodyRemove(struct arena *mem_tmp, struct ds_Dynamics *pipeline, const ds
     }
     ds_Assert(ds_BitSetGet(&pipeline->body_usage_set, body_index));
 
-    const u32 mass_properties_update = 0;
-
     ds_SolverSetWakeUp(pipeline, body->set);
 
 	struct ds_Shape *shape_ptr;
@@ -141,7 +139,7 @@ void ds_BodyRemove(struct arena *mem_tmp, struct ds_Dynamics *pipeline, const ds
 
         while (body->shape_list.count)
         {
-			ds_ShapeDynamicRemove(pipeline, body, body->shape_list.first, mass_properties_update);
+			ds_ShapeRemove(pipeline, body, body->shape_list.first);
         }
 
         while (body->joint_list.count)
@@ -161,7 +159,7 @@ void ds_BodyRemove(struct arena *mem_tmp, struct ds_Dynamics *pipeline, const ds
 	{
         while (body->shape_list.count)
         {
-			ds_ShapeStaticRemove(pipeline, body, body->shape_list.first);
+			ds_ShapeRemove(pipeline, body, body->shape_list.first);
         }
 
         while (body->joint_list.count)
@@ -228,8 +226,22 @@ void ds_BodyUpdateMassProperties(struct ds_Dynamics *pipeline, const ds_BodyId i
     sim->min_extent = F32_MAX_POSITIVE_NORMAL;
     sim->max_extent = V3Zero();
 
-    /* static bodies and bodies without shapes: zero mass, center of mass at the body origin */
-    if (!ds_BodyDynamicCheck(body) || body->shape_list.count == 0)
+    /* sensor shapes have no mass and no part in the extents */
+    u32 solid_count = 0;
+	struct ds_Shape *shape = NULL;
+	u32 s = body->shape_list.first;
+	for (u32 k = 0; k < body->shape_list.count; ++k)
+	{
+		shape = pipeline->shape_pool.buf + s;
+		s = shape->body_shape.next;
+        if (!ds_ShapeSensorCheck(shape))
+        {
+            solid_count += 1;
+        }
+	}
+
+    /* static bodies and bodies without solid shapes: zero mass, center of mass at the body origin */
+    if (!ds_BodyDynamicCheck(body) || solid_count == 0)
     {
         sim->inv_mass = 0.0f;
         sim->local_inv_inertia = M3(0.0f, 0.0f, 0.0f,
@@ -244,16 +256,21 @@ void ds_BodyUpdateMassProperties(struct ds_Dynamics *pipeline, const ds_BodyId i
 				    0.0f, 0.0f, 0.0f,
 				    0.0f, 0.0f, 0.0f);
 
-	f32 *mass = ArenaPush(tmp, body->shape_list.count*sizeof(f32));
-	v3 *center_of_mass = ArenaPush(tmp, body->shape_list.count*sizeof(v3));
-	m3 *inertia_tensor = ArenaPush(tmp, body->shape_list.count*sizeof(m3));
+	f32 *mass = ArenaPush(tmp, solid_count*sizeof(f32));
+	v3 *center_of_mass = ArenaPush(tmp, solid_count*sizeof(v3));
+	m3 *inertia_tensor = ArenaPush(tmp, solid_count*sizeof(m3));
 
-	struct ds_Shape *shape = NULL;
-	u32 s = body->shape_list.first;
-	for (u32 i = 0; i < body->shape_list.count; ++i)
+	u32 i = 0;
+	s = body->shape_list.first;
+	for (u32 k = 0; k < body->shape_list.count; ++k)
 	{
 		shape = pipeline->shape_pool.buf + s;
 		s = shape->body_shape.next;
+        if (ds_ShapeSensorCheck(shape))
+        {
+            continue;
+        }
+
 		const struct c_Shape *cshape = c_ShapeDBShape(pipeline->external->cshape_db, shape->cshape_handle);
 
 		mass[i] = shape->density * cshape->volume;
@@ -270,6 +287,7 @@ void ds_BodyUpdateMassProperties(struct ds_Dynamics *pipeline, const ds_BodyId i
 		/* I_Shape(i) = R * Shape_Inertia * R^-1 */
 		const m3 shape_inertia = M3Scale(cshape->inertia_tensor, shape->density);
 		inertia_tensor[i] = M3Mul(M3Mul(rot_local, shape_inertia), rot_local_inv);
+		i += 1;
 	}
 
     /* zero volume or density on a dynamic body (TODO: c_Shape / body checker) */
@@ -281,7 +299,7 @@ void ds_BodyUpdateMassProperties(struct ds_Dynamics *pipeline, const ds_BodyId i
 	 * d(i) = center_of_mass_Shape(i) - center_of_mass_Body
 	 * I_Body = sum { I_Shape(i) + mass_Shape(i) * (Identity*DOT(d(i),d(i) - OUTER(d(i),d(i)))) }
 	 */
-	for (u32 i = 0; i < body->shape_list.count; ++i)
+	for (i = 0; i < solid_count; ++i)
 	{
 		const v3 d = V3Sub(center_of_mass[i], sim->local_center_of_mass);
 
@@ -302,10 +320,15 @@ void ds_BodyUpdateMassProperties(struct ds_Dynamics *pipeline, const ds_BodyId i
      *             shapes' points p (body frame)
      */
     s = body->shape_list.first;
-    for (u32 i = 0; i < body->shape_list.count; ++i)
+    for (u32 k = 0; k < body->shape_list.count; ++k)
     {
         shape = pipeline->shape_pool.buf + s;
         s = shape->body_shape.next;
+        if (ds_ShapeSensorCheck(shape))
+        {
+            continue;
+        }
+
         const struct c_Shape *cshape = c_ShapeDBShape(pipeline->external->cshape_db, shape->cshape_handle);
         sim->min_extent = F32Min(sim->min_extent, cshape->com_inscribed_sphere_radius);
 

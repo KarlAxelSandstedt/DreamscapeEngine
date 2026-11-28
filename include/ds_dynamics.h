@@ -380,17 +380,15 @@ DEFINE_POOL(ds_ShapePrefabInstance);
  * Allocates a shape according to the values set in Prefab and with given local body frame transform. On success, 
  * an identifier to the shape is returned. On failure (a missing body, or a dynamic body with a density that is
  * not finite and positive), the null id is returned. A dynamic shape wakes its body; a static shape wakes the
- * dynamic bodies whose proxies overlap its proxy and adds their contacts.
+ * dynamic bodies whose proxies overlap its proxy and adds their contacts. A DS_SHAPE_SENSOR shape has no mass (its
+ * density is not read), gets no contacts and wakes nobody.
  */
 ds_ShapeId  ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab *prefab, const ds_Transform *t, const ds_BodyId body, const u64 external_id);
 /* 
- * INTERNAL: Remove the specified shape of a DYNAMIC body and update the island database and contact database state.  
+ * INTERNAL: Remove the specified shape of body and update the island database and contact database state; a
+ * sensor shape's ds_Sensor and pairs go with it. The body's mass properties are not updated.
  */
-void        ds_ShapeDynamicRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, const u32 shape_index, const u32 update_mass_properties);
-/* 
- * INTERNAL: Remove the specified shape of a STATIC body and update the physics state into a valid state. 
- */
-void        ds_ShapeStaticRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, const u32 index);
+void        ds_ShapeRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, const u32 shape_index);
 /*
  * Lookup the specified shape and return it if found. Otherwise return (NULL, POOL_NULL).
  */
@@ -681,7 +679,7 @@ ds_BodyId  ds_BodyAdd(struct ds_Dynamics *pipeline, const struct ds_BodyPrefab *
 void            ds_BodyRemove(struct arena *mem_tmp, struct ds_Dynamics *pipeline, const ds_BodyId id);
 /* Lookup the given body and return it. If it does not exist, return (NULL, POOL_NULL). */
 struct slot	    ds_BodyLookup(const struct ds_Dynamics *pipeline, const ds_BodyId id);
-/* Process the body's shape list and set its internal mass properties accordingly. */
+/* Process the body's shape list and set its internal mass properties accordingly. Sensor shapes are left out. */
 void		    ds_BodyUpdateMassProperties(struct ds_Dynamics *pipeline, const ds_BodyId id);
 /* Set the body's velocities; a non-zero velocity wakes the body's island first. A static body is left as it is. */
 void            ds_BodyVelocitySet(struct ds_Dynamics *pipeline, const ds_BodyId id, const v3 linear_velocity, const v3 angular_velocity);
@@ -835,7 +833,8 @@ DEFINE_POOL(ds_Contact);
 
 /*
  * Add the contact with the given unique key and return its slot. If the shapes' bodies may not collide
- * (ds_BodyPairMayCollide), nothing is added and the empty slot (U32_MAX, NULL) is returned.
+ * (ds_BodyPairMayCollide) or one of the shapes is a sensor, nothing is added and the empty slot (U32_MAX, NULL)
+ * is returned.
  */
 struct slot ds_ContactTryAdd(struct ds_Dynamics *pipeline, const struct ds_ContactKey key);
 /* 

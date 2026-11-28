@@ -45,7 +45,7 @@ struct slot ds_ContactTryAdd(struct ds_Dynamics *pipeline, const struct ds_Conta
         pipeline->shape_pool.buf + key.shape[1],
     };
 
-    if (!ds_BodyPairMayCollide(pipeline, shape[0]->body, shape[1]->body))
+    if (ds_ShapeSensorCheck(shape[0]) || ds_ShapeSensorCheck(shape[1]) || !ds_BodyPairMayCollide(pipeline, shape[0]->body, shape[1]->body))
     {
         return (struct slot) { .index = U32_MAX, .address = NULL };
     }
