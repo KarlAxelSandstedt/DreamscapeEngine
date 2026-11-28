@@ -521,10 +521,14 @@ struct ds_SensorData
 DEFINE_ARRAY_STRUCT(ds_SensorData);
 
 /*
- * General, fetch everything helpers ( external id, start_time, delta_time, ...) 
+ * General, fetch everything helpers ( external id, start_time, delta_time, ...): the bodies (shapes) that
+ * overlapped sensor at the last ds_SensorPhase and still exist, pushed on mem in the order their overlaps
+ * began. ns_sim is the current simulation time (frames_completed * ns_tick, or a time between two ticks),
+ * never earlier than the last ds_SensorPhase: ns_overlap is ns_sim - ns_overlap_start. Empty if sensor is no
+ * live sensor shape or mem is full.
  */
-ds_Array(ds_SensorData) ds_SensorFetchBodyData(struct arena *mem, const struct ds_Dynamics *pipeline, const ds_ShapeId sensor, const u64 ns);
-ds_Array(ds_SensorData) ds_SensorFetchShapeData(struct arena *mem, const struct ds_Dynamics *pipeline, const ds_ShapeId sensor, const u64 ns);
+ds_Array(ds_SensorData) ds_SensorFetchBodyData(struct arena *mem, const struct ds_Dynamics *pipeline, const ds_ShapeId sensor, const u64 ns_sim);
+ds_Array(ds_SensorData) ds_SensorFetchShapeData(struct arena *mem, const struct ds_Dynamics *pipeline, const ds_ShapeId sensor, const u64 ns_sim);
 /* 
  * Fast, intrusive; user can write specialized routine for costly
  * scenarios, he/she just have to traverse the sensor by him/herself. 

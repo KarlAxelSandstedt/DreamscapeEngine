@@ -31,14 +31,86 @@ struct slot ds_SensorLookup(const struct ds_Dynamics *pipeline, const ds_ShapeId
     return slot;
 }
 
-ds_Array(ds_SensorData) ds_SensorFetchBodyData(struct arena *mem, const struct ds_Dynamics *pipeline, const ds_ShapeId sensor, const u64 ns)
+ds_Array(ds_SensorData) ds_SensorFetchBodyData(struct arena *mem, const struct ds_Dynamics *pipeline, const ds_ShapeId sensor, const u64 ns_sim)
 {
-    return (ds_Array(ds_SensorData)) { .buf = NULL, .length = 0, .base = U32_MAX };
+    ds_Array(ds_SensorData) data = { .buf = NULL, .length = 0, .base = U32_MAX };
+    const struct ds_Sensor *s = ds_SensorLookup(pipeline, sensor).address;
+    if (!s || s->body_pair_list.count == 0)
+    {
+        return data;
+    }
+
+    data.buf = ArenaPush(mem, s->body_pair_list.count*sizeof(struct ds_SensorData));
+    if (!data.buf)
+    {
+        return data;
+    }
+
+    const struct ds_SensorBodyPair *pair = NULL;
+    for (i32 i = s->body_pair_list.first; i != DLL_SENTINEL; i = pair->sensor_body_pair.next)
+    {
+        pair = pipeline->sensor_body_pair_pool.buf + i;
+
+        /* removed since the last phase: its pair goes with the next one */
+        if (!ds_BodyLookup(pipeline, pair->body).address)
+        {
+            continue;
+        }
+
+        ds_Assert(ns_sim >= pair->ns_overlap_start);
+        data.buf[data.length] = (struct ds_SensorData)
+        {
+            .body = pair->body,
+            .external_id = pipeline->body_external_pool.buf[ ds_BodyIdIndex(pair->body) ].id,
+            .ns_overlap_start = pair->ns_overlap_start,
+            .ns_overlap = ns_sim - pair->ns_overlap_start,
+        };
+        data.length += 1;
+    }
+
+    ArenaPopPacked(mem, (s->body_pair_list.count - data.length)*sizeof(struct ds_SensorData));
+    return data;
 }
 
-ds_Array(ds_SensorData) ds_SensorFetchShapeData(struct arena *mem, const struct ds_Dynamics *pipeline, const ds_ShapeId sensor, const u64 ns)
+ds_Array(ds_SensorData) ds_SensorFetchShapeData(struct arena *mem, const struct ds_Dynamics *pipeline, const ds_ShapeId sensor, const u64 ns_sim)
 {
-    return (ds_Array(ds_SensorData)) { .buf = NULL, .length = 0, .base = U32_MAX };
+    ds_Array(ds_SensorData) data = { .buf = NULL, .length = 0, .base = U32_MAX };
+    const struct ds_Sensor *s = ds_SensorLookup(pipeline, sensor).address;
+    if (!s || s->shape_pair_list.count == 0)
+    {
+        return data;
+    }
+
+    data.buf = ArenaPush(mem, s->shape_pair_list.count*sizeof(struct ds_SensorData));
+    if (!data.buf)
+    {
+        return data;
+    }
+
+    const struct ds_SensorShapePair *pair = NULL;
+    for (i32 i = s->shape_pair_list.first; i != DLL_SENTINEL; i = pair->sensor_shape_pair.next)
+    {
+        pair = pipeline->sensor_shape_pair_pool.buf + i;
+
+        /* removed since the last phase: its pair goes with the next one */
+        if (!ds_ShapeLookup(pipeline, pair->shape).address)
+        {
+            continue;
+        }
+
+        ds_Assert(ns_sim >= pair->ns_overlap_start);
+        data.buf[data.length] = (struct ds_SensorData)
+        {
+            .shape = pair->shape,
+            .external_id = pipeline->shape_auxilliary_pool.buf[ ds_ShapeIdIndex(pair->shape) ].external.id,
+            .ns_overlap_start = pair->ns_overlap_start,
+            .ns_overlap = ns_sim - pair->ns_overlap_start,
+        };
+        data.length += 1;
+    }
+
+    ArenaPopPacked(mem, (s->shape_pair_list.count - data.length)*sizeof(struct ds_SensorData));
+    return data;
 }
 
 struct ds_SensorPairKey ds_SensorPairKeyInit(const u32 sensor, const u64 visitor)

@@ -2652,6 +2652,248 @@ static struct test_Output DynamicsSensorSweepTest(struct test_Environment *env)
 	return output;
 }
 
+/* what the fetches of SensorFetchTestRun's sensor return, in the order the overlaps began */
+struct sensor_TestFetch
+{
+    const struct ds_Dynamics *pipeline;
+    ds_ShapeId  sensor;
+    ds_BodyId   body[2];
+    u64         body_external[2];
+    u64         body_start[2];
+    ds_ShapeId  shape[3];
+    u64         shape_external[3];
+    u64         shape_start[3];
+};
+
+/* an entry holds its pair's start time, the overlap time for ns_sim and its external id */
+static u32 SensorFetchTestEntry(const struct ds_SensorData *entry, const u64 start, const u64 id, const u64 ns_sim)
+{
+    const u32 times = entry->ns_overlap_start == start && entry->ns_overlap == ns_sim - start;
+    return times && entry->external_id == id;
+}
+
+/* both fetches at ns_sim return exactly f's bodies and shapes, in order, and use the arena for them only */
+static u32 SensorFetchTestCompare(struct arena *mem, const struct sensor_TestFetch *f, const u64 ns_sim)
+{
+    ArenaPushRecord(mem);
+    const u64 mem_left = mem->mem_left;
+    const ds_Array(ds_SensorData) bodies = ds_SensorFetchBodyData(mem, f->pipeline, f->sensor, ns_sim);
+    const u64 used = mem_left - mem->mem_left;
+    const ds_Array(ds_SensorData) shapes = ds_SensorFetchShapeData(mem, f->pipeline, f->sensor, ns_sim);
+
+    /* the two entries and at most an alignment gap */
+    u32 ok = bodies.length == 2 && shapes.length == 3 && used <= 2*sizeof(struct ds_SensorData) + 16;
+    for (u32 i = 0; ok && i < 2; ++i)
+    {
+        const struct ds_SensorData *entry = bodies.buf + i;
+        ok = ds_BodyIdEqual(entry->body, f->body[i]);
+        ok = ok && SensorFetchTestEntry(entry, f->body_start[i], f->body_external[i], ns_sim);
+    }
+
+    for (u32 i = 0; ok && i < 3; ++i)
+    {
+        const struct ds_SensorData *entry = shapes.buf + i;
+        ok = ds_ShapeIdEqual(entry->shape, f->shape[i]);
+        ok = ok && SensorFetchTestEntry(entry, f->shape_start[i], f->shape_external[i], ns_sim);
+    }
+
+    ArenaPopRecord(mem);
+    return ok;
+}
+
+/* a body of the given motion at dynamics_test_origin[0] + position */
+static ds_BodyId SensorFetchTestBody(struct ds_Dynamics *pipeline, const u32 motion, const v3 position, const u64 id)
+{
+    const struct ds_BodyPrefab prefab = { .motion = motion };
+    const ds_TransformWorld t_world =
+    {
+        .rotation = QIdentity(),
+        .position = V3F64Add(dynamics_test_origin[0], V3Promote(position)),
+    };
+    return ds_BodyAdd(pipeline, &prefab, &t_world, id);
+}
+
+/*
+ * ds_SensorFetchBodyData and ds_SensorFetchShapeData. A static sensor box (half width 1); a static
+ * detectable box inside it from the start; a kinematic body whose two detectable boxes, at x -0.6
+ * and +0.6, enter one after the other (lane 1 of SensorPhaseTestRun). Every body and shape has its
+ * own external id. At tick 110 all are in.
+ * Checked: the entries are the pairs' visitors in the order the overlaps began, with their external
+ * ids and the pairs' start times; ns_overlap for a time between two ticks and for the start of the
+ * last pair (0 for it); a visitor removed after the phase is left out though its pairs are still
+ * there; a removed shape's id, a shape that is no sensor and a sensor without pairs give an empty
+ * array.
+ */
+static u32 SensorFetchTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = 1;
+
+    const struct c_Shape zone_src =
+    {
+        .type = C_SHAPE_CONVEX_HULL,
+        .hull = DcelBox(&mem, V3(1.0f, 1.0f, 1.0f)),
+    };
+    const struct c_Shape box_src =
+    {
+        .type = C_SHAPE_CONVEX_HULL,
+        .hull = DcelBox(&mem, V3(0.5f, 0.5f, 0.5f)),
+    };
+    const u32 zone_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("fetch_zone"), &zone_src).index;
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("fetch_box"), &box_src).index;
+    const struct ds_ShapePrefab zone_prefab =
+    {
+        .cshape = zone_cshape,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+        .pool_flags = DS_SHAPE_SENSOR,
+    };
+    const struct ds_ShapePrefab box_prefab =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+        .pool_flags = DS_SHAPE_SENSOR_DETECTABLE,
+    };
+    const ds_Transform t_identity = ds_TransformIdentity();
+    const ds_Transform t_back = { .rotation = QIdentity(), .position = V3(-0.6f, 0.0f, 0.0f) };
+    const ds_Transform t_front = { .rotation = QIdentity(), .position = V3(0.6f, 0.0f, 0.0f) };
+
+    const ds_BodyId zone = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, 1.0f, 0.0f), 900);
+    const ds_ShapeId zone_shape = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, zone, 901);
+    const ds_BodyId empty = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, 1.0f, 40.0f), 910);
+    const ds_ShapeId empty_shape = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, empty, 911);
+    const ds_BodyId resident = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, 1.0f, 0.0f), 1001);
+    const ds_ShapeId resident_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, resident, 2001);
+    const ds_BodyId mover = SensorFetchTestBody(&pipeline, DS_MOTION_KINEMATIC, V3(-4.0f, 1.0f, 0.0f), 1002);
+    const ds_ShapeId back_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_back, mover, 2002);
+    const ds_ShapeId front_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_front, mover, 2003);
+    ds_BodyVelocitySet(&pipeline, mover, V3(2.0f, 0.0f, 0.0f), V3Zero());
+
+    while (pipeline.frames_completed < 110)
+    {
+        SnapshotTestTick(&pipeline);
+    }
+
+    /* the visitors in the order their overlaps began: resident, front box, back box */
+    struct sensor_TestFetch f =
+    {
+        .pipeline = &pipeline,
+        .sensor = zone_shape,
+        .body = { resident, mover },
+        .body_external = { 1001, 1002 },
+        .shape = { resident_shape, front_shape, back_shape },
+        .shape_external = { 2001, 2003, 2002 },
+    };
+    const u32 sensor = ds_SensorLookup(&pipeline, zone_shape).index;
+    u32 pairs = 1;
+    for (u32 i = 0; i < 2; ++i)
+    {
+        const struct ds_SensorPairKey key = ds_SensorPairKeyInit(sensor, f.body[i].val);
+        const struct ds_SensorBodyPair *pair = ds_SensorBodyPairLookup(&pipeline, key).address;
+        if (pair)
+        {
+            f.body_start[i] = pair->ns_overlap_start;
+        }
+        else
+        {
+            pairs = 0;
+        }
+    }
+
+    for (u32 i = 0; i < 3; ++i)
+    {
+        const struct ds_SensorPairKey key = ds_SensorPairKeyInit(sensor, f.shape[i].val);
+        const struct ds_SensorShapePair *pair = ds_SensorShapePairLookup(&pipeline, key).address;
+        if (pair)
+        {
+            f.shape_start[i] = pair->ns_overlap_start;
+        }
+        else
+        {
+            pairs = 0;
+        }
+    }
+
+    if (!pairs || f.shape_start[0] >= f.shape_start[1] || f.shape_start[1] >= f.shape_start[2])
+    {
+        fprintf(stdout, "    tick 110: a pair is missing, or the overlaps began in another order\n");
+        success = 0;
+    }
+
+    /* between two ticks; the start of the last pair */
+    const u64 ns_now = pipeline.frames_completed * pipeline.ns_tick;
+    const u64 ns_sim[2] = { ns_now + pipeline.ns_tick / 2, f.shape_start[2] };
+    for (u32 k = 0; success && k < 2; ++k)
+    {
+        if (!SensorFetchTestCompare(&mem, &f, ns_sim[k]))
+        {
+            fprintf(stdout, "    the fetches at time %llu ns differ from the pairs\n", (unsigned long long) ns_sim[k]);
+            success = 0;
+        }
+    }
+
+    /* the mover is removed after the phase: its pairs wait for the next one, the fetches leave it out */
+    ds_BodyRemove(&mem, &pipeline, mover);
+    const struct ds_Sensor *zone_sensor = ds_SensorLookup(&pipeline, zone_shape).address;
+    const u32 pairs_kept = zone_sensor->body_pair_list.count == 2 && zone_sensor->shape_pair_list.count == 3;
+    ArenaPushRecord(&mem);
+    const ds_Array(ds_SensorData) bodies = ds_SensorFetchBodyData(&mem, &pipeline, zone_shape, ns_now);
+    const ds_Array(ds_SensorData) shapes = ds_SensorFetchShapeData(&mem, &pipeline, zone_shape, ns_now);
+    u32 resident_only = bodies.length == 1 && shapes.length == 1;
+    if (resident_only)
+    {
+        resident_only = ds_BodyIdEqual(bodies.buf[0].body, resident) && bodies.buf[0].external_id == 1001;
+        resident_only = resident_only && ds_ShapeIdEqual(shapes.buf[0].shape, resident_shape);
+        resident_only = resident_only && shapes.buf[0].external_id == 2001;
+    }
+
+    if (!pairs_kept || !resident_only)
+    {
+        fprintf(stdout, "    after the removal: pairs kept %u, resident alone %u\n", pairs_kept, resident_only);
+        success = 0;
+    }
+
+    /* a removed shape's id, a shape that is no sensor, a sensor without pairs */
+    const ds_ShapeId no_entries[3] = { back_shape, resident_shape, empty_shape };
+    u32 entry_count = 0;
+    for (u32 i = 0; i < 3; ++i)
+    {
+        entry_count += ds_SensorFetchBodyData(&mem, &pipeline, no_entries[i], ns_now).length;
+        entry_count += ds_SensorFetchShapeData(&mem, &pipeline, no_entries[i], ns_now).length;
+    }
+
+    if (entry_count != 0)
+    {
+        fprintf(stdout, "    %u entries fetched where none are expected\n", entry_count);
+        success = 0;
+    }
+    ArenaPopRecord(&mem);
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* the sensor fetch helpers (SensorFetchTestRun) */
+static struct test_Output DynamicsSensorFetchTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SensorFetchTestRun());
+
+	return output;
+}
+
 #define SNAPSHOT_CACHE_TEST_BOXES       2       /* per side */
 #define SNAPSHOT_CACHE_TEST_SLEEP_TICKS 600     /* the boxes fall asleep well before */
 #define SNAPSHOT_CACHE_TEST_MAX         1       /* the lowered cache_count_max */
@@ -8182,6 +8424,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsSensorMassTest,
     DynamicsSensorSleepTest,
     DynamicsSensorSweepTest,
+    DynamicsSensorFetchTest,
     DynamicsSnapshotCacheMaxTest,
     DynamicsMeshArrayStatsTest,
     DynamicsShapeTest,
