@@ -228,8 +228,8 @@ u32 ds_DynamicsConfigTryDeserializeBitPacked(struct SS *ss, struct ds_DynamicsCo
     return 1;
 }
 
-#define DS_DYNAMICS_DRAW_CONFIG_VERSION 3u
-#define DS_DYNAMICS_DRAW_CONFIG_SIZE    (4 + 15*4 + 8*4 + (23 + DRAW_POINT_COLOR_COUNT)*16)
+#define DS_DYNAMICS_DRAW_CONFIG_VERSION 4u
+#define DS_DYNAMICS_DRAW_CONFIG_SIZE    (4 + 15*4 + 8*4 + (25 + DRAW_POINT_COLOR_COUNT)*16)
 
 u64 ds_DynamicsDrawConfigSerializeSize(const struct ds_DynamicsDrawConfig *config)
 {
@@ -279,6 +279,8 @@ void ds_DynamicsDrawConfigSerialize(struct SS *ss, const struct ds_DynamicsDrawC
     V4Serialize(ss, config->color_touching);
     V4Serialize(ss, config->color_not_touching);
     V4Serialize(ss, config->color_fast);
+    V4Serialize(ss, config->color_sensor);
+    V4Serialize(ss, config->color_sensed);
     for (u32 i = 0; i < DRAW_POINT_COLOR_COUNT; ++i)
     {
         V4Serialize(ss, config->color_point[i]);
@@ -340,6 +342,8 @@ u32 ds_DynamicsDrawConfigTryDeserialize(struct SS *ss, struct ds_DynamicsDrawCon
     V4Deserialize(&ss_mut, &config->color_touching);
     V4Deserialize(&ss_mut, &config->color_not_touching);
     V4Deserialize(&ss_mut, &config->color_fast);
+    V4Deserialize(&ss_mut, &config->color_sensor);
+    V4Deserialize(&ss_mut, &config->color_sensed);
     for (u32 i = 0; i < DRAW_POINT_COLOR_COUNT; ++i)
     {
         V4Deserialize(&ss_mut, &config->color_point[i]);

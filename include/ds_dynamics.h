@@ -1621,6 +1621,7 @@ enum ds_ShapeColorMode
     DRAW_COLOR_VELOCITY,            /* blue to red by linear kinetic energy, energy_max red */
     DRAW_COLOR_TOUCHING,            /* lit while in contact */
     DRAW_COLOR_FAST,                /* lit while fast (BODY_FLAG_FAST: needed CCD in the last step) */
+    DRAW_COLOR_SENSOR,              /* lit while inside a sensor, static shapes too */
     DRAW_COLOR_MODE_COUNT
 };
 
@@ -1679,6 +1680,8 @@ struct ds_DynamicsDrawConfig
     v4      color_touching;         /* TOUCHING */
     v4      color_not_touching;
     v4      color_fast;             /* FAST; the other dynamic bodies color_dynamic */
+    v4      color_sensor;           /* sensor shapes, in every mode */
+    v4      color_sensed;           /* SENSOR; the other dynamic bodies color_dynamic */
     v4      color_point[DRAW_POINT_COLOR_COUNT];    /* [constraint colour] under GRAPH_COLOR; else [CG_COLOR_COUNT + mode] */
     v4      color_contact_force;
     v4      color_friction_force;

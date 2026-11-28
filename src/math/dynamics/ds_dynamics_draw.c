@@ -67,6 +67,8 @@ struct ds_DynamicsDrawConfig ds_DynamicsDrawConfigDerive(const struct ds_Dynamic
     config.color_touching = ds_DynamicsDrawConfigColor(config.color_touching);
     config.color_not_touching = ds_DynamicsDrawConfigColor(config.color_not_touching);
     config.color_fast = ds_DynamicsDrawConfigColor(config.color_fast);
+    config.color_sensor = ds_DynamicsDrawConfigColor(config.color_sensor);
+    config.color_sensed = ds_DynamicsDrawConfigColor(config.color_sensed);
     for (u32 i = 0; i < DRAW_POINT_COLOR_COUNT; ++i)
     {
         config.color_point[i] = ds_DynamicsDrawConfigColor(config.color_point[i]);
@@ -114,6 +116,8 @@ struct ds_DynamicsDrawConfig ds_DynamicsDrawConfigDefault(void)
         .color_touching = V4(1.0f, 0.8f, 0.2f, 0.9f),
         .color_not_touching = V4(0.35f, 0.35f, 0.35f, 0.9f),
         .color_fast = V4(1.0f, 0.55f, 0.0f, 0.9f),
+        .color_sensor = V4(0.2f, 0.9f, 0.9f, 0.15f),
+        .color_sensed = V4(1.0f, 0.3f, 0.8f, 0.9f),
         /* the graph palette: saturated hues, spread so index neighbours differ; then one colour per mode */
         .color_point =
         {

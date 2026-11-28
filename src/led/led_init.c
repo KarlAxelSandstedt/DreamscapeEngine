@@ -57,6 +57,7 @@ const char *shape_color_mode_str_buf[DRAW_COLOR_MODE_COUNT] =
 	"DRAW_COLOR_VELOCITY",
 	"DRAW_COLOR_TOUCHING",
 	"DRAW_COLOR_FAST",
+	"DRAW_COLOR_SENSOR",
 };
 const char **shape_color_mode_str = shape_color_mode_str_buf;
 

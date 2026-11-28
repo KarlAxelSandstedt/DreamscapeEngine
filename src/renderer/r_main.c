@@ -328,13 +328,20 @@ static v4 r_InternalShapeColor(const struct ds_Dynamics *pipeline, const struct 
 			return (fast) ? config->color_fast : config->color_dynamic;
 		}
 
+		case DRAW_COLOR_SENSOR:
+		{
+			return config->color_dynamic;
+		}
+
 		default: { return config->color_shape; }
 	}
 }
 
 /*
  * draw_shapes: every shape as an instanced raw mesh (built on first sight) at the tick's pose, bodies sharing a
- * c_Shape in one draw (the batch number is the shape's slot); the colour by the config's mode
+ * c_Shape in one draw (the batch number is the shape's slot); the colour by the config's mode. A sensor is
+ * color_sensor in every mode and drawn after the layer's other transparent shapes (depth 0): it encloses
+ * what it senses.
  */
 static void r_InternalDrawShapes(const struct led *led)
 {
@@ -342,6 +349,33 @@ static void r_InternalDrawShapes(const struct led *led)
 	const struct ds_Dynamics *pipeline = led->physics;
 	const struct ds_DynamicsDrawConfig *config = &pipeline->runtime.draw_config;
 	const u32 depth_exponent = 1 + F32ExponentBits(led->cam.fz_far);
+
+	/* DRAW_COLOR_SENSOR: the shapes inside a sensor are the visitors of the sensor shape pairs */
+	struct ds_BitSet sensed = { 0 };
+	if (config->shape_color_mode == DRAW_COLOR_SENSOR)
+	{
+		sensed = ds_BitSetAlloc(g_scene->mem_frame, pipeline->shape_pool.count_max, 0, NOT_GROWABLE);
+		if (!sensed.bits && pipeline->shape_pool.count_max)
+		{
+			LogString(T_RENDERER, S_ERROR, "no frame memory for the sensed shapes, none lit");
+		}
+
+		const u64 block_count = (sensed.bits) ? pipeline->sensor_shape_pair_usage_set.block_count : 0;
+		for (u64 bi = 0; bi < block_count; ++bi)
+		{
+			struct ds_BitBlock it = ds_BitBlockInit(pipeline->sensor_shape_pair_usage_set.bits[bi], bi);
+			while (ds_BitBlockHasNext(&it))
+			{
+				const u64 pi = ds_BitBlockNext(&it);
+				const struct ds_SensorShapePair *pair = pipeline->sensor_shape_pair_pool.buf + pi;
+				if (ds_ShapeLookup(pipeline, pair->shape).address)
+				{
+					ds_BitSetSet(&sensed, ds_ShapeIdIndex(pair->shape), 1);
+				}
+			}
+		}
+	}
+
 	for (u64 bi = 0; bi < pipeline->body_usage_set.block_count; ++bi)
 	{
 		struct ds_BitBlock it = ds_BitBlockInit(pipeline->body_usage_set.bits[bi], bi);
@@ -352,7 +386,6 @@ static void r_InternalDrawShapes(const struct led *led)
 			for (i32 si = body->shape_list.first; si != DLL_SENTINEL; si = shape->body_shape.next)
 			{
 				shape = pipeline->shape_pool.buf + si;
-				const v4 color = r_InternalShapeColor(pipeline, config, body, (u32) si);
 				struct c_Shape *cshape = c_ShapeDBShape(pipeline->external->cshape_db, shape->cshape_handle);
 				const struct r_Mesh *mesh = r_MeshShape(cshape, config->refinement);
 				if (!mesh)
@@ -365,9 +398,24 @@ static void r_InternalDrawShapes(const struct led *led)
 
 				const f32 dist = V3Length(V3F64Demote(V3F64Sub(transform.position, led->cam.position)));
 				const u32 unit_exponent = F32ExponentBits(dist);
-				const u64 depth = (unit_exponent <= depth_exponent && unit_exponent > (depth_exponent - 23))
+				u64 depth = (unit_exponent <= depth_exponent && unit_exponent > (depth_exponent - 23))
 					? (0x00800000 | F32MantissaBits(dist)) >> (depth_exponent - unit_exponent + 1)
 					: 0;
+				v4 color;
+				if (ds_ShapeSensorCheck(shape))
+				{
+					color = config->color_sensor;
+					depth = 0;
+				}
+				else if ((u64) si < sensed.bit_count && ds_BitSetGet(&sensed, (u64) si))
+				{
+					color = config->color_sensed;
+				}
+				else
+				{
+					color = r_InternalShapeColor(pipeline, config, body, (u32) si);
+				}
+
 				const u64 transparency = (color.w == 1.0f) ? R_CMD_TRANSPARENCY_OPAQUE : R_CMD_TRANSPARENCY_ADDITIVE;
 				const u64 material = r_MaterialConstructRaw(PROGRAM_PROXY3D, shape->cshape_handle, TEXTURE_NONE);
 				const u64 elements = (mesh->index_data) ? R_CMD_ELEMENTS : R_CMD_ARRAYS;
