@@ -296,8 +296,10 @@ transform, ds_Body must also store its center of mass:
 */
 
 /* bits 0-1: the motion (DS_MOTION_MASK) */
-#define DS_SHAPE_SENSOR             ((u32) 1 << 2)
-#define DS_SHAPE_SENSOR_DETECTABLE  ((u32) 1 << 3)
+#define DS_SHAPE_SENSOR                 ((u32) 1 << 2)
+#define DS_SHAPE_SENSOR_DETECTABLE      ((u32) 1 << 3)
+#define DS_SENSOR_EMIT_SHAPE_OVERLAP    ((u32) 1 << 4)
+#define DS_SENSOR_EMIT_BODY_OVERLAP     ((u32) 1 << 5)
 
 #define ds_ShapeMotion(b)	    ((b)->pool_flags & DS_MOTION_MASK)
 #define ds_ShapeStaticCheck(b)	(ds_ShapeMotion(b) == DS_MOTION_STATIC)
@@ -2145,6 +2147,29 @@ u32 ds_SensorJobPhaseDispatch(const ds_JobId job);
 		__physics_debug_event->contact_removed_shapes[1] = shape1;				            \
 	}
 
+#define PHYSICS_EVENT_SENSOR(pipeline, event_type, visitor, _sensor, _visitor, _external, _visitor_external)  \
+	{                                                                                       \
+		struct ds_PhysicsEvent *__physics_debug_event = ds_PhysicsEventPush(pipeline);      \
+		__physics_debug_event->type = event_type;                                           \
+		__physics_debug_event->sensor_shape = _sensor;                                      \
+		__physics_debug_event->visitor = _visitor;                                          \
+		__physics_debug_event->sensor_external = _external;                                 \
+		__physics_debug_event->sensor_visitor_external = _visitor_external;                 \
+	}
+
+#define PhysicsEventSensorShapeBegin(pipeline, sensor, shape, external, shape_external)     \
+	PHYSICS_EVENT_SENSOR(pipeline, PHYSICS_EVENT_SENSOR_SHAPE_BEGIN, sensor_visitor_shape,  \
+	                     sensor, shape, external, shape_external)
+#define PhysicsEventSensorShapeEnd(pipeline, sensor, shape, external, shape_external)       \
+	PHYSICS_EVENT_SENSOR(pipeline, PHYSICS_EVENT_SENSOR_SHAPE_END, sensor_visitor_shape,    \
+	                     sensor, shape, external, shape_external)
+#define PhysicsEventSensorBodyBegin(pipeline, sensor, body, external, body_external)        \
+	PHYSICS_EVENT_SENSOR(pipeline, PHYSICS_EVENT_SENSOR_BODY_BEGIN, sensor_visitor_body,    \
+	                     sensor, body, external, body_external)
+#define PhysicsEventSensorBodyEnd(pipeline, sensor, body, external, body_external)          \
+	PHYSICS_EVENT_SENSOR(pipeline, PHYSICS_EVENT_SENSOR_BODY_END, sensor_visitor_body,      \
+	                     sensor, body, external, body_external)
+
 enum ds_PhysicsEventType
 {
 	PHYSICS_EVENT_CONTACT_NEW,
@@ -2157,6 +2182,10 @@ enum ds_PhysicsEventType
 	PHYSICS_EVENT_BODY_NEW,
 	PHYSICS_EVENT_BODY_REMOVED,
 	PHYSICS_EVENT_JOINT_BREAKING,   /* the joint's reaction exceeded a threshold this tick */
+	PHYSICS_EVENT_SENSOR_SHAPE_BEGIN,
+	PHYSICS_EVENT_SENSOR_SHAPE_END,
+	PHYSICS_EVENT_SENSOR_BODY_BEGIN,
+	PHYSICS_EVENT_SENSOR_BODY_END,
 	PHYSICS_EVENT_COUNT
 };
 
@@ -2179,6 +2208,18 @@ struct ds_PhysicsEvent
         {
             ds_BodyId      contact_removed_bodies[2];
             ds_ShapeId          contact_removed_shapes[2];
+        };
+
+        struct
+        {
+            ds_ShapeId          sensor_shape;
+            union
+            {
+                ds_ShapeId      sensor_visitor_shape;
+                ds_BodyId       sensor_visitor_body;
+            };
+            u64                 sensor_external;
+            u64                 sensor_visitor_external;
         };
 	};
 };

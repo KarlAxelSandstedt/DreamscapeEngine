@@ -164,6 +164,14 @@ struct slot ds_SensorBodyPairAdd(struct ds_Dynamics *pipeline, const u32 sensor_
     DLLAppend(sensor->body_pair_list, pipeline->sensor_body_pair_pool.buf, slot.index, sensor_body_pair);
     ds_HashMapAdd(&pipeline->sensor_body_pair_map, ds_SensorPairKeyHash(ds_SensorPairKeyInit(sensor_index, pair->body.val)), slot.index);
 
+    if (sensor->pool_flags & DS_SENSOR_EMIT_BODY_OVERLAP)
+    {
+        const ds_ShapeId sensor_id = pipeline->shape_pool.buf[sensor->shape].id;
+        const u64 sensor_external = pipeline->shape_auxilliary_pool.buf[sensor->shape].external.id;
+        const u64 external = pipeline->body_external_pool.buf[body_index].id;
+        PhysicsEventSensorBodyBegin(pipeline, sensor_id, pair->body, sensor_external, external);
+    }
+
     return slot;
 }
 
@@ -172,6 +180,19 @@ void ds_SensorBodyPairRemove(struct ds_Dynamics *pipeline, const u32 body_pair_i
     struct ds_SensorBodyPair *pair = pipeline->sensor_body_pair_pool.buf + body_pair_index;
     struct ds_Sensor *sensor = pipeline->sensor_pool.buf + pair->sensor;
     ds_Assert(pair->shape_pair_list.count == 0);
+
+    if (sensor->pool_flags & DS_SENSOR_EMIT_BODY_OVERLAP)
+    {
+        const ds_ShapeId sensor_id = pipeline->shape_pool.buf[sensor->shape].id;
+        const u64 sensor_external = pipeline->shape_auxilliary_pool.buf[sensor->shape].external.id;
+        u64 external = DS_EXTERNAL_ID_NULL;
+        if (ds_BodyLookup(pipeline, pair->body).address)
+        {
+            external = pipeline->body_external_pool.buf[ ds_BodyIdIndex(pair->body) ].id;
+        }
+
+        PhysicsEventSensorBodyEnd(pipeline, sensor_id, pair->body, sensor_external, external);
+    }
 
     DLLRemove(sensor->body_pair_list, pipeline->sensor_body_pair_pool.buf, body_pair_index, sensor_body_pair);
     ds_HashMapRemove(&pipeline->sensor_body_pair_map, ds_SensorPairKeyHash(ds_SensorPairKeyInit(pair->sensor, pair->body.val)), body_pair_index);
@@ -241,6 +262,14 @@ struct slot ds_SensorShapePairAdd(struct ds_Dynamics *pipeline, const u32 sensor
     DLLAppend(body_pair->shape_pair_list, pipeline->sensor_shape_pair_pool.buf, slot.index, body_shape_pair);
     ds_HashMapAdd(&pipeline->sensor_shape_pair_map, ds_SensorPairKeyHash(ds_SensorPairKeyInit(sensor_index, pair->shape.val)), slot.index);
 
+    if (sensor->pool_flags & DS_SENSOR_EMIT_SHAPE_OVERLAP)
+    {
+        const ds_ShapeId sensor_id = pipeline->shape_pool.buf[sensor->shape].id;
+        const u64 sensor_external = pipeline->shape_auxilliary_pool.buf[sensor->shape].external.id;
+        const u64 external = pipeline->shape_auxilliary_pool.buf[shape_index].external.id;
+        PhysicsEventSensorShapeBegin(pipeline, sensor_id, pair->shape, sensor_external, external);
+    }
+
     return slot;
 }
 
@@ -249,6 +278,19 @@ void ds_SensorShapePairRemove(struct ds_Dynamics *pipeline, const u32 shape_pair
     struct ds_SensorShapePair *pair = pipeline->sensor_shape_pair_pool.buf + shape_pair_index;
     struct ds_Sensor *sensor = pipeline->sensor_pool.buf + pair->sensor;
     struct ds_SensorBodyPair *body_pair = pipeline->sensor_body_pair_pool.buf + pair->body_pair;
+
+    if (sensor->pool_flags & DS_SENSOR_EMIT_SHAPE_OVERLAP)
+    {
+        const ds_ShapeId sensor_id = pipeline->shape_pool.buf[sensor->shape].id;
+        const u64 sensor_external = pipeline->shape_auxilliary_pool.buf[sensor->shape].external.id;
+        u64 external = DS_EXTERNAL_ID_NULL;
+        if (ds_ShapeLookup(pipeline, pair->shape).address)
+        {
+            external = pipeline->shape_auxilliary_pool.buf[ ds_ShapeIdIndex(pair->shape) ].external.id;
+        }
+
+        PhysicsEventSensorShapeEnd(pipeline, sensor_id, pair->shape, sensor_external, external);
+    }
 
     DLLRemove(sensor->shape_pair_list, pipeline->sensor_shape_pair_pool.buf, shape_pair_index, sensor_shape_pair);
     DLLRemove(body_pair->shape_pair_list, pipeline->sensor_shape_pair_pool.buf, shape_pair_index, body_shape_pair);

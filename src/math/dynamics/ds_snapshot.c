@@ -683,6 +683,10 @@ static u64 PhysicsEventPayloadSize(const enum ds_PhysicsEventType type)
 		case PHYSICS_EVENT_BODY_NEW:
 		case PHYSICS_EVENT_BODY_REMOVED:        return sizeof(u32);
 		case PHYSICS_EVENT_JOINT_BREAKING:      return SNAPSHOT_ID_SIZE;
+		case PHYSICS_EVENT_SENSOR_SHAPE_BEGIN:
+		case PHYSICS_EVENT_SENSOR_SHAPE_END:
+		case PHYSICS_EVENT_SENSOR_BODY_BEGIN:
+		case PHYSICS_EVENT_SENSOR_BODY_END:     return 2*SNAPSHOT_ID_SIZE + 2*sizeof(u64);
 		default:                                return 0;
 	}
 }
@@ -732,6 +736,17 @@ void ds_PhysicsEventSerialize(struct SS *ss, const struct ds_PhysicsEvent *event
 		case PHYSICS_EVENT_JOINT_BREAKING:
 		{
 			SSWriteU64Le(ss, event->joint.val);
+		} break;
+
+		case PHYSICS_EVENT_SENSOR_SHAPE_BEGIN:
+		case PHYSICS_EVENT_SENSOR_SHAPE_END:
+		case PHYSICS_EVENT_SENSOR_BODY_BEGIN:
+		case PHYSICS_EVENT_SENSOR_BODY_END:
+		{
+			SSWriteU64Le(ss, event->sensor_shape.val);
+			SSWriteU64Le(ss, event->sensor_visitor_shape.val);
+			SSWriteU64Le(ss, event->sensor_external);
+			SSWriteU64Le(ss, event->sensor_visitor_external);
 		} break;
 
 		default: break;
@@ -787,6 +802,17 @@ u32 ds_PhysicsEventTryDeserialize(struct SS *ss, struct ds_PhysicsEvent *event)
 		case PHYSICS_EVENT_JOINT_BREAKING:
 		{
 			event->joint.val = SSReadU64Le(ss);
+		} break;
+
+		case PHYSICS_EVENT_SENSOR_SHAPE_BEGIN:
+		case PHYSICS_EVENT_SENSOR_SHAPE_END:
+		case PHYSICS_EVENT_SENSOR_BODY_BEGIN:
+		case PHYSICS_EVENT_SENSOR_BODY_END:
+		{
+			event->sensor_shape.val = SSReadU64Le(ss);
+			event->sensor_visitor_shape.val = SSReadU64Le(ss);
+			event->sensor_external = SSReadU64Le(ss);
+			event->sensor_visitor_external = SSReadU64Le(ss);
 		} break;
 
 		default: break;

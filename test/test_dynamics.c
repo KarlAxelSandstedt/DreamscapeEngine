@@ -2894,6 +2894,368 @@ static struct test_Output DynamicsSensorFetchTest(struct test_Environment *env)
 	return output;
 }
 
+#define SENSOR_EVENT_TEST_MAX    64
+
+/* a sensor event as the test records it */
+struct sensor_TestEvent
+{
+    u32 type;
+    u64 tick;
+    u64 sensor;             /* the sensor shape's id */
+    u64 visitor;            /* the visitor shape's or body's id */
+    u64 sensor_external;
+    u64 visitor_external;
+};
+
+/* the sensor events collected so far; a match looks at those from mark on */
+struct sensor_TestLog
+{
+    struct sensor_TestEvent event[SENSOR_EVENT_TEST_MAX];
+    u32 count;
+    u32 mark;
+};
+
+/* the events expected of one sensor, in order */
+struct sensor_TestExpect
+{
+    u64 sensor;
+    u64 sensor_external;
+    struct sensor_TestEvent event[8];
+    u32 count;
+};
+
+/* move the pipeline's pending sensor events to the log, in order, and clear its event list */
+static void SensorEventTestCollect(struct sensor_TestLog *log, struct ds_Dynamics *pipeline)
+{
+    const u32 type_first = PHYSICS_EVENT_SENSOR_SHAPE_BEGIN;
+    const u32 type_last = PHYSICS_EVENT_SENSOR_BODY_END;
+    const struct ds_PhysicsEvent *event = NULL;
+    for (i32 i = pipeline->event_list.first; i != DLL_SENTINEL; i = event->node.next)
+    {
+        event = pipeline->event_pool.buf + i;
+        const u32 type = (u32) event->type;
+        if (type < type_first || type_last < type || log->count == SENSOR_EVENT_TEST_MAX)
+        {
+            continue;
+        }
+
+        log->event[log->count] = (struct sensor_TestEvent)
+        {
+            .type = type,
+            .tick = event->ns / pipeline->ns_tick,
+            .sensor = event->sensor_shape.val,
+            .visitor = event->sensor_visitor_shape.val,
+            .sensor_external = event->sensor_external,
+            .visitor_external = event->sensor_visitor_external,
+        };
+        log->count += 1;
+    }
+
+    ds_PoolFlush(pipeline->event_pool);
+    DLLFlush(pipeline->event_list);
+}
+
+/* one more expected event of x's sensor: the visitor's id and external id; tick 0 accepts any tick */
+static void SensorEventTestExpect(struct sensor_TestExpect *x, const u32 type, const u64 tick, const u64 id, const u64 external)
+{
+    x->event[x->count] = (struct sensor_TestEvent)
+    {
+        .type = type,
+        .tick = tick,
+        .sensor = x->sensor,
+        .visitor = id,
+        .sensor_external = x->sensor_external,
+        .visitor_external = external,
+    };
+    x->count += 1;
+}
+
+/* the log's events of x's sensor (found by its external id), from the mark on, are exactly the expected ones */
+static u32 SensorEventTestMatch(const struct sensor_TestLog *log, const struct sensor_TestExpect *x)
+{
+    u32 matched = 0;
+    for (u32 i = log->mark; i < log->count; ++i)
+    {
+        const struct sensor_TestEvent *event = log->event + i;
+        if (event->sensor_external != x->sensor_external)
+        {
+            continue;
+        }
+
+        if (matched == x->count)
+        {
+            return 0;
+        }
+
+        const struct sensor_TestEvent *e = x->event + matched;
+        const u32 ids = event->type == e->type && event->sensor == e->sensor && event->visitor == e->visitor;
+        const u32 tick = e->tick == 0 || event->tick == e->tick;
+        if (!ids || !tick || event->visitor_external != e->visitor_external)
+        {
+            return 0;
+        }
+
+        matched += 1;
+    }
+
+    return matched == x->count;
+}
+
+/* print the log's events of one sensor, from the mark on */
+static void SensorEventTestPrint(const struct sensor_TestLog *log, const u64 sensor_external)
+{
+    for (u32 i = log->mark; i < log->count; ++i)
+    {
+        const struct sensor_TestEvent *event = log->event + i;
+        if (event->sensor_external == sensor_external)
+        {
+            const unsigned long long tick = event->tick;
+            const unsigned long long visitor = event->visitor_external;
+            fprintf(stdout, "        type %u at tick %llu, visitor external id %llu\n", event->type, tick, visitor);
+        }
+    }
+}
+
+/* tick once and collect the tick's sensor events */
+static void SensorEventTestTick(struct sensor_TestLog *log, struct ds_Dynamics *pipeline)
+{
+    ds_DynamicsConfigPush(pipeline);
+    ds_DynamicsTick(DynamicsTestTickArena(), pipeline, NSEC_PER_SEC / 60);
+    SensorEventTestCollect(log, pipeline);
+}
+
+/*
+ * Sensor events. Static sensor boxes (half width 1), 10 m apart in z, each crossed along x by a kinematic
+ * body with two detectable boxes, back and front (the lanes of SensorPhaseTestRun):
+ *   lanes 0 to 3: no event flag, DS_SENSOR_EMIT_SHAPE_OVERLAP, DS_SENSOR_EMIT_BODY_OVERLAP, both; the
+ *                 front box's overlap begins at tick 57 and ends at 148, the back one's at 93 and 184;
+ *   lane 4:       both flags; the boxes swap within tick 150.
+ * Checked per sensor: exactly the expected events, in order, with ids, external ids and ticks: none
+ * without a flag; the body begin before its first shape begin and the last shape end before the body
+ * end; in the swap tick the ends before the begins.
+ * Then, at a sensor with both flags and a static box inside: the box's body is removed and another
+ * takes its slots: no event at the removal; the next tick ends the old pairs with the old ids and a
+ * null external id, then begins the new ones. The sensor is removed: its pairs end at once, with the
+ * visitor's external id; a snapshot taken with those events pending restores them.
+ */
+static u32 SensorEventTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 32*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = 1;
+
+    const struct c_Shape zone_src =
+    {
+        .type = C_SHAPE_CONVEX_HULL,
+        .hull = DcelBox(&mem, V3(1.0f, 1.0f, 1.0f)),
+    };
+    const struct c_Shape box_src =
+    {
+        .type = C_SHAPE_CONVEX_HULL,
+        .hull = DcelBox(&mem, V3(0.5f, 0.5f, 0.5f)),
+    };
+    const u32 zone_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("event_zone"), &zone_src).index;
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("event_box"), &box_src).index;
+    const struct ds_ShapePrefab box_prefab =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+        .pool_flags = DS_SHAPE_SENSOR_DETECTABLE,
+    };
+    struct ds_ShapePrefab zone_prefab =
+    {
+        .cshape = zone_cshape,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    const u32 both = DS_SENSOR_EMIT_SHAPE_OVERLAP | DS_SENSOR_EMIT_BODY_OVERLAP;
+    const u32 lane_flags[5] = { 0, DS_SENSOR_EMIT_SHAPE_OVERLAP, DS_SENSOR_EMIT_BODY_OVERLAP, both, both };
+    const ds_Transform t_identity = ds_TransformIdentity();
+    const f32 pass_offset[2] = { -0.6f, 0.6f };
+    const f32 swap_offset[2] = { -1.4833f, 1.5167f };
+
+    /* external ids of lane k: sensor body 100 + k and shape 200 + k; mover 1000 + k, back 1100 + k, front 1200 + k */
+    ds_ShapeId zone[5];
+    ds_BodyId mover[5];
+    ds_ShapeId box[5][2];
+    for (u32 k = 0; k < 5; ++k)
+    {
+        const f32 z = 10.0f * (f32) k;
+        zone_prefab.pool_flags = DS_SHAPE_SENSOR | lane_flags[k];
+        const ds_BodyId zone_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, 1.0f, z), 100 + k);
+        zone[k] = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, zone_body, 200 + k);
+
+        const f32 x = (k < 4) ? -4.0f : -5.0f;
+        const f32 *offset = (k < 4) ? pass_offset : swap_offset;
+        mover[k] = SensorFetchTestBody(&pipeline, DS_MOTION_KINEMATIC, V3(x, 1.0f, z), 1000 + k);
+        for (u32 i = 0; i < 2; ++i)
+        {
+            const ds_Transform t_local = { .rotation = QIdentity(), .position = V3(offset[i], 0.0f, 0.0f) };
+            box[k][i] = ds_ShapeAdd(&pipeline, &box_prefab, &t_local, mover[k], 1100 + 100*i + k);
+        }
+
+        ds_BodyVelocitySet(&pipeline, mover[k], V3(2.0f, 0.0f, 0.0f), V3Zero());
+    }
+
+    struct sensor_TestLog *log = ArenaPushZero(&mem, sizeof(struct sensor_TestLog));
+    while (pipeline.frames_completed < 250)
+    {
+        SensorEventTestTick(log, &pipeline);
+    }
+
+    const u32 bb = PHYSICS_EVENT_SENSOR_BODY_BEGIN;
+    const u32 be = PHYSICS_EVENT_SENSOR_BODY_END;
+    const u32 sb = PHYSICS_EVENT_SENSOR_SHAPE_BEGIN;
+    const u32 se = PHYSICS_EVENT_SENSOR_SHAPE_END;
+    for (u32 k = 0; k < 5; ++k)
+    {
+        struct sensor_TestExpect x = { .sensor = zone[k].val, .sensor_external = 200 + k };
+        const u64 body = mover[k].val;
+        const u64 back = box[k][0].val;
+        const u64 front = box[k][1].val;
+        if (k == 1)
+        {
+            SensorEventTestExpect(&x, sb, 57, front, 1200 + k);
+            SensorEventTestExpect(&x, sb, 93, back, 1100 + k);
+            SensorEventTestExpect(&x, se, 148, front, 1200 + k);
+            SensorEventTestExpect(&x, se, 184, back, 1100 + k);
+        }
+        else if (k == 2)
+        {
+            SensorEventTestExpect(&x, bb, 57, body, 1000 + k);
+            SensorEventTestExpect(&x, be, 184, body, 1000 + k);
+        }
+        else if (k == 3)
+        {
+            SensorEventTestExpect(&x, bb, 57, body, 1000 + k);
+            SensorEventTestExpect(&x, sb, 57, front, 1200 + k);
+            SensorEventTestExpect(&x, sb, 93, back, 1100 + k);
+            SensorEventTestExpect(&x, se, 148, front, 1200 + k);
+            SensorEventTestExpect(&x, se, 184, back, 1100 + k);
+            SensorEventTestExpect(&x, be, 184, body, 1000 + k);
+        }
+        else if (k == 4)
+        {
+            SensorEventTestExpect(&x, bb, 0, body, 1000 + k);
+            SensorEventTestExpect(&x, sb, 0, front, 1200 + k);
+            SensorEventTestExpect(&x, se, 150, front, 1200 + k);
+            SensorEventTestExpect(&x, be, 150, body, 1000 + k);
+            SensorEventTestExpect(&x, bb, 150, body, 1000 + k);
+            SensorEventTestExpect(&x, sb, 150, back, 1100 + k);
+            SensorEventTestExpect(&x, se, 0, back, 1100 + k);
+            SensorEventTestExpect(&x, be, 0, body, 1000 + k);
+        }
+
+        if (!SensorEventTestMatch(log, &x))
+        {
+            fprintf(stdout, "    lane %u: its sensor's events are not the %u expected ones\n", k, x.count);
+            SensorEventTestPrint(log, x.sensor_external);
+            success = 0;
+        }
+    }
+
+    if (log->count != 20)
+    {
+        fprintf(stdout, "    %u sensor events over the lanes' run, 20 expected\n", log->count);
+        success = 0;
+    }
+
+    /* a sensor with both flags (external ids 2000, 2001) and a static box in it (2100, 2101) */
+    const v3 watch_position = V3(0.0f, 1.0f, 80.0f);
+    zone_prefab.pool_flags = DS_SHAPE_SENSOR | both;
+    const ds_BodyId watch_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, watch_position, 2000);
+    const ds_ShapeId watch = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, watch_body, 2001);
+    const ds_BodyId old_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, watch_position, 2100);
+    const ds_ShapeId old_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, old_body, 2101);
+    log->mark = log->count;
+    SensorEventTestTick(log, &pipeline);
+    struct sensor_TestExpect entered = { .sensor = watch.val, .sensor_external = 2001 };
+    SensorEventTestExpect(&entered, bb, 251, old_body.val, 2100);
+    SensorEventTestExpect(&entered, sb, 251, old_shape.val, 2101);
+    if (!SensorEventTestMatch(log, &entered))
+    {
+        fprintf(stdout, "    the box's begin events are not as expected\n");
+        success = 0;
+    }
+
+    /* the box's body is removed and another (2200, 2201) takes its slots: nothing until the next phase */
+    ds_BodyRemove(&mem, &pipeline, old_body);
+    const ds_BodyId new_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, watch_position, 2200);
+    const ds_ShapeId new_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, new_body, 2201);
+    log->mark = log->count;
+    SensorEventTestCollect(log, &pipeline);
+    const u32 body_slot_reused = ds_BodyIdIndex(new_body) == ds_BodyIdIndex(old_body);
+    const u32 shape_slot_reused = ds_ShapeIdIndex(new_shape) == ds_ShapeIdIndex(old_shape);
+    if (log->count != log->mark || !body_slot_reused || !shape_slot_reused)
+    {
+        fprintf(stdout, "    events at the removal, or the new box is not in the old slots\n");
+        success = 0;
+    }
+
+    SensorEventTestTick(log, &pipeline);
+    struct sensor_TestExpect replaced = { .sensor = watch.val, .sensor_external = 2001 };
+    SensorEventTestExpect(&replaced, se, 252, old_shape.val, DS_EXTERNAL_ID_NULL);
+    SensorEventTestExpect(&replaced, be, 252, old_body.val, DS_EXTERNAL_ID_NULL);
+    SensorEventTestExpect(&replaced, bb, 252, new_body.val, 2200);
+    SensorEventTestExpect(&replaced, sb, 252, new_shape.val, 2201);
+    if (!SensorEventTestMatch(log, &replaced))
+    {
+        fprintf(stdout, "    the events after the box was replaced are not as expected\n");
+        success = 0;
+    }
+
+    /* the sensor is removed: its pairs end at once; a snapshot taken now carries the pending events */
+    ds_BodyRemove(&mem, &pipeline, watch_body);
+    const u64 size = ds_DynamicsSerializeSize(&pipeline);
+    struct SS snap = SSAlloc(&mem, size);
+    ds_DynamicsSerialize(&snap, &pipeline);
+    snap.bit_index = 0;
+    struct ds_Dynamics copy;
+    const u32 restored = ds_DynamicsTryDeserialize(&mem, &snap, &copy, &external);
+    struct sensor_TestExpect removed = { .sensor = watch.val, .sensor_external = 2001 };
+    SensorEventTestExpect(&removed, se, 252, new_shape.val, 2201);
+    SensorEventTestExpect(&removed, be, 252, new_body.val, 2200);
+    log->mark = log->count;
+    SensorEventTestCollect(log, &pipeline);
+    u32 pending = SensorEventTestMatch(log, &removed);
+    if (restored)
+    {
+        log->mark = log->count;
+        SensorEventTestCollect(log, &copy);
+        pending = pending && SensorEventTestMatch(log, &removed);
+        ds_DynamicsDealloc(&copy);
+    }
+
+    if (!restored || !pending)
+    {
+        fprintf(stdout, "    the sensor's removal: restored %u, its end events in both %u\n", restored, pending);
+        success = 0;
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* sensor events by the sensors' flags (SensorEventTestRun) */
+static struct test_Output DynamicsSensorEventTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SensorEventTestRun());
+
+	return output;
+}
+
 #define SNAPSHOT_CACHE_TEST_BOXES       2       /* per side */
 #define SNAPSHOT_CACHE_TEST_SLEEP_TICKS 600     /* the boxes fall asleep well before */
 #define SNAPSHOT_CACHE_TEST_MAX         1       /* the lowered cache_count_max */
@@ -8425,6 +8787,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsSensorSleepTest,
     DynamicsSensorSweepTest,
     DynamicsSensorFetchTest,
+    DynamicsSensorEventTest,
     DynamicsSnapshotCacheMaxTest,
     DynamicsMeshArrayStatsTest,
     DynamicsShapeTest,
