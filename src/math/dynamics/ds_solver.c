@@ -408,7 +408,7 @@ void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_Proxy
                 dirty->shape = j;
                 dirty->reinsert = 1;
 
-                if (!BTRootCheck(node))
+                if (!kinematic && !BTRootCheck(node))
                 {
                     const u32 parent_index = node->bt_parent & BT_INDEX_MASK;
                     const struct BVHNode *parent = bvh->pool.buf + parent_index;

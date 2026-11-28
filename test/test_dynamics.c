@@ -3556,7 +3556,8 @@ static void SensorElevatorTestRunTo(struct sensor_TestElevator *e, struct sensor
  *   3. a second box is put on the deck at b: the elevator carries it to a and parks.
  * Checked: the trips, where the platform parks, that each rider is still on the deck after its ride,
  * the sensor's events (begin, end, begin) and nothing else, the rider's entry in the fetched data
- * with the ride's time, and that the sensor shape never has a contact.
+ * with the ride's time, that the sensor shape never has a contact, and that after the round trip
+ * neither of the platform's proxies is larger than its shape's box and twice its padding.
  */
 static u32 SensorElevatorTestRun(void)
 {
@@ -3665,6 +3666,26 @@ static u32 SensorElevatorTestRun(void)
         fprintf(stdout, "    ride 2: parked at a %u, platform at %f, ", parked_a, height);
         fprintf(stdout, "rider %f above it\n", above_deck);
         success = 0;
+    }
+
+    /* after the round trip neither of the platform's proxies is larger than its box and twice its padding */
+    const struct ds_Body *platform = ds_BodyLookup(&pipeline, elevator.platform).address;
+    const struct ds_Shape *part = NULL;
+    for (i32 si = platform->shape_list.first; si != DLL_SENTINEL; si = part->body_shape.next)
+    {
+        part = pipeline.shape_pool.buf + si;
+        const f32 padding = 2.0f*(pipeline.config.solver.speculative_distance + part->margin);
+        struct aabb limit = ds_ShapeWorldBbox(&pipeline, part);
+        limit.min = V3AddConstant(limit.min, -padding);
+        limit.max = V3AddConstant(limit.max, padding);
+        const struct aabb *proxy = &pipeline.bvh[DS_MOTION_KINEMATIC].pool.buf[part->proxy].bbox;
+        if (!AabbContains(&limit, proxy))
+        {
+            const f32 tall = proxy->max.y - proxy->min.y;
+            const f32 tall_limit = limit.max.y - limit.min.y;
+            fprintf(stdout, "    a proxy of the platform is %f tall, its limit %f\n", tall, tall_limit);
+            success = 0;
+        }
     }
 
     /* the sensor's events over the whole run, and no contact on the sensor shape */
