@@ -133,7 +133,7 @@ static void c_MeshTestInit(struct arena *mem, struct c_MeshTestHelper *helper, c
     helper->tri = MeshQuery(mem, mesh, &bbox);
 }
 
-static u32 c_MeshTestTriangle(v3 tri[3], const struct c_MeshTestHelper *helper, const u32 tri_index)
+static u32 c_MeshSetAndTestTriangle(v3 tri[3], const struct c_MeshTestHelper *helper, const u32 tri_index)
 {
     const u32 *v = helper->mesh->tri[tri_index].buf;
     for (u32 i = 0; i < 3; ++i)
@@ -163,7 +163,7 @@ u32 c_MeshSphereTest(const struct c_Shape *s0, const ds_TransformWorld *t0, cons
     for (u32 candidate = 0; candidate < helper.tri.length && !overlap; ++candidate)
     {
         v3 tri[3];
-        if (!c_MeshTestTriangle(tri, &helper, helper.tri.buf[candidate]))
+        if (!c_MeshSetAndTestTriangle(tri, &helper, helper.tri.buf[candidate]))
         {
             continue;
         }
@@ -195,7 +195,7 @@ u32 c_MeshCapsuleTest(const struct c_Shape *s0, const ds_TransformWorld *t0, con
     for (u32 candidate = 0; candidate < helper.tri.length && !overlap; ++candidate)
     {
         v3 tri[3];
-        if (!c_MeshTestTriangle(tri, &helper, helper.tri.buf[candidate]))
+        if (!c_MeshSetAndTestTriangle(tri, &helper, helper.tri.buf[candidate]))
         {
             continue;
         }
@@ -226,7 +226,7 @@ u32 c_MeshHullTest(const struct c_Shape *s0, const ds_TransformWorld *t0, const 
     for (u32 candidate = 0; candidate < helper.tri.length && !overlap; ++candidate)
     {
         v3 tri[3];
-        if (!c_MeshTestTriangle(tri, &helper, helper.tri.buf[candidate]))
+        if (!c_MeshSetAndTestTriangle(tri, &helper, helper.tri.buf[candidate]))
         {
             continue;
         }

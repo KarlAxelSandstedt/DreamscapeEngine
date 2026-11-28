@@ -228,8 +228,8 @@ u32 ds_DynamicsConfigTryDeserializeBitPacked(struct SS *ss, struct ds_DynamicsCo
     return 1;
 }
 
-#define DS_DYNAMICS_DRAW_CONFIG_VERSION 4u
-#define DS_DYNAMICS_DRAW_CONFIG_SIZE    (4 + 15*4 + 8*4 + (25 + DRAW_POINT_COLOR_COUNT)*16)
+#define DS_DYNAMICS_DRAW_CONFIG_VERSION 5u
+#define DS_DYNAMICS_DRAW_CONFIG_SIZE    (4 + 16*4 + 8*4 + (26 + DRAW_POINT_COLOR_COUNT)*16)
 
 u64 ds_DynamicsDrawConfigSerializeSize(const struct ds_DynamicsDrawConfig *config)
 {
@@ -245,6 +245,7 @@ void ds_DynamicsDrawConfigSerialize(struct SS *ss, const struct ds_DynamicsDrawC
     SSWriteU32Le(ss, (u32) config->shape_color_mode);
     SSWriteU32Le(ss, config->draw_dbvh);
     SSWriteU32Le(ss, config->draw_sbvh);
+    SSWriteU32Le(ss, config->draw_kbvh);
     SSWriteU32Le(ss, config->draw_bounds);
     SSWriteU32Le(ss, config->draw_mesh_bvh);
     SSWriteU32Le(ss, config->draw_constraint_points);
@@ -266,6 +267,7 @@ void ds_DynamicsDrawConfigSerialize(struct SS *ss, const struct ds_DynamicsDrawC
     SSWriteF32Le(ss, config->shape_lightness);
     V4Serialize(ss, config->color_dbvh);
     V4Serialize(ss, config->color_sbvh);
+    V4Serialize(ss, config->color_kbvh);
     V4Serialize(ss, config->color_bounds);
     V4Serialize(ss, config->color_mesh_bvh);
     V4Serialize(ss, config->color_shape);
@@ -308,6 +310,7 @@ u32 ds_DynamicsDrawConfigTryDeserialize(struct SS *ss, struct ds_DynamicsDrawCon
     config->shape_color_mode = (enum ds_ShapeColorMode) SSReadU32Le(&ss_mut);
     config->draw_dbvh = SSReadU32Le(&ss_mut);
     config->draw_sbvh = SSReadU32Le(&ss_mut);
+    config->draw_kbvh = SSReadU32Le(&ss_mut);
     config->draw_bounds = SSReadU32Le(&ss_mut);
     config->draw_mesh_bvh = SSReadU32Le(&ss_mut);
     config->draw_constraint_points = SSReadU32Le(&ss_mut);
@@ -329,6 +332,7 @@ u32 ds_DynamicsDrawConfigTryDeserialize(struct SS *ss, struct ds_DynamicsDrawCon
     config->shape_lightness = SSReadF32Le(&ss_mut);
     V4Deserialize(&ss_mut, &config->color_dbvh);
     V4Deserialize(&ss_mut, &config->color_sbvh);
+    V4Deserialize(&ss_mut, &config->color_kbvh);
     V4Deserialize(&ss_mut, &config->color_bounds);
     V4Deserialize(&ss_mut, &config->color_mesh_bvh);
     V4Deserialize(&ss_mut, &config->color_shape);

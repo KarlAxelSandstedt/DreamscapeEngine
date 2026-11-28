@@ -1645,6 +1645,7 @@ struct ds_DynamicsDrawConfig
     enum ds_ShapeColorMode shape_color_mode;
     u32     draw_dbvh;              /* the dynamic proxy tree, per frame */
     u32     draw_sbvh;              /* the static proxy tree, per frame */
+    u32     draw_kbvh;              /* the kinematic proxy tree, per frame */
     u32     draw_bounds;            /* every shape's proxy box, per frame */
     u32     draw_mesh_bvh;          /* every tri mesh's BVH, built once per shape (c_Shape.render_bvh) */
     u32     draw_constraint_points; /* every manifold point (body 0's side) and joint anchor (r_PointWorld) */
@@ -1671,6 +1672,7 @@ struct ds_DynamicsDrawConfig
 
     v4      color_dbvh;
     v4      color_sbvh;
+    v4      color_kbvh;
     v4      color_bounds;
     v4      color_mesh_bvh;
     v4      color_shape;            /* UNIFORM */

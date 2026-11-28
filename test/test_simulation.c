@@ -281,6 +281,8 @@ static struct test_Output DynamicsConfigSerializeTest(struct test_Environment *e
     draw.color_awake.z = inf;
     draw.color_sensor = V4(0.5f, 0.25f, 0.125f, 0.0625f);
     draw.color_sensed.w = 2.0f;
+    draw.draw_kbvh = 3;
+    draw.color_kbvh = V4(0.25f, 0.5f, 0.75f, 0.125f);
     const u64 draw_size = ds_DynamicsDrawConfigSerializeSize(&draw);
     struct SS dss = SSAlloc(env->mem_1, draw_size);
     TEST_NOT_EQUAL(NULL, dss.buf);
@@ -299,6 +301,8 @@ static struct test_Output DynamicsConfigSerializeTest(struct test_Environment *e
     TEST_TRUE(draw_read.color_awake.z == 1.0f);
     TEST_TRUE(draw_read.color_sensor.x == 0.5f && draw_read.color_sensor.w == 0.0625f);
     TEST_TRUE(draw_read.color_sensed.w == 1.0f && draw_read.color_sensed.x == draw.color_sensed.x);
+    TEST_EQUAL(1u, draw_read.draw_kbvh);
+    TEST_TRUE(draw_read.color_kbvh.x == 0.25f && draw_read.color_kbvh.w == 0.125f);
     dss.bit_index = 0;
     SSWriteU32Le(&dss, 0xffffffffu);
     dss.bit_index = 0;

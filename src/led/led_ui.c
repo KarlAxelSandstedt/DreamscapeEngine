@@ -1135,6 +1135,29 @@ static void led_Ui(struct led *led, const struct ui_Visual *visual)
 								{
 									ui_Pad();
 									ui_Width(ui_SizePixel(24.0f, 1.0f))
+									node = ui_NodeAllocF(UI_DRAW_BORDER | UI_DRAW_BACKGROUND | UI_INTER_LEFT_CLICK, "###draw_12").address;
+									ui_Pad();
+									ui_NodeAllocF(UI_DRAW_TEXT, "draw KBVT");
+									if (node->inter & UI_INTER_LEFT_CLICK)
+									{
+										led->physics->runtime.draw_config.draw_kbvh = !led->physics->runtime.draw_config.draw_kbvh;
+									}
+
+									if (led->physics->runtime.draw_config.draw_kbvh)
+									{
+										node->background_color = V4(0.9f, 0.9f, 0.9f, 1.0f);
+									}
+
+									if (node->inter & UI_INTER_HOVER)
+									{
+										node->background_color = V4(0.3f, 0.3f, 0.4f, 1.0f);
+									}
+								}
+
+								ui_Parent(ui_NodeAllocNonHashed(UI_FLAG_NONE).index)
+								{
+									ui_Pad();
+									ui_Width(ui_SizePixel(24.0f, 1.0f))
 									node = ui_NodeAllocF(UI_DRAW_BORDER | UI_DRAW_BACKGROUND | UI_INTER_LEFT_CLICK, "###draw_2").address;
 									ui_Pad();
 									ui_NodeAllocF(UI_DRAW_TEXT, "draw bounding boxes");

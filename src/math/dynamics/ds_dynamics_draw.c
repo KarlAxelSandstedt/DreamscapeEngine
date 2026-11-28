@@ -31,6 +31,7 @@ struct ds_DynamicsDrawConfig ds_DynamicsDrawConfigDerive(const struct ds_Dynamic
     config.shape_color_mode = (enum ds_ShapeColorMode) U32Min(config.shape_color_mode, DRAW_COLOR_MODE_COUNT - 1);
     config.draw_dbvh = U32Min(config.draw_dbvh, 1);
     config.draw_sbvh = U32Min(config.draw_sbvh, 1);
+    config.draw_kbvh = U32Min(config.draw_kbvh, 1);
     config.draw_bounds = U32Min(config.draw_bounds, 1);
     config.draw_mesh_bvh = U32Min(config.draw_mesh_bvh, 1);
     config.draw_constraint_points = U32Min(config.draw_constraint_points, 1);
@@ -54,6 +55,7 @@ struct ds_DynamicsDrawConfig ds_DynamicsDrawConfigDerive(const struct ds_Dynamic
 
     config.color_dbvh = ds_DynamicsDrawConfigColor(config.color_dbvh);
     config.color_sbvh = ds_DynamicsDrawConfigColor(config.color_sbvh);
+    config.color_kbvh = ds_DynamicsDrawConfigColor(config.color_kbvh);
     config.color_bounds = ds_DynamicsDrawConfigColor(config.color_bounds);
     config.color_mesh_bvh = ds_DynamicsDrawConfigColor(config.color_mesh_bvh);
     config.color_shape = ds_DynamicsDrawConfigColor(config.color_shape);
@@ -103,6 +105,7 @@ struct ds_DynamicsDrawConfig ds_DynamicsDrawConfigDefault(void)
         .refinement = 12,
         .color_dbvh = V4(0.8f, 0.1f, 0.0f, 0.6f),
         .color_sbvh = V4(0.0f, 0.8f, 0.1f, 0.6f),
+        .color_kbvh = V4(0.1f, 0.2f, 0.85f, 0.6f),
         .color_bounds = V4(0.8f, 0.1f, 0.6f, 1.0f),
         .color_mesh_bvh = V4(0.0f, 0.8f, 0.1f, 0.6f),
         .color_shape = V4(0.7f, 0.7f, 0.7f, 1.0f),
