@@ -209,6 +209,10 @@ struct led
     u32                     play_jump;              /* TODO(Remove/Refactor) space was pressed this frame */
     u32                     jingle_entity;          /* TODO(Remove/Refactor) kinematic scene: the slab led_Core reverses every 30 ticks (0: none) */
     u32                     jingle_half_second;     /* TODO(Remove/Refactor) the 30-tick period the slab's direction was last sent for */
+    u32                     elevator_entity;        /* TODO(Remove/Refactor) sensor scene: the lift (0: none) */
+    u32                     elevator_at_b;          /* TODO(Remove/Refactor) the lift's end: 0 low, 1 high */
+    u32                     elevator_moving;        /* TODO(Remove/Refactor) the lift is between its ends */
+    u32                     crate_entity;           /* TODO(Remove/Refactor) sensor scene: the crate (0: none) */
 
 	/* TODO move stuff into led project/led_Core or something */
 	struct arena 		    frame;

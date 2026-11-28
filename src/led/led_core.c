@@ -1570,6 +1570,174 @@ void led_KinematicSetup(struct led *led)
     led->pending_body_color_mode = RB_COLOR_MODE_BODY;
 }
 
+/* TODO(Remove/Refactor) sensor scene: the lift's ends (its height over the scene's floor) and speed */
+#define LED_ELEVATOR_LOW        0.15f
+#define LED_ELEVATOR_HIGH       4.15f
+#define LED_ELEVATOR_SPEED      1.0f
+
+/*
+ * Sensor showcase over a floor (top at y = 0), drawn under DRAW_COLOR_SENSOR, 16 m in front of the camera's
+ * start (10, 1, 5), which looks along +z. The cubes and the field's back wall are detectable, nothing else.
+ * The lift (x = 3): a kinematic deck with a sensor over it (DS_SENSOR_EMIT_BODY_OVERLAP); a body entering
+ * while it is parked sends it to its other end, 4 m up or down (led_EngineRun starts it, led_Core stops it).
+ * The crate (x = 10): four static walls around a sensor without event flags; the viewport shows its body
+ * count. One cube in front of it is undetectable. The ball (x = 17): a heavy ball carrying a sensor sphere
+ * of radius 2, sent at 4 m/s into a field of cubes with a static wall behind.
+ */
+void led_SensorSetup(struct led *led)
+{
+    ds_CPoolFlush(led->joint_pool);
+	struct ds_Window *sys_win = ds_WindowAddress(g_editor->window);
+
+    const f32 cube_hw = 0.25f;
+    const v3 floor_center = V3(10.0f, -0.5f, 21.0f);
+    const v3 lift_center = V3(3.0f, LED_ELEVATOR_LOW, 21.0f);
+    const v3 crate_center = V3(10.0f, 0.0f, 21.0f);
+    const v3 ball_center = V3(17.0f, 0.5f, 16.0f);
+    const v3 field_center = V3(17.0f, cube_hw, 22.0f);
+    const v4 color = V4(0.8f, 0.6f, 0.6f, 0.6f);
+
+    led_CollisionBoxAdd(led, Utf8Inline("c_floor"), V3(20.0f, 0.5f, 10.0f));
+    led_CollisionBoxAdd(led, Utf8Inline("c_cube"), V3(cube_hw, cube_hw, cube_hw));
+    led_CollisionBoxAdd(led, Utf8Inline("c_hidden_cube"), V3(cube_hw, cube_hw, cube_hw));
+    led_CollisionBoxAdd(led, Utf8Inline("c_deck"), V3(1.5f, 0.1f, 1.5f));
+    led_CollisionBoxAdd(led, Utf8Inline("c_lift_zone"), V3(1.3f, 0.5f, 1.3f));
+    led_CollisionBoxAdd(led, Utf8Inline("c_crate_wall_x"), V3(0.05f, 0.75f, 1.6f));
+    led_CollisionBoxAdd(led, Utf8Inline("c_crate_wall_z"), V3(1.6f, 0.75f, 0.05f));
+    led_CollisionBoxAdd(led, Utf8Inline("c_crate_zone"), V3(1.5f, 0.75f, 1.5f));
+    led_CollisionBoxAdd(led, Utf8Inline("c_field_wall"), V3(4.0f, 0.5f, 0.25f));
+    led_CollisionSphereAdd(led, Utf8Inline("c_ball"), 0.5f);
+    led_CollisionSphereAdd(led, Utf8Inline("c_reach"), 2.0f);
+
+    /* shape prefab s_<name> on c_<name> with its render mesh and its flags (a new prefab is undetectable) */
+    const u32 hidden = DS_SHAPE_SENSOR_UNDETECTABLE;
+    const char *shape[11] =
+    {
+        "floor",
+        "cube",
+        "hidden_cube",
+        "deck",
+        "lift_zone",
+        "crate_wall_x",
+        "crate_wall_z",
+        "crate_zone",
+        "field_wall",
+        "ball",
+        "reach",
+    };
+    const f32 density[11] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 20.0f, 1.0f };
+    const u32 flags[11] =
+    {
+        hidden,
+        0,
+        hidden,
+        hidden,
+        DS_SHAPE_SENSOR | DS_SENSOR_EMIT_BODY_OVERLAP,
+        hidden,
+        hidden,
+        DS_SHAPE_SENSOR,
+        0,
+        hidden,
+        DS_SHAPE_SENSOR,
+    };
+    for (u32 i = 0; i < 11; ++i)
+    {
+        const utf8 c = Utf8Format(sys_win->ui->mem_frame, "c_%s", shape[i]);
+        const utf8 rm = Utf8Format(sys_win->ui->mem_frame, "rm_%s", shape[i]);
+        const utf8 sp = Utf8Format(sys_win->ui->mem_frame, "s_%s", shape[i]);
+        led_RenderMeshAdd(led, rm, c);
+        struct ds_ShapePrefab *prefab = led_ShapePrefabAdd(led, sp, c, density[i], 0.0f, 0.5f).address;
+        prefab->pool_flags = flags[i];
+        led_ShapePrefabAttachRenderMesh(led, sp, rm);
+    }
+
+    /* the bodies of one shape */
+    ds_Transform t = ds_TransformIdentity();
+    const char *single[4] = { "floor", "cube", "hidden_cube", "field_wall" };
+    const u32 single_motion[4] = { DS_MOTION_STATIC, DS_MOTION_DYNAMIC, DS_MOTION_DYNAMIC, DS_MOTION_STATIC };
+    for (u32 i = 0; i < 4; ++i)
+    {
+        const utf8 sp = Utf8Format(sys_win->ui->mem_frame, "s_%s", single[i]);
+        const utf8 rb = Utf8Format(sys_win->ui->mem_frame, "rb_%s", single[i]);
+        const utf8 l = Utf8Format(sys_win->ui->mem_frame, "l_s_%s", single[i]);
+        led_RigidBodyPrefabAdd(led, rb, single_motion[i]);
+        led_RigidBodyPrefabAttachShape(led, rb, sp, l, &t);
+    }
+
+    /* the ball and its sensor sphere */
+    const utf8 rb_ball = Utf8Inline("rb_ball");
+    led_RigidBodyPrefabAdd(led, rb_ball, DS_MOTION_DYNAMIC);
+    led_RigidBodyPrefabAttachShape(led, rb_ball, Utf8Inline("s_ball"), Utf8Inline("l_s_ball"), &t);
+    led_RigidBodyPrefabAttachShape(led, rb_ball, Utf8Inline("s_reach"), Utf8Inline("l_s_reach"), &t);
+
+    /* the lift: its sensor from the deck's top up to 1 m over it */
+    const utf8 rb_lift = Utf8Inline("rb_lift");
+    led_RigidBodyPrefabAdd(led, rb_lift, DS_MOTION_KINEMATIC);
+    led_RigidBodyPrefabAttachShape(led, rb_lift, Utf8Inline("s_deck"), Utf8Inline("l_s_deck"), &t);
+    t.position = V3(0.0f, 0.6f, 0.0f);
+    led_RigidBodyPrefabAttachShape(led, rb_lift, Utf8Inline("s_lift_zone"), Utf8Inline("l_s_zone"), &t);
+
+    /* the crate: its inside is 3 x 1.5 x 3 m over the floor, the sensor fills it */
+    const utf8 rb_crate = Utf8Inline("rb_crate");
+    led_RigidBodyPrefabAdd(led, rb_crate, DS_MOTION_STATIC);
+    t.position = V3(0.0f, 0.75f, 0.0f);
+    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_zone"), Utf8Inline("l_s_zone"), &t);
+    t.position = V3(-1.55f, 0.75f, 0.0f);
+    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_x"), Utf8Inline("l_s_wall0"), &t);
+    t.position = V3(1.55f, 0.75f, 0.0f);
+    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_x"), Utf8Inline("l_s_wall1"), &t);
+    t.position = V3(0.0f, 0.75f, -1.55f);
+    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_z"), Utf8Inline("l_s_wall2"), &t);
+    t.position = V3(0.0f, 0.75f, 1.55f);
+    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_z"), Utf8Inline("l_s_wall3"), &t);
+
+    led_JointSceneNodeAdd(led, "floor", 0, floor_center, Utf8Inline("rb_floor"), color);
+
+    /* --- the lift: one cube on its deck, two beside it --- */
+    const ds_Id lift = led_JointSceneNodeAdd(led, "lift", 0, lift_center, Utf8Inline("rb_lift"), color);
+    led->elevator_entity = led_NodeLookup(led, lift).index;
+    const v3 on_deck = V3(lift_center.x, lift_center.y + 0.1f + cube_hw + 0.01f, lift_center.z);
+    led_JointSceneNodeAdd(led, "lift_cube", 0, on_deck, Utf8Inline("rb_cube"), color);
+    for (u32 i = 0; i < 2; ++i)
+    {
+        const v3 position = V3(lift_center.x + 2.5f, cube_hw, lift_center.z - 0.5f + (f32) i);
+        led_JointSceneNodeAdd(led, "lift_cube", 1 + i, position, Utf8Inline("rb_cube"), color);
+    }
+
+    /* --- the crate: three cubes inside; six cubes and the undetectable one in front of it --- */
+    const ds_Id crate = led_JointSceneNodeAdd(led, "crate", 0, crate_center, Utf8Inline("rb_crate"), color);
+    led->crate_entity = led_NodeLookup(led, crate).index;
+    for (u32 i = 0; i < 3; ++i)
+    {
+        const v3 position = V3(crate_center.x - 0.8f + 0.8f * (f32) i, cube_hw, crate_center.z);
+        led_JointSceneNodeAdd(led, "crate_cube", i, position, Utf8Inline("rb_cube"), color);
+    }
+
+    for (u32 i = 0; i < 6; ++i)
+    {
+        const v3 position = V3(crate_center.x - 1.5f + 0.6f * (f32) i, cube_hw, crate_center.z - 3.0f);
+        led_JointSceneNodeAdd(led, "crate_cube", 3 + i, position, Utf8Inline("rb_cube"), color);
+    }
+
+    const v3 hidden_position = V3(crate_center.x + 2.1f, cube_hw, crate_center.z - 3.0f);
+    led_JointSceneNodeAdd(led, "crate_hidden_cube", 0, hidden_position, Utf8Inline("rb_hidden_cube"), color);
+
+    /* --- the ball, its 5 x 5 field of cubes 1.5 m apart and the wall behind --- */
+    const ds_Id ball = led_JointSceneNodeAdd(led, "ball", 0, ball_center, Utf8Inline("rb_ball"), color);
+    led_NodeSetVelocity(led, ball, V3(0.0f, 0.0f, 4.0f), V3Zero());
+    for (u32 i = 0; i < 25; ++i)
+    {
+        const v3 offset = V3(-3.0f + 1.5f * (f32) (i % 5), 0.0f, -3.0f + 1.5f * (f32) (i / 5));
+        const v3 position = V3Add(field_center, offset);
+        led_JointSceneNodeAdd(led, "field_cube", i, position, Utf8Inline("rb_cube"), color);
+    }
+
+    const v3 wall_position = V3(field_center.x, 0.5f, field_center.z + 4.5f);
+    led_JointSceneNodeAdd(led, "field_wall", 0, wall_position, Utf8Inline("rb_field_wall"), color);
+
+    led->physics->runtime.draw_config.shape_color_mode = DRAW_COLOR_SENSOR;
+}
+
 enum led_MeshKind
 {
     LED_MESH_WAVES,     /* a rolling field */
@@ -2970,6 +3138,36 @@ static void led_EngineRun(struct led *led, const u32 physics_ticked)
 			{
 				ds_JointRemove(led->physics, event->joint);
 			} break;
+
+			/* TODO(Remove/Refactor) sensor scene: a body entering the parked lift's sensor sends it off */
+			case PHYSICS_EVENT_SENSOR_BODY_BEGIN:
+			{
+				const struct ds_Shape *sensor = ds_ShapeLookup(led->physics, event->sensor_shape).address;
+				const struct ds_SimHost *host = ds_SimHostLookup(&led->srv, led->sim).address;
+				if (!sensor || led->elevator_moving || host->record_mode == SIM_MODE_REPLAY)
+				{
+					break;
+				}
+
+				const u32 entity = (u32) led->physics->body_external_pool.buf[sensor->body].id;
+				if (entity == led->elevator_entity)
+				{
+					led->elevator_at_b = !led->elevator_at_b;
+					led->elevator_moving = 1;
+					const f32 speed = (led->elevator_at_b) ? LED_ELEVATOR_SPEED : -LED_ELEVATOR_SPEED;
+					const struct ds_SimCmd velocity_set =
+					{
+						.type = SIM_CMD_BODY_VELOCITY_SET,
+						.body_velocity_set =
+						{
+							.entity = led->elevator_entity,
+							.linear_velocity = V3(0.0f, speed, 0.0f),
+							.angular_velocity = V3Zero(),
+						},
+					};
+					ds_CPoolPushValue(led->cmds, velocity_set);
+				}
+			} break;
 		}
 
         DLLRemove(led->physics->event_list, led->physics->event_pool.buf, ei, node);
@@ -3046,6 +3244,10 @@ static void led_EngineInit(struct led *led)
 	//TODO move this into engine flush
 	ds_SimHostReset(&led->srv, led->sim);
 	ds_DynamicsConfigPush(led->physics);
+
+	/* TODO(Remove/Refactor) sensor scene: the lift starts parked at its low end */
+	led->elevator_at_b = 0;
+	led->elevator_moving = 0;
 
     /* the scene as the first frame's commands: bodies with their shapes, then the joints */
     ds_CPool(ds_SimCmd) cmds;
@@ -3131,7 +3333,8 @@ void led_Core(struct led *led)
 		led_WallSmashSimulationSetup(led);
 #else
 		//led_DungeonSetup(led);
-		led_KinematicSetup(led);
+		//led_KinematicSetup(led);
+		led_SensorSetup(led);
 		//led_JointSetup(led);
 		//led_MeshSetup(led);
 		//led_WallSmashSimulationSetup(led);
@@ -3170,6 +3373,33 @@ void led_Core(struct led *led)
 		const f32 direction = (half_second % 2 == 0) ? 1.0f : -1.0f;
 		const struct ds_SimCmd velocity_set = { .type = SIM_CMD_BODY_VELOCITY_SET, .body_velocity_set = { .entity = led->jingle_entity, .linear_velocity = V3(direction, 0.0f, 0.0f), .angular_velocity = V3Zero() } };
 		ds_CPoolPushValue(led->cmds, velocity_set);
+	}
+
+	/* TODO(Remove/Refactor) sensor scene: the lift stops at the end it was sent to */
+	if (led->elevator_moving && led->engine_initalized && host->record_mode != SIM_MODE_REPLAY)
+	{
+		const ds_BodyId platform = ds_GameBodyByEntity(&host->sim.game, led->physics, led->elevator_entity);
+		const struct ds_Body *body = ds_BodyLookup(led->physics, platform).address;
+		ds_Assert(body);
+		const struct ds_SolverSet *set = led->physics->solver_set_pool.buf + body->set;
+		const f64 height = set->body_sim_pool.buf[body->sim].world.position.y - led->scene_origin.y;
+		const u32 arrived_high = led->elevator_at_b && height >= LED_ELEVATOR_HIGH;
+		const u32 arrived_low = !led->elevator_at_b && height <= LED_ELEVATOR_LOW;
+		if (arrived_high || arrived_low)
+		{
+			led->elevator_moving = 0;
+			const struct ds_SimCmd velocity_set =
+			{
+				.type = SIM_CMD_BODY_VELOCITY_SET,
+				.body_velocity_set =
+				{
+					.entity = led->elevator_entity,
+					.linear_velocity = V3Zero(),
+					.angular_velocity = V3Zero(),
+				},
+			};
+			ds_CPoolPushValue(led->cmds, velocity_set);
+		}
 	}
 
 	if (led->cmds.count)

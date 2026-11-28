@@ -619,6 +619,36 @@ static void led_Ui(struct led *led, const struct ui_Visual *visual)
 						}
 					}
 
+					/* TODO(Remove/Refactor) sensor scene: the bodies inside the crate's sensor, top left */
+					const struct ds_Dynamics *physics = led->physics;
+					const struct ds_SimHost *host = ds_SimHostLookup(&led->srv, led->sim).address;
+					const ds_BodyId crate = ds_GameBodyByEntity(&host->sim.game, physics, led->crate_entity);
+					const struct ds_Body *body = ds_BodyLookup(physics, crate).address;
+					if (led->crate_entity && body)
+					{
+						ds_ShapeId sensor = { 0 };
+						const struct ds_Shape *shape = NULL;
+						for (i32 si = body->shape_list.first; si != DLL_SENTINEL; si = shape->body_shape.next)
+						{
+							shape = physics->shape_pool.buf + si;
+							if (ds_ShapeSensorCheck(shape))
+							{
+								sensor = shape->id;
+							}
+						}
+
+						struct arena *mem = g_ui->mem_frame;
+						const u64 ns_sim = physics->frames_completed * physics->ns_tick;
+						const u32 count = ds_SensorFetchBodyData(mem, physics, sensor, ns_sim).length;
+						const u64 text = UI_DRAW_TEXT | UI_TEXT_ALLOW_OVERFLOW | UI_SKIP_HOVER_SEARCH;
+						const u64 box = UI_DRAW_BORDER | UI_DRAW_BACKGROUND;
+						ui_FixedX(node->pixel_position.x + 8.0f)
+						ui_FixedY(node->pixel_position.y + node->pixel_size.y - 32.0f)
+						ui_Width(ui_SizeText(128.0f, 1.0f))
+						ui_Height(ui_SizePixel(24.0f, 1.0f))
+						ui_NodeAllocF(text | box, "crate: %u bodies###crate_count", count);
+					}
+
 					const struct rayWorld ray = led_ViewportPickRay(led, node, pointer);
 					if (node->inter & UI_INTER_HOVER)
 					{
