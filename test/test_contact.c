@@ -5009,6 +5009,403 @@ struct test_Output MeshHullRandomTest(struct test_Environment *env)
 	return output;
 }
 
+/********************************** mesh overlap **********************************/
+
+/*
+Mesh vs sphere/capsule/hull overlap (c_MeshSphereTest, c_MeshCapsuleTest, c_MeshHullTest): 1 if the convex
+shape touches a triangle. A mesh is its triangles, both sides; the convex shape is solid:
+
+    a shape behind a triangle               as in front of it
+    a shape inside a closed mesh            0 while it touches no triangle
+    a closed mesh inside the shape          1
+*/
+
+typedef u32 (*mc_OverlapFn)(const struct c_Shape *, const ds_TransformWorld *, const struct c_Shape *, const ds_TransformWorld *);
+
+/* by the convex shape's type */
+static const mc_OverlapFn mc_overlap[C_SHAPE_TRI_MESH] =
+{
+    [C_SHAPE_SPHERE] = c_MeshSphereTest,
+    [C_SHAPE_CAPSULE] = c_MeshCapsuleTest,
+    [C_SHAPE_CONVEX_HULL] = c_MeshHullTest,
+};
+
+/* a closed box mesh, half widths hw about the origin: 12 triangles, ccw seen from outside */
+static struct c_Shape McBox(struct arena *mem, const v3 hw)
+{
+    /* vertex i: bit 0, 1, 2 set for +x, +y, +z; per face its corners ccw seen from outside */
+    static const u32 quad[6][4] =
+    {
+        { 0, 4, 6, 2 },
+        { 1, 3, 7, 5 },
+        { 0, 1, 5, 4 },
+        { 2, 6, 7, 3 },
+        { 0, 2, 3, 1 },
+        { 4, 5, 7, 6 },
+    };
+    struct c_Shape shape = { .type = C_SHAPE_TRI_MESH };
+    struct mesh *mesh = &shape.mesh;
+    mesh->v_count = 8;
+    mesh->tri_count = 12;
+    mesh->v = ArenaPush(mem, 8*sizeof(v3));
+    mesh->tri = ArenaPush(mem, 12*sizeof(v3u32));
+    for (u32 i = 0; i < 8; ++i)
+    {
+        const f32 x = (i & 1) ? hw.x : -hw.x;
+        const f32 y = (i & 2) ? hw.y : -hw.y;
+        const f32 z = (i & 4) ? hw.z : -hw.z;
+        mesh->v[i] = V3(x, y, z);
+    }
+
+    for (u32 f = 0; f < 6; ++f)
+    {
+        mesh->tri[2*f] = (v3u32) { .buf = { quad[f][0], quad[f][1], quad[f][2] } };
+        mesh->tri[2*f + 1] = (v3u32) { .buf = { quad[f][0], quad[f][2], quad[f][3] } };
+    }
+
+    MeshConstruct(mem, mesh, 8);
+    return shape;
+}
+
+/* a convex shape posed in the mesh's frame, and whether it overlaps the mesh */
+struct mc_OverlapCase
+{
+    u32 mesh;       /* 0: the triangle (0,0,0), (0,0,1), (1,0,0); 1: the closed box, half width 2; 2: none */
+    u32 shape;      /* index into MeshOverlapCasesTest's shapes */
+    u32 turn;       /* the capsule lies along x; the box turns 45 degrees about y (corners on x and z) */
+    v3  p;
+    u32 hit;
+};
+
+/*
+ * Fixed cases with margins of 0.04 or more, each at three mesh poses (the origin; turned at 1e3; turned at
+ * 1e6). The triangle: in front, behind, beside a vertex and beside an edge, each touching and clear; the
+ * clear ones beside the vertex and the hypotenuse have boxes that overlap the triangle's. The closed box:
+ * inside, across a wall, outside, beside a corner. The big shapes (sphere r 5, capsule r 4 and half height
+ * 1, box of half width 5) hold the whole closed box, or stand clear of it. A mesh without triangles overlaps
+ * nothing.
+ */
+struct test_Output MeshOverlapCasesTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+    ContactTestConfigPush();
+    struct arena record = *env->mem_2;
+
+    const struct dcel small_box = DcelBox(env->mem_2, V3(0.25f, 0.25f, 0.25f));
+    const struct dcel big_box = DcelBox(env->mem_2, V3(5.0f, 5.0f, 5.0f));
+    /* 0 to 2: the small sphere, capsule and box; 3 to 5: the big ones */
+    const struct c_Shape shape[6] =
+    {
+        { .type = C_SHAPE_SPHERE, .sphere = { .radius = 0.5f } },
+        { .type = C_SHAPE_CAPSULE, .capsule = { .half_height = 0.5f, .radius = 0.25f } },
+        { .type = C_SHAPE_CONVEX_HULL, .hull = small_box },
+        { .type = C_SHAPE_SPHERE, .sphere = { .radius = 5.0f } },
+        { .type = C_SHAPE_CAPSULE, .capsule = { .half_height = 1.0f, .radius = 4.0f } },
+        { .type = C_SHAPE_CONVEX_HULL, .hull = big_box },
+    };
+
+    struct c_Shape mesh[3];
+    mesh[0] = McSingleTriangle(env->mem_2, 1.0f);
+    mesh[1] = McBox(env->mem_2, V3(2.0f, 2.0f, 2.0f));
+    mesh[2] = (struct c_Shape) { .type = C_SHAPE_TRI_MESH };
+    MeshConstruct(env->mem_2, &mesh[2].mesh, 8);
+
+    const struct mc_OverlapCase cases[] =
+    {
+        /* the triangle, sphere: over the face, behind it, beside the vertex (0,0,0), beside the hypotenuse */
+        { .mesh = 0, .shape = 0, .p = V3(0.3f, 0.4f, 0.3f), .hit = 1 },
+        { .mesh = 0, .shape = 0, .p = V3(0.3f, 0.6f, 0.3f), .hit = 0 },
+        { .mesh = 0, .shape = 0, .p = V3(0.3f, -0.4f, 0.3f), .hit = 1 },
+        { .mesh = 0, .shape = 0, .p = V3(0.3f, -0.6f, 0.3f), .hit = 0 },
+        { .mesh = 0, .shape = 0, .p = V3(-0.3f, 0.0f, -0.3f), .hit = 1 },
+        { .mesh = 0, .shape = 0, .p = V3(-0.4f, 0.0f, -0.4f), .hit = 0 },
+        { .mesh = 0, .shape = 0, .p = V3(0.78f, 0.0f, 0.78f), .hit = 1 },
+        { .mesh = 0, .shape = 0, .p = V3(0.93f, 0.0f, 0.93f), .hit = 0 },
+        /* capsule, upright: over the face, through it, behind it */
+        { .mesh = 0, .shape = 1, .p = V3(0.3f, 0.7f, 0.3f), .hit = 1 },
+        { .mesh = 0, .shape = 1, .p = V3(0.3f, 0.8f, 0.3f), .hit = 0 },
+        { .mesh = 0, .shape = 1, .p = V3(0.3f, 0.0f, 0.3f), .hit = 1 },
+        { .mesh = 0, .shape = 1, .p = V3(0.3f, -0.7f, 0.3f), .hit = 1 },
+        { .mesh = 0, .shape = 1, .p = V3(0.3f, -0.8f, 0.3f), .hit = 0 },
+        /* capsule, lying: along the edge on the x axis, and over the face */
+        { .mesh = 0, .shape = 1, .turn = 1, .p = V3(0.5f, 0.0f, -0.2f), .hit = 1 },
+        { .mesh = 0, .shape = 1, .turn = 1, .p = V3(0.5f, 0.0f, -0.3f), .hit = 0 },
+        { .mesh = 0, .shape = 1, .turn = 1, .p = V3(0.3f, 0.2f, 0.3f), .hit = 1 },
+        { .mesh = 0, .shape = 1, .turn = 1, .p = V3(0.3f, 0.3f, 0.3f), .hit = 0 },
+        /* box: over the face, behind it, and a corner at the vertex (0,0,0) */
+        { .mesh = 0, .shape = 2, .p = V3(0.3f, 0.2f, 0.3f), .hit = 1 },
+        { .mesh = 0, .shape = 2, .p = V3(0.3f, 0.3f, 0.3f), .hit = 0 },
+        { .mesh = 0, .shape = 2, .p = V3(0.3f, -0.2f, 0.3f), .hit = 1 },
+        { .mesh = 0, .shape = 2, .p = V3(0.3f, -0.3f, 0.3f), .hit = 0 },
+        { .mesh = 0, .shape = 2, .turn = 1, .p = V3(-0.28f, 0.0f, 0.0f), .hit = 1 },
+        { .mesh = 0, .shape = 2, .turn = 1, .p = V3(-0.42f, 0.0f, 0.0f), .hit = 0 },
+        /* the closed box, sphere: inside, across the +x wall from either side, outside, beside a corner */
+        { .mesh = 1, .shape = 0, .p = V3(0.0f, 0.0f, 0.0f), .hit = 0 },
+        { .mesh = 1, .shape = 0, .p = V3(1.8f, 0.0f, 0.0f), .hit = 1 },
+        { .mesh = 1, .shape = 0, .p = V3(2.4f, 0.0f, 0.0f), .hit = 1 },
+        { .mesh = 1, .shape = 0, .p = V3(2.6f, 0.0f, 0.0f), .hit = 0 },
+        { .mesh = 1, .shape = 0, .p = V3(2.25f, 2.25f, 2.25f), .hit = 1 },
+        { .mesh = 1, .shape = 0, .p = V3(2.35f, 2.35f, 2.35f), .hit = 0 },
+        /* capsule, upright: inside, at the +y wall from either side */
+        { .mesh = 1, .shape = 1, .p = V3(0.0f, 0.0f, 0.0f), .hit = 0 },
+        { .mesh = 1, .shape = 1, .p = V3(0.0f, 1.2f, 0.0f), .hit = 0 },
+        { .mesh = 1, .shape = 1, .p = V3(0.0f, 1.4f, 0.0f), .hit = 1 },
+        { .mesh = 1, .shape = 1, .p = V3(0.0f, 2.0f, 0.0f), .hit = 1 },
+        { .mesh = 1, .shape = 1, .p = V3(0.0f, 2.7f, 0.0f), .hit = 1 },
+        { .mesh = 1, .shape = 1, .p = V3(0.0f, 2.8f, 0.0f), .hit = 0 },
+        /* box: inside, at the +x wall from either side */
+        { .mesh = 1, .shape = 2, .p = V3(0.0f, 0.0f, 0.0f), .hit = 0 },
+        { .mesh = 1, .shape = 2, .p = V3(1.7f, 0.0f, 0.0f), .hit = 0 },
+        { .mesh = 1, .shape = 2, .p = V3(1.8f, 0.0f, 0.0f), .hit = 1 },
+        { .mesh = 1, .shape = 2, .p = V3(2.2f, 0.0f, 0.0f), .hit = 1 },
+        { .mesh = 1, .shape = 2, .p = V3(2.3f, 0.0f, 0.0f), .hit = 0 },
+        /* the big shapes: the closed box inside them, at their surface, clear of them */
+        { .mesh = 1, .shape = 3, .p = V3(0.0f, 0.0f, 0.0f), .hit = 1 },
+        { .mesh = 1, .shape = 3, .p = V3(6.5f, 0.0f, 0.0f), .hit = 1 },
+        { .mesh = 1, .shape = 3, .p = V3(7.5f, 0.0f, 0.0f), .hit = 0 },
+        { .mesh = 1, .shape = 4, .p = V3(0.0f, 0.0f, 0.0f), .hit = 1 },
+        { .mesh = 1, .shape = 4, .p = V3(6.5f, 0.0f, 0.0f), .hit = 0 },
+        { .mesh = 1, .shape = 5, .p = V3(0.0f, 0.0f, 0.0f), .hit = 1 },
+        { .mesh = 1, .shape = 5, .p = V3(6.5f, 0.0f, 0.0f), .hit = 1 },
+        { .mesh = 1, .shape = 5, .p = V3(7.5f, 0.0f, 0.0f), .hit = 0 },
+        /* no triangles */
+        { .mesh = 2, .shape = 0, .p = V3(0.0f, 0.0f, 0.0f), .hit = 0 },
+        { .mesh = 2, .shape = 1, .p = V3(0.0f, 0.0f, 0.0f), .hit = 0 },
+        { .mesh = 2, .shape = 2, .p = V3(0.0f, 0.0f, 0.0f), .hit = 0 },
+    };
+
+    const q pose_q[3] =
+    {
+        QIdentity(),
+        QAxisAngle(V3(1.0f, 2.0f, 3.0f), 1.1f),
+        QAxisAngle(V3(-2.0f, 1.0f, 0.5f), 2.3f),
+    };
+    const struct d3 pose_p[3] =
+    {
+        D3(0.0, 0.0, 0.0),
+        D3(1000.5, -250.25, 4000.75),
+        D3(1000000.5, -1000000.0, 500000.25),
+    };
+
+    u32 failed = 0;
+    for (u32 ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ++ci)
+    {
+        const struct mc_OverlapCase *c = cases + ci;
+        const struct c_Shape *s = shape + c->shape;
+        q turn = QIdentity();
+        if (c->turn)
+        {
+            turn = (s->type == C_SHAPE_CAPSULE)
+                 ? QAxisAngle(V3(0.0f, 0.0f, 1.0f), 0.5f*F32_PI)
+                 : QAxisAngle(V3(0.0f, 1.0f, 0.0f), 0.25f*F32_PI);
+        }
+
+        for (u32 pi = 0; pi < 3; ++pi)
+        {
+            struct d3 rm[3];
+            D3Rotation(rm, pose_q[pi]);
+            const struct d3 world = D3Add(pose_p[pi], D3RotationMul(rm, D3V3(c->p)));
+            const ds_TransformWorld t_mesh =
+            {
+                .rotation = pose_q[pi],
+                .position = V3F64(pose_p[pi].x, pose_p[pi].y, pose_p[pi].z),
+            };
+            const ds_TransformWorld t_convex =
+            {
+                .rotation = QMul(pose_q[pi], turn),
+                .position = V3F64(world.x, world.y, world.z),
+            };
+            const u32 hit = mc_overlap[s->type](mesh + c->mesh, &t_mesh, s, &t_convex);
+            if (hit != c->hit)
+            {
+                fprintf(stderr, "Mesh overlap case %u, pose %u: %u, expected %u\n", ci, pi, hit, c->hit);
+                failed += 1;
+            }
+        }
+    }
+
+    *env->mem_2 = record;
+    TEST_TRUE(failed == 0);
+	return output;
+}
+
+/*
+ * Spheres, capsules, boxes and hulls about a random triangle of a random terrain (McTerrain, relief 1; cells
+ * of 0.5 to 3 times the shape's reach), the poses up to 1e6 from the origin, against the gap in double: the
+ * smallest over all triangles of
+ *
+ *      sphere      |center - the triangle's closest point| - r
+ *      capsule     dist(core, triangle) - r
+ *      box, hull   the SAT separation (McHullTriSat); a triangle outside the hull's bounding sphere: its
+ *                  distance to that sphere
+ *
+ * Overlap for gap < -tol, none for gap > tol, either in between (counted), tol = 256 eps L with L the mesh's
+ * and the shape's size. The same answer when both poses move by an exact offset. At least a fifth of the
+ * cases overlap, a fifth are clear, and at most one in fifty lies within the tolerance.
+ */
+struct test_Output MeshOverlapRandomTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+    ContactTestConfigPush();
+    const char *kind_id[] = { "sphere", "capsule", "box", "hull" };
+    const u32 case_count = 3000;
+    for (u32 kind = 0; kind < 4; ++kind)
+    {
+        u32 overlapping = 0, clear = 0, undecided = 0, moved_exactly = 0;
+        for (u32 i = 0; i < case_count; ++i)
+        {
+            struct arena record = *env->mem_2;
+
+            /* the convex shape and its world pose */
+            struct c_Shape convex = { 0 };
+            struct ch_Hull h;
+            f32 reach;
+            q q_convex;
+            struct d3 pos_convex;
+            struct d3 core = D3(0.0, 0.0, 0.0);
+            if (kind == 0)
+            {
+                convex.type = C_SHAPE_SPHERE;
+                convex.sphere.radius = CtSize();
+                reach = convex.sphere.radius;
+                q_convex = CtRotation();
+                pos_convex = CtWorldPosition();
+            }
+            else if (kind == 1)
+            {
+                convex.type = C_SHAPE_CAPSULE;
+                convex.capsule.radius = CtSize();
+                convex.capsule.half_height = convex.capsule.radius*RngF32Range(0.1f, 3.0f);
+                reach = convex.capsule.radius + convex.capsule.half_height;
+                q_convex = CtRotation();
+                pos_convex = CtWorldPosition();
+                core = D3(0.0, (f64) convex.capsule.half_height, 0.0);
+            }
+            else
+            {
+                ChRandomHull(env->mem_2, &h, (kind == 2) ? 0 : 2);
+                convex = h.shape;
+                reach = (f32) h.extent;
+                q_convex = h.t.rotation;
+                pos_convex = h.pos;
+            }
+
+            const f32 cell = reach*RngF32Range(0.5f, 3.0f);
+            const struct c_Shape mesh = McTerrain(env->mem_2, cell, 1.0f, NULL);
+            const struct mesh *tm = &mesh.mesh;
+            const q q_mesh = CtRotation();
+            struct d3 rm[3], rc[3];
+            D3Rotation(rm, q_mesh);
+            D3Rotation(rc, q_convex);
+
+            /*
+             * the shape's origin in the mesh frame: a random triangle's centroid moved along its normal by
+             * -1.5 .. 1.5 reach and sideways by up to half a cell; the mesh's world position follows from it
+             */
+            const v3u32 tri = tm->tri[RngU64Range(0, tm->tri_count - 1)];
+            const v3 a = tm->v[tri.buf[0]], b = tm->v[tri.buf[1]], c = tm->v[tri.buf[2]];
+            const v3 centroid = V3Scale(V3Add(V3Add(a, b), c), 1.0f / 3.0f);
+            const v3 normal = V3Normalize(V3Cross(V3Sub(b, a), V3Sub(c, a)));
+            const f32 height = reach*RngF32Range(-1.5f, 1.5f);
+            const v3 side_dir = CtUnit();
+            const f32 side = 0.5f*cell*RngF32Normalized();
+            const v3 local = V3Add(V3Add(centroid, V3Scale(normal, height)), V3Scale(side_dir, side));
+            const struct d3 pos_m = D3Sub(pos_convex, D3RotationMul(rm, D3V3(local)));
+            const ds_TransformWorld t_mesh =
+            {
+                .rotation = q_mesh,
+                .position = V3F64(pos_m.x, pos_m.y, pos_m.z),
+            };
+            const ds_TransformWorld t_convex =
+            {
+                .rotation = q_convex,
+                .position = V3F64(pos_convex.x, pos_convex.y, pos_convex.z),
+            };
+
+            /* the gap: spheres and capsules in the mesh frame, hulls in their own */
+            const struct d3 center = D3RotationTMul(rm, D3Sub(pos_convex, pos_m));
+            const struct d3 axis = D3RotationTMul(rm, D3RotationMul(rc, core));
+            const struct d3 end0 = D3Add(center, axis);
+            const struct d3 end1 = D3Sub(center, axis);
+            f64 gap = 1e300;
+            for (u32 ti = 0; ti < tm->tri_count; ++ti)
+            {
+                const u32 *v = tm->tri[ti].buf;
+                const v3 tv[3] = { tm->v[v[0]], tm->v[v[1]], tm->v[v[2]] };
+                const struct d3 t[3] = { D3V3(tv[0]), D3V3(tv[1]), D3V3(tv[2]) };
+                f64 d;
+                if (kind == 0)
+                {
+                    d = D3Length(D3Sub(McTriangleClosest(t, center), center)) - (f64) convex.sphere.radius;
+                }
+                else if (kind == 1)
+                {
+                    d = McSegmentTriangleDistance(t, end0, end1) - (f64) convex.capsule.radius;
+                }
+                else
+                {
+                    struct d3 th[3];
+                    McTriangleInHull(th, &h, rm, pos_m, tv);
+                    const f64 outside = D3Length(McTriangleClosest(th, D3(0.0, 0.0, 0.0))) - h.extent;
+                    d = (outside > 0.0) ? outside : McHullTriSat(&h, th);
+                }
+                gap = F64MinTest(gap, d);
+            }
+
+            const f64 L = 20.0*(f64) cell + 2.0*(f64) reach;
+            const f64 tol = 256.0*(f64) F32_EPSILON*L;
+            const u32 hit = mc_overlap[convex.type](&mesh, &t_mesh, &convex, &t_convex);
+
+            /* an exactly representable offset leaves the relative position exact in f64 */
+            const v3f64 offset = V3F64(4096.0, -1024.0, 65536.0);
+            const ds_TransformWorld t_mesh_moved =
+            {
+                .rotation = q_mesh,
+                .position = V3F64Add(t_mesh.position, offset),
+            };
+            const ds_TransformWorld t_convex_moved =
+            {
+                .rotation = q_convex,
+                .position = V3F64Add(t_convex.position, offset),
+            };
+            const v3f64 rel = V3F64Sub(t_convex.position, t_mesh.position);
+            const v3f64 rel_moved = V3F64Sub(t_convex_moved.position, t_mesh_moved.position);
+            const u32 exact = rel_moved.x == rel.x && rel_moved.y == rel.y && rel_moved.z == rel.z;
+            const u32 hit_moved = mc_overlap[convex.type](&mesh, &t_mesh_moved, &convex, &t_convex_moved);
+
+            *env->mem_2 = record;
+            const u32 decided = (gap < -tol || tol < gap);
+            if ((decided && hit != (gap < 0.0)) || (exact && hit_moved != hit))
+            {
+                fprintf(stderr, "Mesh overlap random, %s %u: %u, moved %u (exact %u), gap %g, tol %g\n",
+                    kind_id[kind], i, hit, hit_moved, exact, gap, tol);
+                TEST_FAILURE;
+            }
+
+            moved_exactly += exact;
+            if (!decided)
+            {
+                undecided += 1;
+            }
+            else if (hit)
+            {
+                overlapping += 1;
+            }
+            else
+            {
+                clear += 1;
+            }
+        }
+
+        fprintf(stdout, "\t%s over a random terrain: %u random, %u overlapping, %u clear, ",
+            kind_id[kind], case_count, overlapping, clear);
+        fprintf(stdout, "%u within the tolerance; %u moved by the exact offset\n", undecided, moved_exactly);
+        TEST_TRUE(5*overlapping >= case_count && 5*clear >= case_count && 50*undecided <= case_count);
+    }
+
+	return output;
+}
+
 static struct test_Output (*mesh_contact_tests[])(struct test_Environment *) =
 {
     MeshSphereCasesTest,
@@ -5017,6 +5414,9 @@ static struct test_Output (*mesh_contact_tests[])(struct test_Environment *) =
     MeshTerrainRandomTest,
     MeshHullCasesTest,
     MeshHullRandomTest,
+    /* off until c_MeshSphereTest, c_MeshCapsuleTest and c_MeshHullTest are implemented (they assert) */
+    //MeshOverlapCasesTest,
+    //MeshOverlapRandomTest,
 };
 
 struct suite_Correctness m_mesh_contact_suite =

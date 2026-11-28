@@ -4475,6 +4475,341 @@ static struct test_Output DynamicsSensorCrowdTest(struct test_Environment *env)
 	return output;
 }
 
+/* a flat square mesh of n x n cells in its y = 0 plane, centered on its origin, facing +y */
+static struct c_Shape SensorMeshTestGrid(struct arena *mem, const u32 n, const f32 cell)
+{
+    struct c_Shape shape = { .type = C_SHAPE_TRI_MESH };
+    struct mesh *mesh = &shape.mesh;
+    const u32 side = n + 1;
+    const f32 half = 0.5f*cell*(f32) n;
+    mesh->v_count = side*side;
+    mesh->tri_count = 2*n*n;
+    mesh->v = ArenaPush(mem, mesh->v_count*sizeof(v3));
+    mesh->tri = ArenaPush(mem, mesh->tri_count*sizeof(v3u32));
+    for (u32 i = 0; i < side; ++i)
+    {
+        for (u32 j = 0; j < side; ++j)
+        {
+            mesh->v[i*side + j] = V3(cell*(f32) i - half, 0.0f, cell*(f32) j - half);
+        }
+    }
+
+    for (u32 i = 0; i < n; ++i)
+    {
+        for (u32 j = 0; j < n; ++j)
+        {
+            const u32 a = i*side + j;
+            const u32 b = (i + 1)*side + j;
+            const u32 c = i*side + j + 1;
+            const u32 d = (i + 1)*side + j + 1;
+            mesh->tri[2*(i*n + j)] = (v3u32) { .buf = { a, c, b } };
+            mesh->tri[2*(i*n + j) + 1] = (v3u32) { .buf = { b, c, d } };
+        }
+    }
+
+    MeshConstruct(mem, mesh, 8);
+    return shape;
+}
+
+/* a closed box mesh, half widths hw about its origin: 12 triangles, ccw seen from outside */
+static struct c_Shape SensorMeshTestBox(struct arena *mem, const v3 hw)
+{
+    /* vertex i: bit 0, 1, 2 set for +x, +y, +z; per face its corners ccw seen from outside */
+    static const u32 quad[6][4] =
+    {
+        { 0, 4, 6, 2 },
+        { 1, 3, 7, 5 },
+        { 0, 1, 5, 4 },
+        { 2, 6, 7, 3 },
+        { 0, 2, 3, 1 },
+        { 4, 5, 7, 6 },
+    };
+    struct c_Shape shape = { .type = C_SHAPE_TRI_MESH };
+    struct mesh *mesh = &shape.mesh;
+    mesh->v_count = 8;
+    mesh->tri_count = 12;
+    mesh->v = ArenaPush(mem, 8*sizeof(v3));
+    mesh->tri = ArenaPush(mem, 12*sizeof(v3u32));
+    for (u32 i = 0; i < 8; ++i)
+    {
+        const f32 x = (i & 1) ? hw.x : -hw.x;
+        const f32 y = (i & 2) ? hw.y : -hw.y;
+        const f32 z = (i & 4) ? hw.z : -hw.z;
+        mesh->v[i] = V3(x, y, z);
+    }
+
+    for (u32 f = 0; f < 6; ++f)
+    {
+        mesh->tri[2*f] = (v3u32) { .buf = { quad[f][0], quad[f][1], quad[f][2] } };
+        mesh->tri[2*f + 1] = (v3u32) { .buf = { quad[f][0], quad[f][2], quad[f][3] } };
+    }
+
+    MeshConstruct(mem, mesh, 8);
+    return shape;
+}
+
+/* a body with one shape; its body has the external id 100 + its index, its shape 200 + its index */
+struct sensor_MeshTestShape
+{
+    u32 cshape;     /* index into SensorMeshTestRun's collision shapes */
+    u32 motion;
+    u32 pool_flags;
+    v3  p;
+    v3  v;          /* kinematic bodies */
+};
+
+/* an expected event: sensor and visitor are indices of sensor_MeshTestShape; the tick within three ticks */
+struct sensor_MeshTestEvent
+{
+    u32 sensor;
+    u32 type;
+    u32 visitor;
+    u64 tick;
+};
+
+/*
+ * Sensors and meshes. A mesh is its triangles, both sides.
+ *
+ * A mesh as visitor: a static flat grid (4 x 4 m) is the floor. A sensor sphere (r 0.5), capsule (r 0.25,
+ * half height 0.5, upright) and box (half width 0.5), each on a kinematic body, start 0.5 m over it and sink
+ * through it at 1 m/s. Each overlaps the floor from tick 30, when it touches, until it has left the floor's
+ * back: the sphere and the box at tick 91, the capsule at 121. At tick 60 each holds the floor's shape and
+ * its body. A static sensor sphere in a second grid that is DS_SHAPE_SENSOR_UNDETECTABLE never has a pair.
+ *
+ * A mesh as sensor: a static closed box mesh (half width 2). A small static sphere at its center touches no
+ * triangle and is never a visitor; nor is a static sphere beside one of its corners, inside its bounding
+ * box and 0.1 m clear of it. A static sphere, capsule and box across three of its walls are visitors from
+ * tick 1. A kinematic sphere (r 0.25) crosses it along x at 2 m/s: a visitor while it is in the -x wall
+ * (ticks 23 to 37), not while inside, again in the +x wall (143 to 157). At tick 90 the sensor holds the
+ * three static visitors only.
+ *
+ * Mesh against mesh has no overlap test: a static grid across the box sensor's +x wall is never a visitor.
+ *
+ * Checked per sensor: exactly the expected events with their ids and external ids, each within three ticks.
+ */
+static u32 SensorMeshTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = 1;
+
+    const struct c_Shape grid_src = SensorMeshTestGrid(&mem, 4, 1.0f);
+    const struct c_Shape zone_src = SensorMeshTestBox(&mem, V3(2.0f, 2.0f, 2.0f));
+    const struct dcel box_hull = DcelBox(&mem, V3(0.5f, 0.5f, 0.5f));
+    const struct dcel small_hull = DcelBox(&mem, V3(0.25f, 0.25f, 0.25f));
+    /* 0: grid; 1: closed box; 2: sphere r 0.5; 3: capsule; 4: box 0.5; 5: sphere r 0.25; 6: box 0.25 */
+    const struct c_Shape src[7] =
+    {
+        grid_src,
+        zone_src,
+        { .type = C_SHAPE_SPHERE, .sphere = { .radius = 0.5f } },
+        { .type = C_SHAPE_CAPSULE, .capsule = { .half_height = 0.5f, .radius = 0.25f } },
+        { .type = C_SHAPE_CONVEX_HULL, .hull = box_hull },
+        { .type = C_SHAPE_SPHERE, .sphere = { .radius = 0.25f } },
+        { .type = C_SHAPE_CONVEX_HULL, .hull = small_hull },
+    };
+    u32 cshape[7];
+    for (u32 i = 0; i < 7; ++i)
+    {
+        const utf8 name = Utf8Format(&mem, "sensor_mesh_%u", i);
+        cshape[i] = c_ShapeDBAdd(&cshape_db, name, src + i).index;
+    }
+
+    const u32 sensor = DS_SHAPE_SENSOR | DS_SENSOR_EMIT_SHAPE_OVERLAP;
+    const u32 hidden = DS_SHAPE_SENSOR_UNDETECTABLE;
+    const u32 fixed = DS_MOTION_STATIC;
+    const u32 kinematic = DS_MOTION_KINEMATIC;
+    const v3 sink = V3(0.0f, -1.0f, 0.0f);
+    const v3 cross = V3(2.0f, 0.0f, 0.0f);
+    const struct sensor_MeshTestShape shape[] =
+    {
+        /* 0: the floor; 1 to 3: the sensors sinking through it */
+        { .cshape = 0, .motion = fixed, .p = V3(0.0f, 0.0f, 0.0f) },
+        { .cshape = 2, .motion = kinematic, .pool_flags = sensor, .p = V3(-1.0f, 1.0f, -1.0f), .v = sink },
+        { .cshape = 3, .motion = kinematic, .pool_flags = sensor, .p = V3(1.0f, 1.25f, -1.0f), .v = sink },
+        { .cshape = 4, .motion = kinematic, .pool_flags = sensor, .p = V3(0.0f, 1.0f, 1.0f), .v = sink },
+        /* 4: the undetectable grid; 5: the sensor in it */
+        { .cshape = 0, .motion = fixed, .pool_flags = hidden, .p = V3(0.0f, 0.0f, 10.0f) },
+        { .cshape = 2, .motion = fixed, .pool_flags = sensor, .p = V3(0.0f, 0.2f, 10.0f) },
+        /* 6: the box sensor; 7: inside it; 8 to 10: across its +y, +z and -y walls; 11: crossing it on x */
+        { .cshape = 1, .motion = fixed, .pool_flags = sensor, .p = V3(20.0f, 3.0f, 0.0f) },
+        { .cshape = 5, .motion = fixed, .p = V3(20.0f, 3.0f, 0.0f) },
+        { .cshape = 2, .motion = fixed, .p = V3(20.0f, 4.8f, 0.0f) },
+        { .cshape = 3, .motion = fixed, .p = V3(20.0f, 3.0f, 1.9f) },
+        { .cshape = 6, .motion = fixed, .p = V3(20.0f, 1.1f, 0.0f) },
+        { .cshape = 5, .motion = kinematic, .p = V3(17.0f, 3.0f, 1.0f), .v = cross },
+        /* 12: a grid across the box sensor's +x wall; 13: beside one of its corners */
+        { .cshape = 0, .motion = fixed, .p = V3(21.0f, 2.0f, 0.0f) },
+        { .cshape = 2, .motion = fixed, .p = V3(22.35f, 5.35f, 2.35f) },
+    };
+    const u32 shape_count = sizeof(shape) / sizeof(shape[0]);
+
+    const ds_Transform t_identity = ds_TransformIdentity();
+    ds_ShapeId id[sizeof(shape) / sizeof(shape[0])];
+    for (u32 i = 0; i < shape_count; ++i)
+    {
+        const struct ds_ShapePrefab prefab =
+        {
+            .cshape = cshape[shape[i].cshape],
+            .density = 1.0f,
+            .restitution = 0.0f,
+            .friction = 0.8f,
+            .pool_flags = shape[i].pool_flags,
+        };
+        const ds_BodyId body = SensorFetchTestBody(&pipeline, shape[i].motion, shape[i].p, 100 + i);
+        id[i] = ds_ShapeAdd(&pipeline, &prefab, &t_identity, body, 200 + i);
+        if (shape[i].motion == DS_MOTION_KINEMATIC)
+        {
+            ds_BodyVelocitySet(&pipeline, body, shape[i].v, V3Zero());
+        }
+    }
+
+    struct sensor_TestLog *log = ArenaPushZero(&mem, sizeof(struct sensor_TestLog));
+    for (u32 t = 1; t <= 170; ++t)
+    {
+        SensorEventTestTick(log, &pipeline);
+        const u64 ns_now = pipeline.frames_completed * pipeline.ns_tick;
+        for (u32 s = 1; t == 60 && s <= 3; ++s)
+        {
+            ArenaPushRecord(&mem);
+            const ds_Array(ds_SensorData) held = ds_SensorFetchShapeData(&mem, &pipeline, id[s], ns_now);
+            const ds_Array(ds_SensorData) bodies = ds_SensorFetchBodyData(&mem, &pipeline, id[s], ns_now);
+            u32 floor_held = held.length == 1 && bodies.length == 1;
+            if (floor_held)
+            {
+                floor_held = held.buf[0].shape.val == id[0].val && held.buf[0].external_id == 200;
+                floor_held &= bodies.buf[0].external_id == 100;
+            }
+
+            if (!floor_held)
+            {
+                fprintf(stdout, "    at tick 60 sensor %u does not hold the floor alone: ", s);
+                fprintf(stdout, "%u shapes, %u bodies\n", held.length, bodies.length);
+                success = 0;
+            }
+            ArenaPopRecord(&mem);
+        }
+
+        if (t == 90)
+        {
+            ArenaPushRecord(&mem);
+            const ds_Array(ds_SensorData) held = ds_SensorFetchShapeData(&mem, &pipeline, id[6], ns_now);
+            u32 found = 0;
+            for (u32 h = 0; h < held.length; ++h)
+            {
+                found |= (u32) 1 << (held.buf[h].external_id - 200);
+            }
+
+            if (held.length != 3 || found != 0x700)
+            {
+                fprintf(stdout, "    at tick 90 the box sensor holds %u shapes, ", held.length);
+                fprintf(stdout, "mask %04x (3, 0700)\n", found);
+                success = 0;
+            }
+            ArenaPopRecord(&mem);
+        }
+    }
+
+    const u32 begin = PHYSICS_EVENT_SENSOR_SHAPE_BEGIN;
+    const u32 end = PHYSICS_EVENT_SENSOR_SHAPE_END;
+    const struct sensor_MeshTestEvent expected[] =
+    {
+        { .sensor = 1, .type = begin, .visitor = 0, .tick = 30 },
+        { .sensor = 1, .type = end, .visitor = 0, .tick = 91 },
+        { .sensor = 2, .type = begin, .visitor = 0, .tick = 30 },
+        { .sensor = 2, .type = end, .visitor = 0, .tick = 121 },
+        { .sensor = 3, .type = begin, .visitor = 0, .tick = 30 },
+        { .sensor = 3, .type = end, .visitor = 0, .tick = 91 },
+        { .sensor = 6, .type = begin, .visitor = 8, .tick = 1 },
+        { .sensor = 6, .type = begin, .visitor = 9, .tick = 1 },
+        { .sensor = 6, .type = begin, .visitor = 10, .tick = 1 },
+        { .sensor = 6, .type = begin, .visitor = 11, .tick = 23 },
+        { .sensor = 6, .type = end, .visitor = 11, .tick = 38 },
+        { .sensor = 6, .type = begin, .visitor = 11, .tick = 143 },
+        { .sensor = 6, .type = end, .visitor = 11, .tick = 158 },
+    };
+    const u32 expected_count = sizeof(expected) / sizeof(expected[0]);
+
+    /*
+     * per sensor: each of its events in the log takes the first unused expected row of the same type and
+     * visitor (a visitor's rows are in time order; visitors found in the same tick come in no set order)
+     */
+    const u32 sensors[5] = { 1, 2, 3, 5, 6 };
+    for (u32 k = 0; k < 5; ++k)
+    {
+        const u32 s = sensors[k];
+        u32 used = 0;
+        u32 rows = 0;
+        for (u32 e = 0; e < expected_count; ++e)
+        {
+            rows += (expected[e].sensor == s);
+        }
+
+        u32 seen = 0;
+        u32 matched = 0;
+        for (u32 l = 0; l < log->count; ++l)
+        {
+            const struct sensor_TestEvent *event = log->event + l;
+            if (event->sensor_external != 200 + s)
+            {
+                continue;
+            }
+
+            seen += 1;
+            for (u32 e = 0; e < expected_count; ++e)
+            {
+                const struct sensor_MeshTestEvent *x = expected + e;
+                const u32 visitor = x->visitor;
+                const u32 free_row = x->sensor == s && x->type == event->type && !(used & ((u32) 1 << e));
+                const u32 ids = event->sensor == id[s].val && event->visitor == id[visitor].val;
+                const u32 external = event->visitor_external == 200 + visitor;
+                const u32 in_time = event->tick + 3 >= x->tick && event->tick <= x->tick + 3;
+                if (free_row && ids && external && in_time)
+                {
+                    used |= (u32) 1 << e;
+                    matched += 1;
+                    break;
+                }
+            }
+        }
+
+        if (seen != rows || matched != rows)
+        {
+            fprintf(stdout, "    sensor %u: %u events, ", s, seen);
+            fprintf(stdout, "%u of the %u expected ones matched in time:\n", matched, rows);
+            SensorEventTestPrint(log, 200 + s);
+            success = 0;
+        }
+    }
+
+    const u32 pairs_left = pipeline.sensor_shape_pair_pool.count;
+    if (pairs_left != 3)
+    {
+        fprintf(stdout, "    %u shape pairs are left, expected the box sensor's 3\n", pairs_left);
+        success = 0;
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* meshes as visitors and as sensors (SensorMeshTestRun) */
+static struct test_Output DynamicsSensorMeshTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SensorMeshTestRun());
+
+	return output;
+}
+
 #define SNAPSHOT_CACHE_TEST_BOXES       2       /* per side */
 #define SNAPSHOT_CACHE_TEST_SLEEP_TICKS 600     /* the boxes fall asleep well before */
 #define SNAPSHOT_CACHE_TEST_MAX         1       /* the lowered cache_count_max */
@@ -10014,6 +10349,8 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsSensorShapeTest,
     DynamicsSensorTurnTest,
     DynamicsSensorCrowdTest,
+    /* off until the mesh overlap tests exist: today the sensor search skips every pair with a mesh */
+    //DynamicsSensorMeshTest,
     DynamicsSnapshotCacheMaxTest,
     DynamicsMeshArrayStatsTest,
     DynamicsShapeTest,
