@@ -3484,6 +3484,568 @@ static struct test_Output DynamicsSensorFilterTest(struct test_Environment *env)
 	return output;
 }
 
+/********************************** sensor examples **********************************/
+
+#define SENSOR_ELEVATOR_TEST_HEIGHT     4.0f    /* b above a, m */
+#define SENSOR_ELEVATOR_TEST_SPEED      1.0f    /* m/s */
+#define SENSOR_ELEVATOR_TEST_TICKS      600     /* the most a step of the test waits */
+
+/* the elevator: where it is parked or heading (a: 0, b: 1) and how often it has left */
+struct sensor_TestElevator
+{
+    ds_BodyId   platform;
+    u64         sensor_external;
+    u32         at_b;
+    u32         moving;
+    u32         trips;
+};
+
+/*
+ * The elevator's logic, after every tick. Parked: a body begin event of its sensor among the tick's
+ * events (the log's events from its mark on) sends it to the other end. Moving: it stops once there.
+ */
+static void SensorElevatorTestUpdate(struct sensor_TestElevator *e, struct ds_Dynamics *pipeline, const struct sensor_TestLog *log)
+{
+    const f64 y = DynamicsTestPose(pipeline, e->platform).position.y - dynamics_test_origin[0].y;
+    const f32 height = (f32) y;
+    if (e->moving)
+    {
+        const u32 arrived_b = e->at_b && height >= SENSOR_ELEVATOR_TEST_HEIGHT;
+        const u32 arrived_a = !e->at_b && height <= 0.0f;
+        if (arrived_a || arrived_b)
+        {
+            ds_BodyVelocitySet(pipeline, e->platform, V3Zero(), V3Zero());
+            e->moving = 0;
+        }
+
+        return;
+    }
+
+    for (u32 i = log->mark; i < log->count; ++i)
+    {
+        const struct sensor_TestEvent *event = log->event + i;
+        if (event->type == PHYSICS_EVENT_SENSOR_BODY_BEGIN && event->sensor_external == e->sensor_external)
+        {
+            e->at_b = !e->at_b;
+            e->moving = 1;
+            e->trips += 1;
+            const f32 speed = (e->at_b) ? SENSOR_ELEVATOR_TEST_SPEED : -SENSOR_ELEVATOR_TEST_SPEED;
+            ds_BodyVelocitySet(pipeline, e->platform, V3(0.0f, speed, 0.0f), V3Zero());
+            break;
+        }
+    }
+}
+
+/* tick with the elevator's logic until it has made trips trips and is parked, or the tick budget is spent */
+static void SensorElevatorTestRunTo(struct sensor_TestElevator *e, struct sensor_TestLog *log, struct ds_Dynamics *pipeline, const u32 trips)
+{
+    for (u32 t = 0; t < SENSOR_ELEVATOR_TEST_TICKS && (e->trips < trips || e->moving); ++t)
+    {
+        log->mark = log->count;
+        SensorEventTestTick(log, pipeline);
+        SensorElevatorTestUpdate(e, pipeline, log);
+    }
+}
+
+/*
+ * The elevator example. A kinematic platform (a deck 2 m wide) carries a sensor box on its own body,
+ * over the deck, with DS_SENSOR_EMIT_BODY_OVERLAP. Its logic (SensorElevatorTestUpdate) runs after
+ * every tick: a body arriving while it is parked sends it to the other end, 4 m up or down.
+ *   1. a dynamic box is put on the deck at a: the elevator carries it to b and parks;
+ *   2. the box is removed: a body end event with a null external id, and the elevator stays;
+ *   3. a second box is put on the deck at b: the elevator carries it to a and parks.
+ * Checked: the trips, where the platform parks, that each rider is still on the deck after its ride,
+ * the sensor's events (begin, end, begin) and nothing else, the rider's entry in the fetched data
+ * with the ride's time, and that the sensor shape never has a contact.
+ */
+static u32 SensorElevatorTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = 1;
+
+    const v3 deck_hw = V3(1.0f, 0.1f, 1.0f);
+    const v3 zone_hw = V3(0.9f, 0.4f, 0.9f);
+    const v3 rider_hw = V3(0.25f, 0.25f, 0.25f);
+    const struct c_Shape deck_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, deck_hw) };
+    const struct c_Shape zone_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, zone_hw) };
+    const struct c_Shape rider_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, rider_hw) };
+    const u32 deck_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("elevator_deck"), &deck_src).index;
+    const u32 zone_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("elevator_zone"), &zone_src).index;
+    const u32 rider_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("elevator_rider"), &rider_src).index;
+    const struct ds_ShapePrefab deck_prefab =
+    {
+        .cshape = deck_cshape,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    struct ds_ShapePrefab zone_prefab = deck_prefab;
+    zone_prefab.cshape = zone_cshape;
+    zone_prefab.pool_flags = DS_SHAPE_SENSOR | DS_SENSOR_EMIT_BODY_OVERLAP;
+    struct ds_ShapePrefab rider_prefab = deck_prefab;
+    rider_prefab.cshape = rider_cshape;
+    const ds_Transform t_identity = ds_TransformIdentity();
+    const ds_Transform t_zone = { .rotation = QIdentity(), .position = V3(0.0f, 0.5f, 0.0f) };
+
+    /* the deck's top is 0.1 above the platform's origin, a rider at rest 0.35 above it */
+    struct sensor_TestElevator elevator = { .sensor_external = 102 };
+    elevator.platform = SensorFetchTestBody(&pipeline, DS_MOTION_KINEMATIC, V3Zero(), 100);
+    ds_ShapeAdd(&pipeline, &deck_prefab, &t_identity, elevator.platform, 101);
+    const ds_ShapeId zone = ds_ShapeAdd(&pipeline, &zone_prefab, &t_zone, elevator.platform, 102);
+    struct sensor_TestLog *log = ArenaPushZero(&mem, sizeof(struct sensor_TestLog));
+
+    /* 1. the first rider: carried from a to b */
+    const ds_BodyId rider1 = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(0.0f, 0.45f, 0.0f), 500);
+    ds_ShapeAdd(&pipeline, &rider_prefab, &t_identity, rider1, 501);
+    SensorElevatorTestRunTo(&elevator, log, &pipeline, 1);
+    const f32 step = SENSOR_ELEVATOR_TEST_SPEED / 60.0f;
+    const f32 b = SENSOR_ELEVATOR_TEST_HEIGHT;
+    const f64 y0 = dynamics_test_origin[0].y;
+    f32 height = (f32) (DynamicsTestPose(&pipeline, elevator.platform).position.y - y0);
+    f32 above_deck = (f32) (DynamicsTestPose(&pipeline, rider1).position.y - y0) - height;
+    const u32 parked_b = elevator.trips == 1 && !elevator.moving && elevator.at_b;
+    if (!parked_b || height < b || height > b + 1.5f*step || F32Abs(above_deck - 0.35f) > 0.05f)
+    {
+        fprintf(stdout, "    ride 1: parked at b %u, platform at %f, ", parked_b, height);
+        fprintf(stdout, "rider %f above it\n", above_deck);
+        success = 0;
+    }
+
+    /* the rider's entry: there since its begin event */
+    const u64 ns_now = pipeline.frames_completed * pipeline.ns_tick;
+    ArenaPushRecord(&mem);
+    const ds_Array(ds_SensorData) riders = ds_SensorFetchBodyData(&mem, &pipeline, zone, ns_now);
+    u32 entry = riders.length == 1 && log->count == 1;
+    if (entry)
+    {
+        const struct ds_SensorData *rider = riders.buf;
+        const u64 ns_begin = log->event[0].tick * pipeline.ns_tick;
+        const u32 ids = rider->body.val == rider1.val && rider->external_id == 500;
+        entry = ids && rider->ns_overlap_start == ns_begin && rider->ns_overlap == ns_now - ns_begin;
+    }
+
+    if (!entry)
+    {
+        fprintf(stdout, "    ride 1: %u riders, %u events, or a wrong entry\n", riders.length, log->count);
+        success = 0;
+    }
+    ArenaPopRecord(&mem);
+
+    /* 2. the rider is removed: its end event, and the elevator stays where it is */
+    ds_BodyRemove(&mem, &pipeline, rider1);
+    for (u32 t = 0; t < 5; ++t)
+    {
+        log->mark = log->count;
+        SensorEventTestTick(log, &pipeline);
+        SensorElevatorTestUpdate(&elevator, &pipeline, log);
+    }
+
+    if (elevator.trips != 1 || elevator.moving)
+    {
+        fprintf(stdout, "    the elevator left after its rider was removed\n");
+        success = 0;
+    }
+
+    /* 3. the second rider, put on the deck at b: carried to a */
+    height = (f32) (DynamicsTestPose(&pipeline, elevator.platform).position.y - y0);
+    const v3 rider2_position = V3(0.0f, height + 0.45f, 0.0f);
+    const ds_BodyId rider2 = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, rider2_position, 600);
+    ds_ShapeAdd(&pipeline, &rider_prefab, &t_identity, rider2, 601);
+    SensorElevatorTestRunTo(&elevator, log, &pipeline, 2);
+    height = (f32) (DynamicsTestPose(&pipeline, elevator.platform).position.y - y0);
+    above_deck = (f32) (DynamicsTestPose(&pipeline, rider2).position.y - y0) - height;
+    const u32 parked_a = elevator.trips == 2 && !elevator.moving && !elevator.at_b;
+    if (!parked_a || height > 0.0f || height < -1.5f*step || F32Abs(above_deck - 0.35f) > 0.05f)
+    {
+        fprintf(stdout, "    ride 2: parked at a %u, platform at %f, ", parked_a, height);
+        fprintf(stdout, "rider %f above it\n", above_deck);
+        success = 0;
+    }
+
+    /* the sensor's events over the whole run, and no contact on the sensor shape */
+    struct sensor_TestExpect x = { .sensor = zone.val, .sensor_external = 102 };
+    SensorEventTestExpect(&x, PHYSICS_EVENT_SENSOR_BODY_BEGIN, 0, rider1.val, 500);
+    SensorEventTestExpect(&x, PHYSICS_EVENT_SENSOR_BODY_END, 0, rider1.val, DS_EXTERNAL_ID_NULL);
+    SensorEventTestExpect(&x, PHYSICS_EVENT_SENSOR_BODY_BEGIN, 0, rider2.val, 600);
+    log->mark = 0;
+    const struct ds_Shape *zone_shape = ds_ShapeLookup(&pipeline, zone).address;
+    if (!SensorEventTestMatch(log, &x) || log->count != 3 || zone_shape->contact_list.count != 0)
+    {
+        fprintf(stdout, "    %u sensor events, not begin, end, begin; or a contact\n", log->count);
+        SensorEventTestPrint(log, 102);
+        success = 0;
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* the elevator example: a sensor's events drive a kinematic platform (SensorElevatorTestRun) */
+static struct test_Output DynamicsSensorElevatorTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SensorElevatorTestRun());
+
+	return output;
+}
+
+#define SENSOR_CRATE_TEST_BOXES     6
+
+/* the bodies the crate's sensor holds now: the fetched count, 0 if an entry is not one of the test's boxes */
+static u32 SensorCrateTestCount(struct arena *mem, const struct ds_Dynamics *pipeline, const ds_ShapeId sensor)
+{
+    ArenaPushRecord(mem);
+    const u64 ns_now = pipeline->frames_completed * pipeline->ns_tick;
+    const ds_Array(ds_SensorData) bodies = ds_SensorFetchBodyData(mem, pipeline, sensor, ns_now);
+    const ds_Array(ds_SensorData) shapes = ds_SensorFetchShapeData(mem, pipeline, sensor, ns_now);
+    u32 count = bodies.length;
+    if (shapes.length != bodies.length)
+    {
+        count = 0;
+    }
+
+    for (u32 i = 0; i < bodies.length; ++i)
+    {
+        const u64 id = bodies.buf[i].external_id;
+        if (id < 200 || id >= 200 + SENSOR_CRATE_TEST_BOXES)
+        {
+            count = 0;
+        }
+    }
+
+    ArenaPopRecord(mem);
+    return count;
+}
+
+/*
+ * The counting crate example. One static body is a crate with an open lid (a floor and four walls)
+ * and a sensor box filling its inside, without event flags: it is read with the fetch helpers only.
+ * Six dynamic boxes are dropped in, one every 30 ticks, then an undetectable box on top of the first.
+ * Checked: the count after each drop is the number of boxes dropped; the undetectable box and the
+ * crate's own shapes do not count; the count holds once every box sleeps; two boxes removed lower it
+ * by two after the next tick; the sensor produced no event.
+ */
+static u32 SensorCrateTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = 1;
+
+    const v3 floor_hw = V3(1.2f, 0.1f, 1.2f);
+    const v3 wall_x_hw = V3(0.1f, 0.6f, 1.2f);
+    const v3 wall_z_hw = V3(1.2f, 0.6f, 0.1f);
+    const v3 zone_hw = V3(1.0f, 0.5f, 1.0f);
+    const v3 box_hw = V3(0.2f, 0.2f, 0.2f);
+    const struct c_Shape floor_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, floor_hw) };
+    const struct c_Shape wall_x_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, wall_x_hw) };
+    const struct c_Shape wall_z_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, wall_z_hw) };
+    const struct c_Shape zone_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, zone_hw) };
+    const struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, box_hw) };
+    const u32 floor_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("crate_floor"), &floor_src).index;
+    const u32 wall_x_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("crate_wall_x"), &wall_x_src).index;
+    const u32 wall_z_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("crate_wall_z"), &wall_z_src).index;
+    const u32 zone_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("crate_zone"), &zone_src).index;
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("crate_box"), &box_src).index;
+    const struct ds_ShapePrefab box_prefab =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    struct ds_ShapePrefab zone_prefab = box_prefab;
+    zone_prefab.cshape = zone_cshape;
+    zone_prefab.pool_flags = DS_SHAPE_SENSOR;
+    struct ds_ShapePrefab hidden_prefab = box_prefab;
+    hidden_prefab.pool_flags = DS_SHAPE_SENSOR_UNDETECTABLE;
+    const ds_Transform t_identity = ds_TransformIdentity();
+
+    /* the crate: its inside is 2 x 1 x 2 m, from the floor's top at y 0 up to the walls' rim */
+    const u32 wall_cshape[5] = { floor_cshape, wall_x_cshape, wall_x_cshape, wall_z_cshape, wall_z_cshape };
+    const v3 wall_position[5] =
+    {
+        V3(0.0f, -0.1f, 0.0f),
+        V3(-1.1f, 0.5f, 0.0f),
+        V3(1.1f, 0.5f, 0.0f),
+        V3(0.0f, 0.5f, -1.1f),
+        V3(0.0f, 0.5f, 1.1f),
+    };
+    const ds_BodyId crate = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3Zero(), 100);
+    for (u32 i = 0; i < 5; ++i)
+    {
+        struct ds_ShapePrefab wall_prefab = box_prefab;
+        wall_prefab.cshape = wall_cshape[i];
+        const ds_Transform t_wall = { .rotation = QIdentity(), .position = wall_position[i] };
+        ds_ShapeAdd(&pipeline, &wall_prefab, &t_wall, crate, 101 + i);
+    }
+
+    const ds_Transform t_zone = { .rotation = QIdentity(), .position = V3(0.0f, 0.5f, 0.0f) };
+    const ds_ShapeId zone = ds_ShapeAdd(&pipeline, &zone_prefab, &t_zone, crate, 110);
+    struct sensor_TestLog *log = ArenaPushZero(&mem, sizeof(struct sensor_TestLog));
+
+    /* box i (external ids 200 + i, 300 + i) is dropped over its place in a 3 x 2 grid */
+    ds_BodyId box[SENSOR_CRATE_TEST_BOXES];
+    for (u32 i = 0; i < SENSOR_CRATE_TEST_BOXES; ++i)
+    {
+        const f32 x = -0.6f + 0.6f * (f32) (i % 3);
+        const f32 z = (i < 3) ? -0.4f : 0.4f;
+        box[i] = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(x, 1.6f, z), 200 + i);
+        ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, box[i], 300 + i);
+        for (u32 t = 0; t < 30; ++t)
+        {
+            SensorEventTestTick(log, &pipeline);
+        }
+
+        const u32 count = SensorCrateTestCount(&mem, &pipeline, zone);
+        if (count != i + 1)
+        {
+            fprintf(stdout, "    %u boxes dropped, the sensor counts %u\n", i + 1, count);
+            success = 0;
+        }
+    }
+
+    /* an undetectable box lands on the first one, inside the sensor: not counted */
+    const ds_BodyId hidden = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(-0.6f, 1.6f, -0.4f), 400);
+    ds_ShapeAdd(&pipeline, &hidden_prefab, &t_identity, hidden, 401);
+    for (u32 t = 0; t < 600 && pipeline.solver_set_pool.buf[SOLVER_SET_ACTIVE].body_sim_pool.count; ++t)
+    {
+        SensorEventTestTick(log, &pipeline);
+    }
+
+    const u32 awake = pipeline.solver_set_pool.buf[SOLVER_SET_ACTIVE].body_sim_pool.count;
+    const f64 hidden_y = DynamicsTestPose(&pipeline, hidden).position.y - dynamics_test_origin[0].y;
+    const f32 hidden_height = (f32) hidden_y;
+    const u32 asleep_count = SensorCrateTestCount(&mem, &pipeline, zone);
+    if (awake || hidden_height > 0.8f || asleep_count != SENSOR_CRATE_TEST_BOXES)
+    {
+        fprintf(stdout, "    at rest: %u bodies awake, the count %u, ", awake, asleep_count);
+        fprintf(stdout, "the undetectable box at %f\n", hidden_height);
+        success = 0;
+    }
+
+    /* two boxes are removed: the count follows with the next tick */
+    ds_BodyRemove(&mem, &pipeline, box[1]);
+    ds_BodyRemove(&mem, &pipeline, box[4]);
+    SensorEventTestTick(log, &pipeline);
+    const u32 removed_count = SensorCrateTestCount(&mem, &pipeline, zone);
+    if (removed_count != SENSOR_CRATE_TEST_BOXES - 2 || log->count != 0)
+    {
+        fprintf(stdout, "    after two removals: count %u, %u sensor events\n", removed_count, log->count);
+        success = 0;
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* the counting crate example: a static sensor read with the fetch helpers (SensorCrateTestRun) */
+static struct test_Output DynamicsSensorCrateTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SensorCrateTestRun());
+
+	return output;
+}
+
+#define SENSOR_BALL_TEST_TICKS  480
+
+struct sensor_TestBall
+{
+    u64 digest;         /* the ball's pose after every tick of the roll             */
+    u32 asleep_before;  /* every body slept before the ball was pushed              */
+    u32 box_awake;      /* ticks of the roll with one of the dynamic boxes awake    */
+    u32 events_match;   /* the sensor's events are the expected ones                */
+    u32 event_count;    /* sensor events of the roll                                */
+    u32 pair_end;       /* sensor shape pairs after the last tick                   */
+    f32 distance;       /* how far the ball rolled along x                          */
+};
+
+/*
+ * The rolling ball example, with or without the ball's sensor. A heavy ball (radius 0.5) rests on an
+ * undetectable floor and carries a sensor sphere of radius 2 with DS_SENSOR_EMIT_SHAPE_OVERLAP. Beside
+ * its path, 1.5 m to the side, stand three dynamic boxes at x 4, 8 and 12 and, on the other side, a
+ * static box at x 6. Everything sleeps; then the ball is pushed along x and rolls past them.
+ * The sensor is added last, so the other indices are the same with and without it.
+ */
+static struct sensor_TestBall SensorBallTestRun(const u32 with_sensor)
+{
+    struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    struct sensor_TestBall result = { .digest = 0xcbf29ce484222325ull };
+
+    const v3 floor_hw = V3(16.0f, 0.5f, 4.0f);
+    const v3 box_hw = V3(0.25f, 0.25f, 0.25f);
+    const struct c_Shape floor_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, floor_hw) };
+    const struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, box_hw) };
+    const struct c_Shape ball_src = { .type = C_SHAPE_SPHERE, .sphere.radius = 0.5f };
+    const struct c_Shape reach_src = { .type = C_SHAPE_SPHERE, .sphere.radius = 2.0f };
+    const u32 floor_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("ball_floor"), &floor_src).index;
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("ball_box"), &box_src).index;
+    const u32 ball_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("ball_ball"), &ball_src).index;
+    const u32 reach_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("ball_reach"), &reach_src).index;
+    const struct ds_ShapePrefab box_prefab =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    struct ds_ShapePrefab floor_prefab = box_prefab;
+    floor_prefab.cshape = floor_cshape;
+    floor_prefab.pool_flags = DS_SHAPE_SENSOR_UNDETECTABLE;
+    struct ds_ShapePrefab ball_prefab = box_prefab;
+    ball_prefab.cshape = ball_cshape;
+    ball_prefab.density = 4.0f;
+    ball_prefab.pool_flags = DS_SHAPE_SENSOR_UNDETECTABLE;
+    struct ds_ShapePrefab reach_prefab = box_prefab;
+    reach_prefab.cshape = reach_cshape;
+    reach_prefab.pool_flags = DS_SHAPE_SENSOR | DS_SENSOR_EMIT_SHAPE_OVERLAP;
+    const ds_Transform t_identity = ds_TransformIdentity();
+
+    /* visitor i: dynamic boxes 0, 1, 2 at x 4, 8, 12 on the +z side, the static box 3 at x 6, -z side */
+    const ds_BodyId floor = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(12.0f, -0.5f, 0.0f), 100);
+    ds_ShapeAdd(&pipeline, &floor_prefab, &t_identity, floor, 101);
+    const ds_BodyId ball = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(0.0f, 0.5f, 0.0f), 700);
+    ds_ShapeAdd(&pipeline, &ball_prefab, &t_identity, ball, 701);
+    const v3 visitor_position[4] =
+    {
+        V3(4.0f, 0.25f, 1.5f),
+        V3(8.0f, 0.25f, 1.5f),
+        V3(12.0f, 0.25f, 1.5f),
+        V3(6.0f, 0.25f, -1.5f),
+    };
+    ds_BodyId visitor[4];
+    ds_ShapeId visitor_shape[4];
+    for (u32 i = 0; i < 4; ++i)
+    {
+        const u32 motion = (i < 3) ? DS_MOTION_DYNAMIC : DS_MOTION_STATIC;
+        visitor[i] = SensorFetchTestBody(&pipeline, motion, visitor_position[i], 800 + i);
+        visitor_shape[i] = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, visitor[i], 900 + i);
+    }
+
+    ds_ShapeId reach = { 0 };
+    if (with_sensor)
+    {
+        reach = ds_ShapeAdd(&pipeline, &reach_prefab, &t_identity, ball, 702);
+    }
+
+    /* everything rests and sleeps; the push wakes the ball only */
+    struct sensor_TestLog *log = ArenaPushZero(&mem, sizeof(struct sensor_TestLog));
+    for (u32 t = 0; t < 600 && pipeline.solver_set_pool.buf[SOLVER_SET_ACTIVE].body_sim_pool.count; ++t)
+    {
+        SensorEventTestTick(log, &pipeline);
+    }
+
+    result.asleep_before = pipeline.solver_set_pool.buf[SOLVER_SET_ACTIVE].body_sim_pool.count == 0;
+    log->count = 0;
+    ds_BodyVelocitySet(&pipeline, ball, V3(4.0f, 0.0f, 0.0f), V3Zero());
+    for (u32 t = 0; t < SENSOR_BALL_TEST_TICKS; ++t)
+    {
+        SensorEventTestTick(log, &pipeline);
+        result.digest = SensorPassTestPoseDigest(result.digest, &pipeline, ball);
+        for (u32 i = 0; i < 3; ++i)
+        {
+            const struct ds_Body *body = ds_BodyLookup(&pipeline, visitor[i]).address;
+            if (body->set == SOLVER_SET_ACTIVE)
+            {
+                result.box_awake += 1;
+            }
+        }
+    }
+
+    /* each visitor's overlap begins and ends as the ball's reach passes it: 0, 3, 1, 2 along x */
+    struct sensor_TestExpect x = { .sensor = reach.val, .sensor_external = 702 };
+    const u32 begin = PHYSICS_EVENT_SENSOR_SHAPE_BEGIN;
+    const u32 end = PHYSICS_EVENT_SENSOR_SHAPE_END;
+    SensorEventTestExpect(&x, begin, 0, visitor_shape[0].val, 900);
+    SensorEventTestExpect(&x, begin, 0, visitor_shape[3].val, 903);
+    SensorEventTestExpect(&x, end, 0, visitor_shape[0].val, 900);
+    SensorEventTestExpect(&x, begin, 0, visitor_shape[1].val, 901);
+    SensorEventTestExpect(&x, end, 0, visitor_shape[3].val, 903);
+    SensorEventTestExpect(&x, end, 0, visitor_shape[1].val, 901);
+    SensorEventTestExpect(&x, begin, 0, visitor_shape[2].val, 902);
+    SensorEventTestExpect(&x, end, 0, visitor_shape[2].val, 902);
+    log->mark = 0;
+    result.events_match = SensorEventTestMatch(log, &x);
+    result.event_count = log->count;
+    if (with_sensor && !result.events_match)
+    {
+        SensorEventTestPrint(log, 702);
+    }
+
+    result.pair_end = pipeline.sensor_shape_pair_pool.count;
+    const f64 distance = DynamicsTestPose(&pipeline, ball).position.x - dynamics_test_origin[0].x;
+    result.distance = (f32) distance;
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return result;
+}
+
+/*
+ * The rolling ball example (SensorBallTestRun): a sensor that follows a dynamic body past sleeping and
+ * static visitors. Checked: every body sleeps before the push; the ball rolls past the last box; the
+ * sensor's events are each visitor's begin and end in the order the reach passes them, and no pair is
+ * left; the dynamic boxes sleep through it; the ball's poses are bit for bit those of the run without
+ * the sensor, which has no events.
+ */
+static struct test_Output DynamicsSensorBallTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    const struct sensor_TestBall with = SensorBallTestRun(1);
+    const struct sensor_TestBall without = SensorBallTestRun(0);
+    u32 success = 1;
+    if (!with.asleep_before || !without.asleep_before || with.distance < 14.5f || with.box_awake)
+    {
+        fprintf(stdout, "    asleep before the push %u %u, ", with.asleep_before, without.asleep_before);
+        fprintf(stdout, "the ball rolled %f m, box awake ticks %u\n", with.distance, with.box_awake);
+        success = 0;
+    }
+
+    if (!with.events_match || with.event_count != 8 || with.pair_end != 0 || without.event_count != 0)
+    {
+        fprintf(stdout, "    %u events with the sensor (8 expected, in order), ", with.event_count);
+        fprintf(stdout, "%u without, %u pairs left\n", without.event_count, with.pair_end);
+        success = 0;
+    }
+
+    if (with.digest != without.digest)
+    {
+        const unsigned long long a = with.digest;
+        const unsigned long long b = without.digest;
+        fprintf(stdout, "    pose digest %016llx with the sensor, %016llx without\n", a, b);
+        success = 0;
+    }
+
+    TEST_TRUE(success);
+
+	return output;
+}
+
 #define SNAPSHOT_CACHE_TEST_BOXES       2       /* per side */
 #define SNAPSHOT_CACHE_TEST_SLEEP_TICKS 600     /* the boxes fall asleep well before */
 #define SNAPSHOT_CACHE_TEST_MAX         1       /* the lowered cache_count_max */
@@ -9017,6 +9579,9 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsSensorFetchTest,
     DynamicsSensorEventTest,
     DynamicsSensorFilterTest,
+    DynamicsSensorElevatorTest,
+    DynamicsSensorCrateTest,
+    DynamicsSensorBallTest,
     DynamicsSnapshotCacheMaxTest,
     DynamicsMeshArrayStatsTest,
     DynamicsShapeTest,
