@@ -315,7 +315,6 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
     struct ds_SensorCandidate *candidate = arr.addr;
     u32 count = 0;
 
-    const u32 filter = DS_SHAPE_SENSOR | DS_SHAPE_SENSOR_UNDETECTABLE;
     struct arena *tmp = ArenaPushScratch();
     for (u64 block = low; block < high; ++block)
     {
@@ -326,6 +325,9 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
             const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + si;
             const struct ds_Shape *shape = pipeline->shape_pool.buf + sensor->shape;
             const struct aabb *box = &pipeline->bvh[ ds_ShapeMotion(shape) ].pool.buf[shape->proxy].bbox;
+            //TODO no mesh against mesh overlap test: a mesh sensor filters the meshes out
+            const u32 concave = shape->pool_flags & DS_CONCAVE;
+            const u32 filter = DS_SHAPE_SENSOR | DS_SHAPE_SENSOR_UNDETECTABLE | concave;
             for (u32 m = 0; m < 3; ++m)
             {
                 ArenaPushRecord(tmp);
@@ -336,12 +338,6 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
                     const struct ds_Shape *visitor = pipeline->shape_pool.buf + vi;
                     ds_Assert(!(visitor->pool_flags & filter));
                     if (visitor->body == shape->body)
-                    {
-                        continue;
-                    }
-
-                    //TODO no mesh against mesh overlap test
-                    if (shape->cshape_type == C_SHAPE_TRI_MESH && visitor->cshape_type == C_SHAPE_TRI_MESH)
                     {
                         continue;
                     }

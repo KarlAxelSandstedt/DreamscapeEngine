@@ -69,7 +69,9 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 	DLLAppend(body->shape_list, pipeline->shape_pool.buf, shape_slot.index, body_shape);
 
     ds_Assert(!(prefab->pool_flags & DS_FREE));
-    shape->pool_flags = ds_BodyMotion(body) | (prefab->pool_flags & ~DS_MOTION_MASK);
+	const struct c_Shape *cshape = c_ShapeDBShape(pipeline->external->cshape_db, prefab->cshape);
+    const u32 concave = (cshape->type == C_SHAPE_TRI_MESH) ? DS_CONCAVE : 0;
+    shape->pool_flags = ds_BodyMotion(body) | concave | (prefab->pool_flags & ~(DS_MOTION_MASK | DS_CONCAVE));
     shape->sensor = POOL_NULL;
     if (ds_ShapeSensorCheck(shape))
     {
@@ -96,7 +98,6 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 	shape->t_local = *t;
 	DLLFlush(shape->contact_list);
 
-	const struct c_Shape *cshape = c_ShapeDBShape(pipeline->external->cshape_db, prefab->cshape);
 	const struct slot cshape_slot = c_ShapeDBReference(pipeline->external->cshape_db, cshape->id);
 	shape->cshape_handle = cshape_slot.index;
 	shape->cshape_type = cshape->type;
@@ -454,7 +455,7 @@ void ds_ShapeContact(struct arena *tmp, struct ds_Dynamics *pipeline, const u32 
     buffer->com_offset = V3F64Demote(V3F64Sub(com[1], com[0]));
 
     u32 local;
-    if (ds_ContactConvexCheck(c))
+    if (!ds_ContactConcaveCheck(c))
     {
         local = (c_s[0]->type >= c_s[1]->type) ? 0 : 1;
         const u32 flip_normal = local;

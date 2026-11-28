@@ -789,7 +789,7 @@ static u32 SnapshotTestEqual(const struct ds_Dynamics *a, const struct ds_Dynami
             return 0;
         }
 
-        if (!ds_PoolSlotAllocated(c_a) || ds_ContactConvexCheck(c_a))
+        if (!ds_PoolSlotAllocated(c_a) || !ds_ContactConcaveCheck(c_a))
         {
             continue;
         }
@@ -4586,6 +4586,8 @@ struct sensor_MeshTestEvent
  * three static visitors only.
  *
  * Mesh against mesh has no overlap test: a static grid across the box sensor's +x wall is never a visitor.
+ * DS_CONCAVE is the engine's: set on the mesh shapes only, also for the sphere across the +y wall, whose
+ * prefab asks for it and which would otherwise be hidden from the box sensor.
  *
  * A crowd: 132 static sensor spheres, capsules and boxes stand in a third grid. They fill three blocks of the
  * sensor set, so that at two workers or more the mesh tests run side by side. Each holds that grid alone.
@@ -4643,7 +4645,7 @@ static u32 SensorMeshTestRun(void)
         /* 6: the box sensor; 7: inside it; 8 to 10: across its +y, +z and -y walls; 11: crossing it on x */
         { .cshape = 1, .motion = fixed, .pool_flags = sensor, .p = V3(20.0f, 3.0f, 0.0f) },
         { .cshape = 5, .motion = fixed, .p = V3(20.0f, 3.0f, 0.0f) },
-        { .cshape = 2, .motion = fixed, .p = V3(20.0f, 4.8f, 0.0f) },
+        { .cshape = 2, .motion = fixed, .pool_flags = DS_CONCAVE, .p = V3(20.0f, 4.8f, 0.0f) },
         { .cshape = 3, .motion = fixed, .p = V3(20.0f, 3.0f, 1.9f) },
         { .cshape = 6, .motion = fixed, .p = V3(20.0f, 1.1f, 0.0f) },
         { .cshape = 5, .motion = kinematic, .p = V3(17.0f, 3.0f, 1.0f), .v = cross },
@@ -4670,6 +4672,14 @@ static u32 SensorMeshTestRun(void)
         if (shape[i].motion == DS_MOTION_KINEMATIC)
         {
             ds_BodyVelocitySet(&pipeline, body, shape[i].v, V3Zero());
+        }
+
+        const struct ds_Shape *added = ds_ShapeLookup(&pipeline, id[i]).address;
+        const u32 concave = added->pool_flags & DS_CONCAVE;
+        if ((concave != 0) != (shape[i].cshape < 2))
+        {
+            fprintf(stdout, "    shape %u: DS_CONCAVE is set on a convex shape or missing on a mesh\n", i);
+            success = 0;
         }
     }
 
@@ -4857,7 +4867,7 @@ static u32 SnapshotCacheTestLongSleeping(const struct ds_Dynamics *pipeline)
     for (u32 i = 0; i < pipeline->contact_pool.count_max; ++i)
     {
         const struct ds_Contact *c = pipeline->contact_pool.buf + i;
-        if (!ds_PoolSlotAllocated(c) || ds_ContactConvexCheck(c) || c->set == SOLVER_SET_ACTIVE)
+        if (!ds_PoolSlotAllocated(c) || !ds_ContactConcaveCheck(c) || c->set == SOLVER_SET_ACTIVE)
         {
             continue;
         }
@@ -4876,7 +4886,7 @@ static u32 SnapshotCacheTestActiveCapped(const struct ds_Dynamics *pipeline)
     for (u32 i = 0; i < pipeline->contact_pool.count_max; ++i)
     {
         const struct ds_Contact *c = pipeline->contact_pool.buf + i;
-        if (!ds_PoolSlotAllocated(c) || ds_ContactConvexCheck(c) || c->set != SOLVER_SET_ACTIVE)
+        if (!ds_PoolSlotAllocated(c) || !ds_ContactConcaveCheck(c) || c->set != SOLVER_SET_ACTIVE)
         {
             continue;
         }
@@ -5185,7 +5195,7 @@ static struct test_Output DynamicsMeshArrayStatsTest(struct test_Environment *en
         for (u32 i = 0; i < pipeline.contact_pool.count_max; ++i)
         {
             const struct ds_Contact *c = pipeline.contact_pool.buf + i;
-            const u32 live = ds_PoolSlotAllocated(c) && !ds_ContactConvexCheck(c);
+            const u32 live = ds_PoolSlotAllocated(c) && ds_ContactConcaveCheck(c);
             const u32 m = (live) ? pipeline.contact_narrow_pool.buf[i].count : 0;
             const u32 k = (live) ? pipeline.contact_narrow_pool.buf[i].cache.concave.tri_count : 0;
             if (live)

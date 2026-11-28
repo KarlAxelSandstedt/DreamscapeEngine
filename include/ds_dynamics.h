@@ -223,6 +223,8 @@ static if one body is static, kinematic if one is kinematic, dynamic if both are
 #define DS_MOTION_DYNAMIC       ((u32) 1)
 #define DS_MOTION_KINEMATIC     ((u32) 2)
 #define DS_MOTION_MASK          ((u32) 3)
+/* bit 2 of the same flags: a mesh shape, a contact with a mesh shape; reserved in bodies and joints */
+#define DS_CONCAVE              ((u32) 1 << 2)
 
 /*
 ds_External
@@ -295,11 +297,11 @@ transform, ds_Body must also store its center of mass:
 	}
 */
 
-/* bits 0-1: the motion (DS_MOTION_MASK) */
-#define DS_SHAPE_SENSOR                 ((u32) 1 << 2)
-#define DS_SHAPE_SENSOR_UNDETECTABLE    ((u32) 1 << 3)
-#define DS_SENSOR_EMIT_SHAPE_OVERLAP    ((u32) 1 << 4)
-#define DS_SENSOR_EMIT_BODY_OVERLAP     ((u32) 1 << 5)
+/* bits 0-1: the motion (DS_MOTION_MASK); bit 2: DS_CONCAVE */
+#define DS_SHAPE_SENSOR                 ((u32) 1 << 3)
+#define DS_SHAPE_SENSOR_UNDETECTABLE    ((u32) 1 << 4)
+#define DS_SENSOR_EMIT_SHAPE_OVERLAP    ((u32) 1 << 5)
+#define DS_SENSOR_EMIT_BODY_OVERLAP     ((u32) 1 << 6)
 
 #define ds_ShapeMotion(b)	    ((b)->pool_flags & DS_MOTION_MASK)
 #define ds_ShapeStaticCheck(b)	(ds_ShapeMotion(b) == DS_MOTION_STATIC)
@@ -308,7 +310,7 @@ transform, ds_Body must also store its center of mass:
 
 struct ds_Shape
 {
-    u32             pool_flags;         /* its body's motion (DS_MOTION_MASK) and its prefab's flags */
+    u32             pool_flags;         /* its body's motion, DS_CONCAVE and its prefab's flags */
     struct DLLNode body_shape;
     u32             sensor;             /* DS_SHAPE_SENSOR: its ds_Sensor, else POOL_NULL   */
 
@@ -590,8 +592,8 @@ ds_BodyCompute.
        stores velocities.
 */
 
-/* bits 0-1: the motion (DS_MOTION_MASK) */
-#define BODY_FLAG_FAST_BIT       2
+/* bits 0-1: the motion (DS_MOTION_MASK); bit 2: reserved (DS_CONCAVE) */
+#define BODY_FLAG_FAST_BIT       3
 #define BODY_FLAG_FAST			((u32) 1 << BODY_FLAG_FAST_BIT)        /* sim only, set per step: the body needs CCD */
 
 #define ds_BodyMotion(b)	    ((b)->pool_flags & DS_MOTION_MASK)
@@ -801,19 +803,18 @@ manifolds (contact_narrow_pool, same index) stay with it in every state.
     :: All contacts in a sleeping island name the island's sleeping set (contact->set), without a
        link (<->) or compute data.
 */
-/* bits 0-1: the motion (DS_MOTION_MASK) */
-#define DS_CONTACT_NON_DYNAMIC_INDEX_BIT    2
+/* bits 0-1: the motion (DS_MOTION_MASK); bit 2: DS_CONCAVE, one of its shapes is a mesh */
+#define DS_CONTACT_NON_DYNAMIC_INDEX_BIT    3
 #define DS_CONTACT_NON_DYNAMIC_INDEX        ((u32) 1 << DS_CONTACT_NON_DYNAMIC_INDEX_BIT)   /* Key index of the body that is not
                                                                                                dynamic. Applicable only if the
                                                                                                motion is not DS_MOTION_DYNAMIC. */
-#define DS_CONTACT_CONVEX                   ((u32) 1 << 3)      /* Non-mesh contact.                 */
 #define DS_CONTACT_PARTIAL_SLEEPING         ((u32) 1 << 4)      /* (body 0 static or sleeping) XOR
                                                                    (body 1 static or sleeping)       */
 
 #define ds_ContactMotion(c)             ((c)->pool_flags & DS_MOTION_MASK)
 #define ds_ContactStaticCheck(c)        (ds_ContactMotion(c) == DS_MOTION_STATIC)
 #define ds_ContactNonDynamicIndex(c)    (((c)->pool_flags & DS_CONTACT_NON_DYNAMIC_INDEX) >> DS_CONTACT_NON_DYNAMIC_INDEX_BIT)
-#define ds_ContactConvexCheck(c)        ((c)->pool_flags & DS_CONTACT_CONVEX)
+#define ds_ContactConcaveCheck(c)       ((c)->pool_flags & DS_CONCAVE)
 #define ds_ContactPartialSleepingCheck(c) ((c)->pool_flags & DS_CONTACT_PARTIAL_SLEEPING)
 
 struct ds_Contact
@@ -1137,6 +1138,7 @@ enum ds_JointType
 };
 
 /* bits 0-1: the motion (DS_MOTION_MASK), that of body[1]: ds_JointAdd puts a body that is not dynamic in slot 1 */
+/* bit 2: reserved (DS_CONCAVE) */
 #define ds_JointMotion(j)           ((j)->pool_flags & DS_MOTION_MASK)
 #define ds_JointStaticCheck(j)      (ds_JointMotion(j) == DS_MOTION_STATIC)
 

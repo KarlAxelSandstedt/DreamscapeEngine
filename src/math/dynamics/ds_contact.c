@@ -88,10 +88,7 @@ struct slot ds_ContactTryAdd(struct ds_Dynamics *pipeline, const struct ds_Conta
         c->pool_flags = ds_BodyMotion(body[1]) | DS_CONTACT_NON_DYNAMIC_INDEX;
     }
 
-    if (shape[0]->cshape_type != C_SHAPE_TRI_MESH && shape[1]->cshape_type != C_SHAPE_TRI_MESH)
-    {
-        c->pool_flags |= DS_CONTACT_CONVEX;
-    }
+    c->pool_flags |= (shape[0]->pool_flags | shape[1]->pool_flags) & DS_CONCAVE;
 
     const u32 inactive[2] = { body[0]->set != SOLVER_SET_ACTIVE, body[1]->set != SOLVER_SET_ACTIVE };
     if (inactive[0] != inactive[1])
@@ -99,7 +96,7 @@ struct slot ds_ContactTryAdd(struct ds_Dynamics *pipeline, const struct ds_Conta
         c->pool_flags |= DS_CONTACT_PARTIAL_SLEEPING;
     }
 
-    if (ds_ContactConvexCheck(c))
+    if (!ds_ContactConcaveCheck(c))
     {
         pipeline->contact_narrow_pool.buf[contact_slot.index].cache.convex = (struct ds_ConvexCache) { .sat.type = SAT_CACHE_NONE, .gjk.count = 0 };
     }
@@ -148,7 +145,7 @@ void ds_ContactRemove(struct ds_Dynamics *pipeline, const u32 index, const u32 i
 	const ds_BodyId body_id0 = ds_BodyIdInit(c->body[0], body0->generation);
 	const ds_BodyId body_id1 = ds_BodyIdInit(c->body[1], body1->generation);
 	PhysicsEventContactRemoved(pipeline, body_id0, shape0->id, body_id1, shape1->id);
-    if (!ds_ContactConvexCheck(c) && pipeline->contact_narrow_pool.buf[index].cache.concave.tri.length)
+    if (ds_ContactConcaveCheck(c) && pipeline->contact_narrow_pool.buf[index].cache.concave.tri.length)
     {
         ds_TSlabRemove(pipeline->tri_cache_slab, pipeline->contact_narrow_pool.buf[index].cache.concave.tri);
     }
@@ -420,6 +417,10 @@ void ds_ContactValidateAll(const struct ds_Dynamics *pipeline)
 
             const u32 partial_sleeping = ((body[0]->set != SOLVER_SET_ACTIVE) != (body[1]->set != SOLVER_SET_ACTIVE));
             ds_Assert(((c->pool_flags & DS_CONTACT_PARTIAL_SLEEPING) != 0) == partial_sleeping);
+
+            const u32 flags0 = pipeline->shape_pool.buf[ c->key.shape[0] ].pool_flags;
+            const u32 flags1 = pipeline->shape_pool.buf[ c->key.shape[1] ].pool_flags;
+            ds_Assert(ds_ContactConcaveCheck(c) == ((flags0 | flags1) & DS_CONCAVE));
 
             if (c->set != SOLVER_SET_NULL && c->set >= SOLVER_SET_SLEEPING_FIRST)
             {

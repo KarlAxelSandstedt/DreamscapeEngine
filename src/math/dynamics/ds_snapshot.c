@@ -1488,7 +1488,7 @@ static u64 ContactManifoldSerializeSize(const struct ds_Dynamics *pipeline, cons
 	{
 		size += ds_SolverManifoldSerializeSize(manifold.buf + i);
 	}
-	if (ds_ContactConvexCheck(pipeline->contact_pool.buf + contact))
+	if (!ds_ContactConcaveCheck(pipeline->contact_pool.buf + contact))
 	{
 		size += ConvexCacheSerializeSize(&pipeline->contact_narrow_pool.buf[contact].cache.convex);
 	}
@@ -1504,7 +1504,7 @@ static void ContactManifoldSerialize(struct SS *ss, const struct ds_Dynamics *pi
 		ds_SolverManifoldSerialize(ss, manifold.buf + i);
 	}
 	V3Serialize(ss, pipeline->contact_narrow_pool.buf[contact].com_offset);
-	if (ds_ContactConvexCheck(pipeline->contact_pool.buf + contact))
+	if (!ds_ContactConcaveCheck(pipeline->contact_pool.buf + contact))
 	{
 		ConvexCacheSerialize(ss, &pipeline->contact_narrow_pool.buf[contact].cache.convex);
 	}
@@ -1550,7 +1550,7 @@ static u32 ContactManifoldTryDeserialize(struct SS *ss, struct ds_Dynamics *pipe
 		return 0;
 	}
 	V3Deserialize(ss, &buffer->com_offset);
-	if (ds_ContactConvexCheck(contact))
+	if (!ds_ContactConcaveCheck(contact))
 	{
 		return ConvexCacheTryDeserialize(ss, &buffer->cache.convex);
 	}
@@ -1817,7 +1817,7 @@ u64 ds_DynamicsSerializeSize(const struct ds_Dynamics *pipeline)
 	for (u32 i = 0; i < pipeline->contact_pool.count_max; ++i)
 	{
 		const struct ds_Contact *c = pipeline->contact_pool.buf + i;
-		if (ds_PoolSlotAllocated(c) && !ds_ContactConvexCheck(c))
+		if (ds_PoolSlotAllocated(c) && ds_ContactConcaveCheck(c))
 		{
 			size += ContactTriCacheSerializeSize(pipeline->contact_narrow_pool.buf + i);
 		}
@@ -1906,7 +1906,7 @@ void ds_DynamicsSerialize(struct SS *ss, const struct ds_Dynamics *pipeline)
 	for (u32 i = 0; i < pipeline->contact_pool.count_max; ++i)
 	{
 		const struct ds_Contact *c = pipeline->contact_pool.buf + i;
-		if (ds_PoolSlotAllocated(c) && !ds_ContactConvexCheck(c))
+		if (ds_PoolSlotAllocated(c) && ds_ContactConcaveCheck(c))
 		{
 			ContactTriCacheSerialize(ss, pipeline->contact_narrow_pool.buf + i);
 		}
@@ -2051,7 +2051,7 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 	for (u32 i = 0; i < pipeline->contact_pool.count_max; ++i)
 	{
 		struct ds_Contact *c = pipeline->contact_pool.buf + i;
-		if (ds_PoolSlotAllocated(c) && !ds_ContactConvexCheck(c) && !ContactTriCacheTryDeserialize(ss, pipeline, pipeline->contact_narrow_pool.buf + i))
+		if (ds_PoolSlotAllocated(c) && ds_ContactConcaveCheck(c) && !ContactTriCacheTryDeserialize(ss, pipeline, pipeline->contact_narrow_pool.buf + i))
 		{
 			goto failure;
 		}

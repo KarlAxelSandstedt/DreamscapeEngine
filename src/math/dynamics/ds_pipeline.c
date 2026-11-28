@@ -453,6 +453,7 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
         ds_Assert(leaf->bt_child[0] == i);
         ds_Assert(leaf->bt_child[1] == shape->body);
         ds_Assert(leaf->pool_flags == shape->pool_flags);
+        ds_Assert(((shape->pool_flags & DS_CONCAVE) != 0) == (shape->cshape_type == C_SHAPE_TRI_MESH));
         if (ds_ShapeSensorCheck(shape))
         {
             const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + shape->sensor;
