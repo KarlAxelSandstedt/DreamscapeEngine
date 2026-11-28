@@ -592,6 +592,7 @@ ds_BodyCompute.
 #define ds_BodyStaticCheck(b)	(ds_BodyMotion(b) == DS_MOTION_STATIC)
 #define ds_BodyDynamicCheck(b)	((b)->pool_flags & DS_MOTION_DYNAMIC)
 #define ds_BodyKinematicCheck(b)	((b)->pool_flags & DS_MOTION_KINEMATIC)
+#define ds_BodySimDynamicCheck(b)	((b)->flags & DS_MOTION_DYNAMIC)        /* b a ds_BodySim: its flags hold the body's motion */
 
 struct ds_Body
 {

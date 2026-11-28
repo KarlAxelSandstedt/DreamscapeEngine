@@ -5541,22 +5541,22 @@ struct dynamics_MouseRig
     const struct ds_Body *body;
 };
 
-static struct dynamics_MouseRig DynamicsMouseRigAlloc(const v3 position, const u32 sleep_enabled)
+/* rig is filled in place: its pipeline points at its external, and that at its cshape_db */
+static void DynamicsMouseRigAlloc(struct dynamics_MouseRig *rig, const v3 position, const u32 sleep_enabled)
 {
-    struct dynamics_MouseRig rig = { 0 };
-    rig.mem = ArenaAlloc(NULL, 64*1024*1024);
-    c_ShapeDBAlloc(NULL, &rig.cshape_db, 32, GROWABLE);
-    ds_SDBAlloc(NULL, rig.prefab_db, 32, GROWABLE);
-    rig.external = (struct ds_DynamicsExternal) { .cshape_db = &rig.cshape_db };
-    rig.pipeline = ds_DynamicsAllocDefault(&rig.external, NSEC_PER_SEC / 60);
-    ds_DynamicsConfigPush(&rig.pipeline);
-    rig.pipeline.config_pending.solver.sleep_enabled = sleep_enabled;
-    ds_DynamicsConfigUpdatePending(&rig.pipeline);
+    *rig = (struct dynamics_MouseRig) { 0 };
+    rig->mem = ArenaAlloc(NULL, 64*1024*1024);
+    c_ShapeDBAlloc(NULL, &rig->cshape_db, 32, GROWABLE);
+    ds_SDBAlloc(NULL, rig->prefab_db, 32, GROWABLE);
+    rig->external = (struct ds_DynamicsExternal) { .cshape_db = &rig->cshape_db };
+    rig->pipeline = ds_DynamicsAllocDefault(&rig->external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&rig->pipeline);
+    rig->pipeline.config_pending.solver.sleep_enabled = sleep_enabled;
+    ds_DynamicsConfigUpdatePending(&rig->pipeline);
 
     const struct dynamics_TestBox box = { .position = position, .rotation = QIdentity(), .hw = V3(0.25f, 0.25f, 0.25f), .dynamic = 1, .friction = 0.5f };
-    rig.box = DynamicsTestBoxAdd(&rig.mem, &rig.pipeline, &rig.cshape_db, &box, (v3f64) { 0 }, 0);
-    rig.body = ds_BodyLookup(&rig.pipeline, rig.box).address;
-    return rig;
+    rig->box = DynamicsTestBoxAdd(&rig->mem, &rig->pipeline, &rig->cshape_db, &box, (v3f64) { 0 }, 0);
+    rig->body = ds_BodyLookup(&rig->pipeline, rig->box).address;
 }
 
 static void DynamicsMouseRigFree(struct dynamics_MouseRig *rig)
@@ -5643,7 +5643,8 @@ static struct test_Output DynamicsMouseJointTest(struct test_Environment *env)
     for (u32 pass = 0; pass < 2; ++pass)
     {
         const f32 hertz = (pass == 0) ? 1.0f : 4.0f;
-        struct dynamics_MouseRig rig = DynamicsMouseRigAlloc(start, 0);
+        struct dynamics_MouseRig rig;
+        DynamicsMouseRigAlloc(&rig, start, 0);
         v3f64 target = V3Promote(start);
         struct ds_MouseJointPrefab prefab;
         ds_MouseJointPrefabFromBody(&prefab, &rig.pipeline, rig.box, target, hertz, 1.0f, 100.0f, 0.0f, ds_BreakageOptionNone());
@@ -5682,7 +5683,8 @@ static struct test_Output DynamicsMouseJointTest(struct test_Environment *env)
     for (u32 pass = 0; pass < 2; ++pass)
     {
         const f32 force_scale = (pass == 0) ? 0.5f : 2.0f;
-        struct dynamics_MouseRig rig = DynamicsMouseRigAlloc(start, 0);
+        struct dynamics_MouseRig rig;
+        DynamicsMouseRigAlloc(&rig, start, 0);
         const v3f64 target = V3F64Add(V3Promote(start), V3F64(0.0, 1.0, 0.0));
         struct ds_MouseJointPrefab prefab;
         ds_MouseJointPrefabFromBody(&prefab, &rig.pipeline, rig.box, target, 2.0f, 1.0f, force_scale, 0.0f, ds_BreakageOptionNone());
@@ -5715,7 +5717,8 @@ static struct test_Output DynamicsMouseJointTest(struct test_Environment *env)
     for (u32 pass = 0; pass < 2; ++pass)
     {
         const f32 torque_scale = (pass == 0) ? 0.0f : 1.0f;
-        struct dynamics_MouseRig rig = DynamicsMouseRigAlloc(start, 0);
+        struct dynamics_MouseRig rig;
+        DynamicsMouseRigAlloc(&rig, start, 0);
         struct ds_MouseJointPrefab prefab;
         ds_MouseJointPrefabFromBody(&prefab, &rig.pipeline, rig.box, V3Promote(start), 2.0f, 1.0f, 100.0f, torque_scale, ds_BreakageOptionNone());
         const ds_JointId joint = ds_MouseJointAdd(&rig.pipeline, &prefab, rig.box, &frame, DS_EXTERNAL_ID_NULL);
@@ -5763,7 +5766,8 @@ static struct test_Output DynamicsMouseJointSleepTest(struct test_Environment *e
     const f32 g = -ds_DynamicsConfigDefault().solver.gravity.y;
     const v3 start = V3(0.0f, 4.0f, 0.0f);
     const ds_Transform frame = ds_TransformIdentity();
-    struct dynamics_MouseRig rig = DynamicsMouseRigAlloc(start, 1);
+    struct dynamics_MouseRig rig;
+    DynamicsMouseRigAlloc(&rig, start, 1);
     v3f64 target = V3Promote(start);
     struct ds_MouseJointPrefab prefab;
     ds_MouseJointPrefabFromBody(&prefab, &rig.pipeline, rig.box, target, 2.0f, 1.0f, 100.0f, 0.0f, ds_BreakageOptionNone());

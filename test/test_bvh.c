@@ -38,10 +38,20 @@ struct BVHTestLeaf
     u32 node;       /* DBVHInsert's handle, BT_INDEX_NULL when not in the tree */
 };
 
+/* x, y, z drawn in that order: calls inside one argument list have no order the compilers agree on */
+static v3 BVHTestRandomV3(const v3 min, const v3 max)
+{
+    v3 r;
+    r.x = RngF32Range(min.x, max.x);
+    r.y = RngF32Range(min.y, max.y);
+    r.z = RngF32Range(min.z, max.z);
+    return r;
+}
+
 static struct aabb BVHTestRandomBox(const f32 range, const f32 size_max)
 {
-    const v3 c = V3(RngF32Range(-range, range), RngF32Range(-range, range), RngF32Range(-range, range));
-    const v3 hw = V3(RngF32Range(0.01f, size_max), RngF32Range(0.01f, size_max), RngF32Range(0.01f, size_max));
+    const v3 c = BVHTestRandomV3(V3(-range, -range, -range), V3(range, range, range));
+    const v3 hw = BVHTestRandomV3(V3(0.01f, 0.01f, 0.01f), V3(size_max, size_max, size_max));
     return (struct aabb) { .min = V3Sub(c, hw), .max = V3Add(c, hw) };
 }
 
@@ -448,10 +458,10 @@ struct test_Output MeshTest(struct test_Environment *env)
         mesh.tri = ArenaPush(env->mem_1, tri_count*sizeof(v3u32));
         for (u32 i = 0; i < tri_count; ++i)
         {
-            const v3 c = V3(RngF32Range(-20.0f, 20.0f), RngF32Range(-2.0f, 2.0f), RngF32Range(-20.0f, 20.0f));
+            const v3 c = BVHTestRandomV3(V3(-20.0f, -2.0f, -20.0f), V3(20.0f, 2.0f, 20.0f));
             for (u32 k = 0; k < 3; ++k)
             {
-                mesh.v[3*i + k] = V3Add(c, V3(RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f)));
+                mesh.v[3*i + k] = V3Add(c, BVHTestRandomV3(V3(-1.0f, -1.0f, -1.0f), V3(1.0f, 1.0f, 1.0f)));
             }
             mesh.tri[i] = (v3u32) { .buf = { 3*i, 3*i + 1, 3*i + 2 } };
         }
@@ -521,10 +531,10 @@ struct test_Output MeshQueryTest(struct test_Environment *env)
         mesh.tri = ArenaPush(env->mem_1, tri_count*sizeof(v3u32));
         for (u32 i = 0; i < tri_count; ++i)
         {
-            const v3 c = V3(RngF32Range(-20.0f, 20.0f), RngF32Range(-2.0f, 2.0f), RngF32Range(-20.0f, 20.0f));
+            const v3 c = BVHTestRandomV3(V3(-20.0f, -2.0f, -20.0f), V3(20.0f, 2.0f, 20.0f));
             for (u32 k = 0; k < 3; ++k)
             {
-                mesh.v[3*i + k] = V3Add(c, V3(RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f)));
+                mesh.v[3*i + k] = V3Add(c, BVHTestRandomV3(V3(-1.0f, -1.0f, -1.0f), V3(1.0f, 1.0f, 1.0f)));
             }
             mesh.tri[i] = (v3u32) { .buf = { 3*i, 3*i + 1, 3*i + 2 } };
         }
@@ -539,8 +549,8 @@ struct test_Output MeshQueryTest(struct test_Environment *env)
         const struct BVHNode *node = mesh.bvh.pool.buf;
         for (u32 q = 0; q < 200; ++q)
         {
-            const v3 c = V3(RngF32Range(-25.0f, 25.0f), RngF32Range(-4.0f, 4.0f), RngF32Range(-25.0f, 25.0f));
-            const v3 h = V3(RngF32Range(0.0f, 6.0f), RngF32Range(0.0f, 3.0f), RngF32Range(0.0f, 6.0f));
+            const v3 c = BVHTestRandomV3(V3(-25.0f, -4.0f, -25.0f), V3(25.0f, 4.0f, 25.0f));
+            const v3 h = BVHTestRandomV3(V3(0.0f, 0.0f, 0.0f), V3(6.0f, 3.0f, 6.0f));
             const struct aabb bbox = { .min = V3Sub(c, h), .max = V3Add(c, h) };
 
             for (u32 i = 0; i < tri_count; ++i) { hit[i] = 0; }

@@ -657,7 +657,7 @@ void ds_DistanceJointConstraintWarmup(struct ds_JointSim *jsim, struct ds_BodyCo
     bcomp[0]->angular_velocity = V3Sub(bcomp[0]->angular_velocity, delta_w0);
 
     /* body 1 is written only when dynamic: the joints of a colour share a static or kinematic body */
-    if (bsim[1]->flags & DS_MOTION_DYNAMIC)
+    if (ds_BodySimDynamicCheck(bsim[1]))
     {
         bcomp[1]->linear_velocity = V3AddScaled(bcomp[1]->linear_velocity, cached_impulse, bsim[1]->inv_mass);
         const v3 delta_w1 = M3V3Mul(bsim[1]->world_inv_inertia, V3Cross(jsim->r[1], cached_impulse));
@@ -726,7 +726,7 @@ void ds_DistanceJointConstraintIterate(struct ds_JointSim *jsim, struct ds_BodyC
     bcomp[0]->angular_velocity = V3Sub(bcomp[0]->angular_velocity, delta_w0);
 
     /* body 1 is written only when dynamic: the joints of a colour share a static or kinematic body */
-    if (bsim[1]->flags & DS_MOTION_DYNAMIC)
+    if (ds_BodySimDynamicCheck(bsim[1]))
     {
         const v3 delta_w1 = M3V3Mul(bsim[1]->world_inv_inertia, V3Cross(jsim->r[1], impulse));
         bcomp[1]->linear_velocity = V3AddScaled(bcomp[1]->linear_velocity, impulse, bsim[1]->inv_mass);
@@ -743,7 +743,7 @@ void ds_DistanceJointPositionConstraintIterate(struct ds_JointSim *jsim, struct 
     bsim[0]->world_inv_inertia = inv_inertia0;
 
     /* body 1 is written only when dynamic: the joints of a colour share a static or kinematic body */
-    const u32 dynamic1 = bsim[1]->flags & DS_MOTION_DYNAMIC;
+    const u32 dynamic1 = ds_BodySimDynamicCheck(bsim[1]);
     const m3 rot1 = M3QUnit(bcomp[1]->rotation);
     const m3 inv_inertia1 = M3Mul(M3Mul(rot1, bsim[1]->local_inv_inertia), M3Transpose(rot1));
     if (dynamic1)

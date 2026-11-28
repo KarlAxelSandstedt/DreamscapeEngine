@@ -531,11 +531,8 @@ static ds_ForceInline void SSRead8N(struct SS *ss, b8 *buf, const u64 len)
 
 	const u64 offset = ss->bit_index >> 3;
 	ss->bit_index += 8*len;
-	const b8 *src = (b8 *) (ss->buf + offset);
-	for (u64 i = 0; i < len; ++i)
-	{
-		buf[i] = src[i];
-	}
+	/* memcpy, not b8 assignments: buf is any object's bytes, and a b8 store need not alias its fields */
+	memcpy(buf, ss->buf + offset, len);
 }
 
 static ds_ForceInline void SSWrite8N(struct SS *ss, const b8 *buf, const u64 len)
@@ -545,11 +542,7 @@ static ds_ForceInline void SSWrite8N(struct SS *ss, const b8 *buf, const u64 len
 
 	const u64 offset = ss->bit_index >> 3;
 	ss->bit_index += 8*len;
-	b8 *dst = (b8 *) (ss->buf + offset);
-	for (u64 i = 0; i < len; ++i)
-	{
-		dst[i] = buf[i];
-	}
+	memcpy(ss->buf + offset, buf, len);
 }
 
 static ds_ForceInline void SSRead16LeN(struct SS *ss, b16 *buf, const u64 len)

@@ -21,6 +21,7 @@
 ds_pool.h
 =========
 Pool: ds_Pool(T) of structs with a u32 pool_flags: stable indices, free list, serializable.
+pool_flags bit 31 (DS_FREE) is RESERVED for the pool; bits 0-30 are the struct's own flags (see pool_flags below).
 The inline definitions follow at the bottom, in the same order.
 Included by ds_allocator.h after its Heap section, not on its own.
 */
@@ -39,10 +40,8 @@ that is fatal.
 
 ::: Usage and Documentation :::
 
-struct Type declares u32 pool_flags. Bit 31 (DS_FREE) is the pool's: set while the slot is free, when the
-other bits link the free list. While the slot is allocated bits 0-30 are the type's own flags: 0 after
-ds_PoolAdd, gone at removal. DEFINE_POOL(Type) defines the pool type ds_Pool(Type) (once, where Type is
-declared); the macros below work on any pool type.
+struct Type declares u32 pool_flags (see pool_flags below). DEFINE_POOL(Type) defines the pool type
+ds_Pool(Type) (once, where Type is declared); the macros below work on any pool type.
 
     struct node { u32 pool_flags; ... };
     DEFINE_POOL(node);
@@ -106,6 +105,21 @@ than once):
     // and may set bits 0-30; DS_FREE set fails the read.
     DEFINE_POOL_SERIALIZE(T, ELEM)
 
+::: pool_flags :::
+
+Every struct in a pool declares the field itself: u32 pool_flags. The pool and the struct share it.
+
+    bit 31, DS_FREE     RESERVED for the pool. Set while the slot is free, clear while it is allocated.
+                        A struct's flag bits are defined below it ((u32) 1 << 0 ... (u32) 1 << 30), and no code
+                        but the pool sets or clears bit 31: with it set the pool takes the slot for free.
+    bits 0-30           allocated slot: the struct's own flags. 0 after ds_PoolAdd; kept by both
+                        serializations; gone at removal.
+                        free slot: the index of the next free slot (POOL_INDEX_MASK ends the list).
+
+So a zeroed struct is an allocated slot without flags, and assigning a whole struct to a slot keeps it
+allocated as long as the value's bit 31 is clear. ds_PoolSlotAllocated tests the bit. A deserialization
+fails on a slot that arrives with it set.
+
 ::: Stub slot and serialized format :::
 
 buf[-1] is a stub slot, so index -1 (DS_STUB_INDEX) is addressable: intrusive lists over pools
@@ -116,8 +130,8 @@ index + element.
 */
 
 #define POOL_NULL		        0xffffffff
-#define DS_FREE	                ((u32) 1 << 31)
-#define POOL_INDEX_MASK		    0x7fffffff
+#define DS_FREE	                ((u32) 1 << 31)     /* pool_flags bit 31, reserved for the pool: the slot is free */
+#define POOL_INDEX_MASK		    0x7fffffff          /* pool_flags bits 0-30: the struct's flags, or a free slot's link */
 /* Internal: pool_flags of a slot a deserialization has not read yet; no free or allocated slot holds it */
 #define POOL_UNREAD             (DS_FREE | (POOL_INDEX_MASK - 1))
 

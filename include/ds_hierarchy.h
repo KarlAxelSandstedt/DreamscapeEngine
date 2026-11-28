@@ -25,7 +25,7 @@ siblings and first/last child by pool index, so indices are the handles. Two fix
 on: HI_ROOT (index 0) and HI_ORPHAN (index 1), each with no parent. Not thread-safe.
 Sections: HI, the hierarchy (below), and HII, a depth-first iterator over a node's sub-hierarchy.
 
-    struct node { HI_NODE; u32 pool_flags; ... };
+    struct node { HI_NODE; u32 pool_flags; ... };       pool_flags as in ds_pool.h: bit 31 reserved, 0-30 the node's own
     DEFINE_HI(node);                                    ds_Pool(node) and the type HI(node) = { ds_Pool(node) pool; }
 
     HI(node) hi;

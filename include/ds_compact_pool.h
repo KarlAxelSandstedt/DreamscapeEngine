@@ -360,6 +360,8 @@ static inline struct slot ds_CPoolPushBatchInternal(void **buf, u32 *count, u32 
         const u64 new_size = (new_length+1) * slot_size;
         const u64 old_size = (*buf) ? ((*length)+1) * slot_size : 0;
         void *base = (*buf) ? (u8 *)(*buf) - slot_size : NULL;
+        /* unlike ds_CPoolPushInternal's, this block need not be full: the resize copies its poisoned tail */
+        UnpoisonAddress(base, old_size);
         base = ds_Realloc(base, old_size, new_size, DS_CACHE_LINE);
         ds_Assert(PowerOfTwoMultipleCheck((u64) base, DS_CACHE_LINE));
         PoisonAddress(base, new_size);

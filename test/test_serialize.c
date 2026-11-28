@@ -949,8 +949,35 @@ static struct test_Output ss_array(void)
 	return output;
 }
 
+/*
+SSWrite8N and SSRead8N copy the bytes of objects of any type. Two u32 are written, overwritten and read back, and
+then hold the written values when read as u32 right after the copy, in this same function: the copies may not go
+through a type the compiler takes for distinct from u32 (it would then keep the overwritten values, or drop the
+first stores).
+*/
+static struct test_Output ss_byte_copy_typed(void)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+	u8 buf[2*sizeof(u32)];
+	struct SS ss = SSBuffered(buf, sizeof(buf));
+	u32 word[2];
+	word[0] = 0x11111111;
+	word[1] = 0x22222222;
+	SSWrite8N(&ss, (const b8 *) word, sizeof(word));
+	word[0] = 0x33333333;
+	word[1] = 0x44444444;
+	ss.bit_index = 0;
+	SSRead8N(&ss, (b8 *) word, sizeof(word));
+	TEST_EQUAL(0x11111111, word[0]);
+	TEST_EQUAL(0x22222222, word[1]);
+
+	return output;
+}
+
 struct test_CorrectnessRepetition repetition_test[] =
 {
+	{ .test =  &ss_byte_copy_typed, .count = 1, },
 	{ .test =  &ss_array, .count = 20, },
 	{ .test =  &ss_view, .count = 1, },
 	{ .test =  &ss_increase_size, .count = 1, },
