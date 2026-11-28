@@ -111,6 +111,13 @@ produce bit-identical results. Hence:
 - no absolute value by (x < 0) ? -x : x, which MSVC compiles to a sign-bit
   clear under every /fp mode while GCC and Clang return -0 for -0. Use F32Abs
   (f64: clear bit 63).
+- no two side effects (RNG draws, pushes, counters) in one argument list,
+  initializer list ({ a(), b() }, V3(a(), b(), c())) or operator expression
+  (x[a()] = b()): C leaves their order to the compiler (f(a(), b()) runs right
+  to left on GCC and MSVC, left to right on Clang; x[a()] = b() changes order
+  between MSVC's /Od and /O2). One statement per side effect. Ordered, so
+  fine: &&, ||, ?:, the comma operator, successive declarators
+  (f32 a = R(), b = R();).
 
 Numerical Robustness
 ====================

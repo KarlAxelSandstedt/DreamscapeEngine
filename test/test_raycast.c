@@ -61,6 +61,25 @@ static f64 RcSqrt(const f64 a)
 
 static f64 RcLength(const struct rc_d3 a) { return RcSqrt(RcDot(a, a)); }
 
+/* each component in [min, max], drawn x, y, z */
+static v3 RcV3Range(const f32 min, const f32 max)
+{
+    const f32 x = RngF32Range(min, max);
+    const f32 y = RngF32Range(min, max);
+    const f32 z = RngF32Range(min, max);
+    return V3(x, y, z);
+}
+
+/* a rotation from components in [-1, 1], drawn x, y, z, w */
+static q RcRotation(void)
+{
+    const f32 x = RngF32Range(-1.0f, 1.0f);
+    const f32 y = RngF32Range(-1.0f, 1.0f);
+    const f32 z = RngF32Range(-1.0f, 1.0f);
+    const f32 w = RngF32Range(-1.0f, 1.0f);
+    return QNormalize(Q(x, y, z, w));
+}
+
 /* a ray with a random origin in [-range, range]^3 and a random direction of length in [0.5, 2] */
 static struct ray RcRandomRay(const f32 range)
 {
@@ -219,7 +238,14 @@ struct test_Output RayCastCapsuleTest(struct test_Environment *env)
     const u32 rounds = 20000;
     for (u32 round = 0; round < rounds; ++round)
     {
-        const struct capsule capsule = { .radius = RngF32Range(0.05f, 2.0f), .half_height = (round % 7 == 0) ? 0.0f : RngF32Range(0.0f, 3.0f) };
+        f32 half_height = 0.0f;
+        if (round % 7 != 0)
+        {
+            half_height = RngF32Range(0.0f, 3.0f);
+        }
+
+        const f32 radius = RngF32Range(0.05f, 2.0f);
+        const struct capsule capsule = { .radius = radius, .half_height = half_height };
         struct ray ray = RcRandomRay(4.0f);
         if (round % 5 == 0)
         {
@@ -280,9 +306,9 @@ struct test_Output RayCastTriTest(struct test_Environment *env)
     for (u32 round = 0; round < rounds; ++round)
     {
         const f32 size = RngF32Range(0.1f, 3.0f);
-        const v3 a = V3(RngF32Range(-size, size), RngF32Range(-size, size), RngF32Range(-size, size));
-        const v3 b = V3(RngF32Range(-size, size), RngF32Range(-size, size), RngF32Range(-size, size));
-        const v3 c = V3(RngF32Range(-size, size), RngF32Range(-size, size), RngF32Range(-size, size));
+        const v3 a = RcV3Range(-size, size);
+        const v3 b = RcV3Range(-size, size);
+        const v3 c = RcV3Range(-size, size);
         const struct ray ray = RcRandomRay(3.0f);
         const f32 t = TriRayCastParameter(a, b, c, &ray);
         f64 edge;
@@ -363,7 +389,7 @@ static struct dcel RcRandomHull(struct arena *mem, const f32 size, const u32 poi
     v3 *p = ArenaPush(mem, point_count*sizeof(v3));
     for (u32 i = 0; i < point_count; ++i)
     {
-        p[i] = V3(RngF32Range(-size, size), RngF32Range(-size, size), RngF32Range(-size, size));
+        p[i] = RcV3Range(-size, size);
     }
     return DcelConvexHull(mem, p, point_count);
 }
@@ -383,7 +409,7 @@ struct test_Output RayCastHullTest(struct test_Environment *env)
         ArenaPushRecord(env->mem_1);
         const f32 size = RngF32Range(0.1f, 3.0f);
         const u32 is_box = (round % 2 == 0);
-        const v3 hw = V3(RngF32Range(0.1f, size), RngF32Range(0.1f, size), RngF32Range(0.1f, size));
+        const v3 hw = RcV3Range(0.1f, size);
         const struct dcel hull = (is_box) ? DcelBox(env->mem_1, hw) : RcRandomHull(env->mem_1, size, 8 + round % 40);
         if (hull.f_count == 0)
         {
@@ -541,7 +567,7 @@ struct test_Output RayCastWatertightTest(struct test_Environment *env)
         for (u32 k = 0; k < 100; ++k)
         {
             /* an origin outside: beyond the bounding box on a random side, aimed at a random point near a vertex, an edge, or the center */
-            v3 origin = V3(RngF32Range(-4.0f*size, 4.0f*size), RngF32Range(-4.0f*size, 4.0f*size), RngF32Range(-4.0f*size, 4.0f*size));
+            v3 origin = RcV3Range(-4.0f*size, 4.0f*size);
             if (RcHullSignedDistance(&hull, origin) <= 0.0f) { continue; }
             v3 target = inside;
             if (k % 3 == 1)
@@ -599,10 +625,12 @@ struct test_Output RayCastWorldTest(struct test_Environment *env)
     for (u32 round = 0; round < 2000; ++round)
     {
         ArenaPushRecord(env->mem_1);
+        const q rotation = RcRotation();
+        const v3 position = RcV3Range(-50.0f, 50.0f);
         const ds_TransformWorld transform =
         {
-            .rotation = QNormalize(Q(RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f))),
-            .position = V3F64(RngF32Range(-50.0f, 50.0f), RngF32Range(-50.0f, 50.0f), RngF32Range(-50.0f, 50.0f)),
+            .rotation = rotation,
+            .position = V3Promote(position),
         };
         const struct ray near = RcRandomRay(4.0f);
         /* the world ray: the local ray placed by the transform (f64 origin) */
@@ -620,12 +648,14 @@ struct test_Output RayCastWorldTest(struct test_Environment *env)
         const f32 tol = 1e-4f;
 
         const struct sphere sphere = { .radius = RngF32Range(0.2f, 3.0f) };
-        const struct capsule capsule = { .radius = RngF32Range(0.2f, 2.0f), .half_height = RngF32Range(0.0f, 2.0f) };
-        const struct dcel hull = DcelBox(env->mem_1, V3(RngF32Range(0.2f, 2.0f), RngF32Range(0.2f, 2.0f), RngF32Range(0.2f, 2.0f)));
+        const f32 capsule_half_height = RngF32Range(0.0f, 2.0f);
+        const f32 capsule_radius = RngF32Range(0.2f, 2.0f);
+        const struct capsule capsule = { .radius = capsule_radius, .half_height = capsule_half_height };
+        const struct dcel hull = DcelBox(env->mem_1, RcV3Range(0.2f, 2.0f));
         const struct aabb box = { .min = V3(-1.0f, -0.5f, -2.0f), .max = V3(1.0f, 0.5f, 2.0f) };
-        const v3 a = V3(RngF32Range(-2.0f, 2.0f), RngF32Range(-2.0f, 2.0f), RngF32Range(-2.0f, 2.0f));
-        const v3 b = V3(RngF32Range(-2.0f, 2.0f), RngF32Range(-2.0f, 2.0f), RngF32Range(-2.0f, 2.0f));
-        const v3 c = V3(RngF32Range(-2.0f, 2.0f), RngF32Range(-2.0f, 2.0f), RngF32Range(-2.0f, 2.0f));
+        const v3 a = RcV3Range(-2.0f, 2.0f);
+        const v3 b = RcV3Range(-2.0f, 2.0f);
+        const v3 c = RcV3Range(-2.0f, 2.0f);
         const f32 t[5] =
         {
             SphereRayCastWorldParameter(&sphere, &transform, &world),

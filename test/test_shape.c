@@ -113,6 +113,25 @@ struct test_Output ShapeMassBoxTest(struct test_Environment *env)
     return output;
 }
 
+/* each component in [min, max], drawn x, y, z */
+static v3 ShapeTestV3Range(const f32 min, const f32 max)
+{
+    const f32 x = RngF32Range(min, max);
+    const f32 y = RngF32Range(min, max);
+    const f32 z = RngF32Range(min, max);
+    return V3(x, y, z);
+}
+
+/* a rotation from components in [-1, 1], drawn x, y, z, w */
+static q ShapeTestRotation(void)
+{
+    const f32 x = RngF32Range(-1.0f, 1.0f);
+    const f32 y = RngF32Range(-1.0f, 1.0f);
+    const f32 z = RngF32Range(-1.0f, 1.0f);
+    const f32 w = RngF32Range(-1.0f, 1.0f);
+    return QNormalize(Q(x, y, z, w));
+}
+
 /*
 A box rotated by R and moved to t, built with DcelConvexHull from its corners: the volume is unchanged, the center
 of mass is t, and the tensor (about the center of mass) is R I R^T.
@@ -123,9 +142,9 @@ struct test_Output ShapeMassHullPlacedTest(struct test_Environment *env)
 
     for (u32 round = 0; round < 8; ++round)
     {
-        const v3 hw = V3(RngF32Range(0.2f, 2.0f), RngF32Range(0.2f, 2.0f), RngF32Range(0.2f, 2.0f));
-        const v3 t = V3(RngF32Range(-3.0f, 3.0f), RngF32Range(-3.0f, 3.0f), RngF32Range(-3.0f, 3.0f));
-        const q rotation = QNormalize(Q(RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f)));
+        const v3 hw = ShapeTestV3Range(0.2f, 2.0f);
+        const v3 t = ShapeTestV3Range(-3.0f, 3.0f);
+        const q rotation = ShapeTestRotation();
         const m3 r = M3QUnit(rotation);
 
         v3 corner[8];
@@ -269,8 +288,8 @@ struct test_Output ShapeSurfaceDistanceHullTest(struct test_Environment *env)
     for (u32 round = 0; round < 200; ++round)
     {
         const struct arena record = *env->mem_1;
-        const v3 hw = V3(RngF32Range(0.1f, 3.0f), RngF32Range(0.1f, 3.0f), RngF32Range(0.1f, 3.0f));
-        const v3 t = V3(RngF32Range(-5.0f, 5.0f), RngF32Range(-5.0f, 5.0f), RngF32Range(-5.0f, 5.0f));
+        const v3 hw = ShapeTestV3Range(0.1f, 3.0f);
+        const v3 t = ShapeTestV3Range(-5.0f, 5.0f);
         v3 point[24];
         for (u32 i = 0; i < 24; ++i)
         {
@@ -353,7 +372,7 @@ struct test_Output ShapeBboxTest(struct test_Environment *env)
         const f32 qz = RngF32Range(-1.0f, 1.0f);
         const f32 qw = RngF32Range(-1.0f, 1.0f);
         const q rotation = QNormalize(Q(qx, qy, qz, qw));
-        const v3 position = V3(RngF32Range(-10.0f, 10.0f), RngF32Range(-10.0f, 10.0f), RngF32Range(-10.0f, 10.0f));
+        const v3 position = ShapeTestV3Range(-10.0f, 10.0f);
         const ds_Transform transform = { .rotation = rotation, .position = position };
 
         v3 point[16];
@@ -424,11 +443,9 @@ struct test_Output ShapeBboxTest(struct test_Environment *env)
 
 static ds_TransformWorld ShapeTestPlacement(const f32 range)
 {
-    return (ds_TransformWorld)
-    {
-        .rotation = QNormalize(Q(RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f))),
-        .position = V3F64(RngF32Range(-range, range), RngF32Range(-range, range), RngF32Range(-range, range)),
-    };
+    const q rotation = ShapeTestRotation();
+    const v3 position = ShapeTestV3Range(-range, range);
+    return (ds_TransformWorld) { .rotation = rotation, .position = V3Promote(position) };
 }
 
 static struct c_Shape ShapeTestRandom(struct arena *mem, const enum c_ShapeType type)
@@ -447,7 +464,7 @@ static struct c_Shape ShapeTestRandom(struct arena *mem, const enum c_ShapeType 
         } break;
         default:
         {
-            s.hull = DcelBox(mem, V3(RngF32Range(0.1f, 1.5f), RngF32Range(0.1f, 1.5f), RngF32Range(0.1f, 1.5f)));
+            s.hull = DcelBox(mem, ShapeTestV3Range(0.1f, 1.5f));
         } break;
     }
     return s;

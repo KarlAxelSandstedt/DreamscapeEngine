@@ -854,7 +854,12 @@ static struct test_Output ss_compact_size_fuzz(void)
 
 		switch (RngLocalU64Range(&rng, 0, 3))
 		{
-			case 0: { buf[RngLocalU64Range(&rng, 0, len - 1)] ^= (u8) (1u << RngLocalU64Range(&rng, 0, 7)); } break;
+			case 0:
+			{
+				const u64 bit = RngLocalU64Range(&rng, 0, 7);
+				const u64 index = RngLocalU64Range(&rng, 0, len - 1);
+				buf[index] ^= (u8) (1u << bit);
+			} break;
 			case 1: { len = RngLocalU64Range(&rng, 0, len); } break;
 			case 2: { buf[0] = (u8) RngLocalU64Range(&rng, 0, 255); } break;
 			default: { for (u32 i = 0; i < 16; ++i) { buf[i] = (u8) RngLocalU64Range(&rng, 0, 255); } len = RngLocalU64Range(&rng, 0, 16); } break;

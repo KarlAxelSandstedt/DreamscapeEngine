@@ -1704,7 +1704,12 @@ static struct test_Output SimCmdFuzzTest(struct test_Environment *env)
             case 0:
             {
                 const u64 flips = RngLocalU64Range(&rng, 1, 8);
-                for (u64 f = 0; f < flips; ++f) { buf[RngLocalU64Range(&rng, 0, len - 1)] ^= (u8) (1u << RngLocalU64Range(&rng, 0, 7)); }
+                for (u64 f = 0; f < flips; ++f)
+                {
+                    const u64 bit = RngLocalU64Range(&rng, 0, 7);
+                    const u64 index = RngLocalU64Range(&rng, 0, len - 1);
+                    buf[index] ^= (u8) (1u << bit);
+                }
             } break;
             case 1: { len = RngLocalU64Range(&rng, 0, len); } break;
             case 2:
@@ -1853,7 +1858,12 @@ static struct test_Output ServerReplayCorruptTest(struct test_Environment *env)
         for (u64 i = 0; i < size; ++i) { bytes[i] = record.data[i]; }
         switch (variant % 4)
         {
-            case 0: { bytes[RngLocalU64Range(&rng, seed_end, size - 1)] ^= (u8) (1u << RngLocalU64Range(&rng, 0, 7)); } break;
+            case 0:
+            {
+                const u64 bit = RngLocalU64Range(&rng, 0, 7);
+                const u64 index = RngLocalU64Range(&rng, seed_end, size - 1);
+                bytes[index] ^= (u8) (1u << bit);
+            } break;
             case 1: { size = RngLocalU64Range(&rng, seed_end + 1, size - 1); } break;
             case 2: { for (u64 i = RngLocalU64Range(&rng, seed_end, size - 1); i < size; ++i) { bytes[i] = 0; } } break;
             default: { for (u64 i = seed_end; i < size; ++i) { bytes[i] = (u8) RngLocalU64Range(&rng, 0, 255); } } break;

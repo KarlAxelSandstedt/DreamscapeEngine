@@ -3165,11 +3165,15 @@ static struct test_Output DynamicsShapeTest(struct test_Environment *env)
         const struct c_Shape *cshape = c_ShapeDBShape(&cshape_db, shape[i]->cshape_handle);
         for (u32 k = 0; k < 50; ++k)
         {
-            const struct rayWorld ray =
-            {
-                .origin = V3F64Add(t.position, V3Promote(V3(RngF32Range(-3.0f, 3.0f), RngF32Range(-3.0f, 3.0f), RngF32Range(-3.0f, 3.0f)))),
-                .dir = V3(RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f), RngF32Range(-1.0f, 1.0f)),
-            };
+            v3 offset;
+            offset.x = RngF32Range(-3.0f, 3.0f);
+            offset.y = RngF32Range(-3.0f, 3.0f);
+            offset.z = RngF32Range(-3.0f, 3.0f);
+            v3 dir;
+            dir.x = RngF32Range(-1.0f, 1.0f);
+            dir.y = RngF32Range(-1.0f, 1.0f);
+            dir.z = RngF32Range(-1.0f, 1.0f);
+            const struct rayWorld ray = { .origin = V3F64Add(t.position, V3Promote(offset)), .dir = dir };
             if (V3LengthSquared(ray.dir) == 0.0f) { continue; }
             const f32 expected = (cshape->type == C_SHAPE_SPHERE) ? c_SphereRayCastParameter(cshape, &t, &ray)
                                : (cshape->type == C_SHAPE_CAPSULE) ? c_CapsuleRayCastParameter(cshape, &t, &ray)
