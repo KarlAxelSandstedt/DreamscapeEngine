@@ -176,7 +176,7 @@ struct led *led_Alloc(const utf8 simulation_path, const utf8 record_path, const 
 	shape_stub->density = 1.0f;
 	shape_stub->restitution = 0.0f;
 	shape_stub->friction = 0.0f;
-	shape_stub->pool_flags = 0;
+	shape_stub->pool_flags = DS_SHAPE_SENSOR_UNDETECTABLE;
     shape_stub->render_mesh = ds_SDBReference(g_editor->render_mesh_db, Utf8Empty()).index;
 
     struct slot slot = ds_PoolAdd(g_editor->shape_prefab_instance_pool);

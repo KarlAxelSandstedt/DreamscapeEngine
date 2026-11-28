@@ -448,11 +448,11 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
             continue;
         }
 
-        /* a shape's leaf names it and its body, and is filtered by the shape's sensor bit */
+        /* a shape's leaf names it and its body, and carries its flags */
         const struct BVHNode *leaf = pipeline->bvh[ ds_ShapeMotion(shape) ].pool.buf + shape->proxy;
         ds_Assert(leaf->bt_child[0] == i);
         ds_Assert(leaf->bt_child[1] == shape->body);
-        ds_Assert(leaf->pool_flags == ds_ShapeSensorCheck(shape));
+        ds_Assert(leaf->pool_flags == shape->pool_flags);
         if (ds_ShapeSensorCheck(shape))
         {
             const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + shape->sensor;
@@ -1682,7 +1682,7 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
                             struct ds_Shape *shape = pipeline->shape_pool.buf + dirty->shape;
                             struct BVH *bvh = pipeline->bvh + ds_ShapeMotion(shape);
                     	    DBVHRemove(bvh, shape->proxy);
-                    	    shape->proxy = DBVHInsert(bvh, shape->body, dirty->shape, ds_ShapeSensorCheck(shape), &dirty->bbox);
+                    	    shape->proxy = DBVHInsert(bvh, shape->body, dirty->shape, shape->pool_flags, &dirty->bbox);
                             ProfZoneEnd;
                         }
                     }
@@ -1715,8 +1715,9 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
                         ds_BitSetSet(&pipeline->shape_dirty_set, dirty->shape, 1);
                         if (dirty->reinsert)
                         {
-                    	    DBVHRemove(&pipeline->bvh[DS_MOTION_KINEMATIC], shape->proxy);
-                    	    shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_KINEMATIC], shape->body, dirty->shape, ds_ShapeSensorCheck(shape), &dirty->bbox);
+                            struct BVH *bvh = pipeline->bvh + DS_MOTION_KINEMATIC;
+                            DBVHRemove(bvh, shape->proxy);
+                            shape->proxy = DBVHInsert(bvh, shape->body, dirty->shape, shape->pool_flags, &dirty->bbox);
                         }
                     }
                 }

@@ -315,6 +315,7 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
     struct ds_SensorCandidate *candidate = arr.addr;
     u32 count = 0;
 
+    const u32 filter = DS_SHAPE_SENSOR | DS_SHAPE_SENSOR_UNDETECTABLE;
     struct arena *tmp = ArenaPushScratch();
     for (u64 block = low; block < high; ++block)
     {
@@ -328,12 +329,13 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
             for (u32 m = 0; m < 3; ++m)
             {
                 ArenaPushRecord(tmp);
-                const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + m, box, 0);
+                const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + m, box, filter);
                 for (u32 h = 0; h < hits.length; ++h)
                 {
                     const u32 vi = hits.buf[h];
                     const struct ds_Shape *visitor = pipeline->shape_pool.buf + vi;
-                    if (!(visitor->pool_flags & DS_SHAPE_SENSOR_DETECTABLE) || visitor->body == shape->body)
+                    ds_Assert(!(visitor->pool_flags & filter));
+                    if (visitor->body == shape->body)
                     {
                         continue;
                     }

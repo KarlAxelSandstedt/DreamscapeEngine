@@ -297,7 +297,7 @@ transform, ds_Body must also store its center of mass:
 
 /* bits 0-1: the motion (DS_MOTION_MASK) */
 #define DS_SHAPE_SENSOR                 ((u32) 1 << 2)
-#define DS_SHAPE_SENSOR_DETECTABLE      ((u32) 1 << 3)
+#define DS_SHAPE_SENSOR_UNDETECTABLE    ((u32) 1 << 3)
 #define DS_SENSOR_EMIT_SHAPE_OVERLAP    ((u32) 1 << 4)
 #define DS_SENSOR_EMIT_BODY_OVERLAP     ((u32) 1 << 5)
 
