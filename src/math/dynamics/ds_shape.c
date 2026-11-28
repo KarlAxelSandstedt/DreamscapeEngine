@@ -33,7 +33,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
     }
 
     /* a dynamic body's mass is density times volume, and the solvers divide by it */
-    if (ds_BodyDynamicCheck(body) && !(prefab->flags & DS_SHAPE_SENSOR) && !(F32FiniteCheck(prefab->density) && prefab->density > 0.0f))
+    if (ds_BodyDynamicCheck(body) && !(prefab->pool_flags & DS_SHAPE_SENSOR) && !(F32FiniteCheck(prefab->density) && prefab->density > 0.0f))
     {
         Log(T_PHYSICS, S_WARNING, "shape add rejected: density %f on dynamic body %u, it must be finite and positive", prefab->density, ds_BodyIdIndex(body_id));
         return ds_ShapeIdNull();
@@ -68,7 +68,8 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 
 	DLLAppend(body->shape_list, pipeline->shape_pool.buf, shape_slot.index, body_shape);
 
-    shape->flags = ds_BodyMotion(body) | (prefab->flags & ~DS_MOTION_MASK);
+    ds_Assert(!(prefab->pool_flags & DS_FREE));
+    shape->pool_flags = ds_BodyMotion(body) | (prefab->pool_flags & ~DS_MOTION_MASK);
     shape->sensor = POOL_NULL;
     if (ds_ShapeSensorCheck(shape))
     {
@@ -81,7 +82,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
         ds_BitSetSet(&pipeline->sensor_usage_set, sensor_slot.index, 1);
 
         sensor->ns_overlap_start = 0;
-        sensor->flags = shape->flags;
+        sensor->pool_flags = shape->pool_flags;
         sensor->shape = shape_slot.index;
         DLLFlush(sensor->body_pair_list);
         DLLFlush(sensor->shape_pair_list);

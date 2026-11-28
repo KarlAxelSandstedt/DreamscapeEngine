@@ -491,7 +491,7 @@ static struct test_Output CPoolSerializeTest(struct test_Environment *env)
 struct test_PoolNode
 {
     u64 value;
-    POOL_NODE;
+    u32 pool_flags;
     u32 pad;
 };
 
@@ -511,6 +511,20 @@ static u32 PoolTestMatches(const ds_Pool(test_PoolNode) *pool, const u8 *alive, 
     {
         const struct test_PoolNode *node = pool->buf + i;
         if ((u32) alive[i] != (u32) ds_PoolSlotAllocated(node) || (alive[i] && node->value != value[i]))
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* every allocated slot holds all of bits 0-30 */
+static u32 PoolTestFlagsMatch(const ds_Pool(test_PoolNode) *pool)
+{
+    for (u32 i = 0; i < pool->count_max; ++i)
+    {
+        const struct test_PoolNode *node = pool->buf + i;
+        if (ds_PoolSlotAllocated(node) && node->pool_flags != POOL_INDEX_MASK)
         {
             return 0;
         }
@@ -648,11 +662,21 @@ static struct test_Output PoolSerializeTest(struct test_Environment *env)
     TEST_TRUE(PoolTestMatches(&pool, alive, value, count));
 
     u32 free_count = 0;
-    for (u32 i = pool.next_free; i != POOL_INDEX_MASK; i = pool.buf[i].pool_slot & POOL_INDEX_MASK)
+    for (u32 i = pool.next_free; i != POOL_INDEX_MASK; i = pool.buf[i].pool_flags & POOL_INDEX_MASK)
     {
         free_order[free_count++] = i;
     }
     TEST_EQUAL(pool.count_max - pool.count, free_count);
+
+    /* bits 0-30 are the slot's own while it is allocated: all of them set come back with it */
+    for (u32 i = 0; i < pool.count_max; ++i)
+    {
+        if (ds_PoolSlotAllocated(pool.buf + i))
+        {
+            pool.buf[i].pool_flags = POOL_INDEX_MASK;
+        }
+    }
+    TEST_TRUE(PoolTestMatches(&pool, alive, value, count));
 
     const u64 size = ds_PoolSerializeSize(pool);
     struct SS ss = SSAlloc(env->mem_1, size);
@@ -671,9 +695,12 @@ static struct test_Output PoolSerializeTest(struct test_Environment *env)
         TEST_EQUAL(pool.next_free, read.next_free);
         TEST_TRUE(read.length >= pool.length);
         TEST_TRUE(PoolTestMatches(&read, alive, value, count));
+        TEST_TRUE(PoolTestFlagsMatch(&read));
         for (u32 i = 0; i < free_count; ++i)
         {
-            TEST_EQUAL(free_order[i], ds_PoolAdd(read).index);
+            const struct slot slot = ds_PoolAdd(read);
+            TEST_EQUAL(free_order[i], slot.index);
+            TEST_EQUAL(0, ((const struct test_PoolNode *) slot.address)->pool_flags);
         }
         ds_PoolDealloc(read);
     }
@@ -688,10 +715,10 @@ static struct test_Output PoolSerializeTest(struct test_Environment *env)
     TEST_EQUAL(0, read.count);
     TEST_EQUAL(mem_left, env->mem_2->mem_left);
 
-    /* byte offsets of the stream's words: header, then free indices, then slots with their index in pool_slot */
-    const u64 pool_slot_offset = (u64) &(((struct test_PoolNode *) 0)->pool_slot);
-    const u64 slot_0_index = 12 + 4*(u64) free_count + pool_slot_offset;
-    const u64 slot_1_index = slot_0_index + sizeof(struct test_PoolNode);
+    /* byte offsets of the stream's words: header, then free indices, then each slot as its index and its bytes */
+    const u64 pool_flags_offset = (u64) &(((struct test_PoolNode *) 0)->pool_flags);
+    const u64 slot_0_index = 12 + 4*(u64) free_count;
+    const u64 slot_1_index = slot_0_index + 4 + sizeof(struct test_PoolNode);
     const u8 *slot_0_bytes = ss.buf + slot_0_index;
     const u32 slot_0_value = (u32) slot_0_bytes[0] | (u32) slot_0_bytes[1] << 8 | (u32) slot_0_bytes[2] << 16 | (u32) slot_0_bytes[3] << 24;
     const u64 corrupt_offset[] =
@@ -704,6 +731,7 @@ static struct test_Output PoolSerializeTest(struct test_Environment *env)
         16,                 /* second free index == first free index        */
         slot_0_index,       /* allocated index == a free index              */
         slot_1_index,       /* second allocated index == first allocated    */
+        slot_0_index + 4 + pool_flags_offset,   /* an allocated slot with DS_FREE set */
     };
     const u32 corrupt_value[] =
     {
@@ -715,6 +743,7 @@ static struct test_Output PoolSerializeTest(struct test_Environment *env)
         free_order[0],
         free_order[0],
         slot_0_value,
+        DS_FREE,
     };
 
     struct SS bad = SSAlloc(env->mem_1, size);

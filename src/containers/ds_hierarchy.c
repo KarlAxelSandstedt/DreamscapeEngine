@@ -28,8 +28,8 @@
 
 static void hi_InitFixed(const struct HIPool pool, const struct HILayout layout)
 {
-	const struct slot root = ds_PoolAddInternal(pool.buf, pool.length, pool.count, pool.count_max, pool.next_free, *pool.growable, layout.slot_size, layout.pool_slot_offset);
-	const struct slot orphan = ds_PoolAddInternal(pool.buf, pool.length, pool.count, pool.count_max, pool.next_free, *pool.growable, layout.slot_size, layout.pool_slot_offset);
+	const struct slot root = ds_PoolAddInternal(pool.buf, pool.length, pool.count, pool.count_max, pool.next_free, *pool.growable, layout.slot_size, layout.pool_flags_offset);
+	const struct slot orphan = ds_PoolAddInternal(pool.buf, pool.length, pool.count, pool.count_max, pool.next_free, *pool.growable, layout.slot_size, layout.pool_flags_offset);
 	ds_Assert(root.index == HI_ROOT && orphan.index == HI_ORPHAN);
 
 	for (u32 i = HI_ROOT; i <= HI_ORPHAN; ++i)

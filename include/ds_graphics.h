@@ -82,6 +82,7 @@ extern i32 		g_window;
 typedef struct ds_Window
 {
 	HI_NODE;
+	u32 pool_flags;
 	struct nativeWindow *	native;			/* native graphics handle */
 	struct ui *		ui;			/* local ui */
 	struct cmdQueue 	cmd_queue;		/* local command queue */

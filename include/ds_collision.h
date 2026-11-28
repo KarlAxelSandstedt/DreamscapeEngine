@@ -61,7 +61,7 @@ struct BVHNode
 {
     /* If leaf, bt_right == body_index, bt_left == shape index */
 	BT_NODE;
-    POOL_NODE;          /* If leaf, pool_slot == DBVHInsert's filtered_by */
+    u32 pool_flags;     /* If leaf, pool_flags == DBVHInsert's filtered_by */
 	struct aabb bbox;
 };
 DEFINE_POOL(BVHNode);
@@ -106,7 +106,7 @@ struct BVH		    DBVHAlloc(struct arena *mem, const u32 initial_length, const u32
 void 			    DBVHFlush(struct BVH *bvh);
 /*
  * insert a leaf for (body, shape) with box bbox; return its node index (the handle for DBVHRemove). A query
- * whose filter shares a bit with filtered_by (< POOL_INDEX_MASK) leaves it out.
+ * whose filter shares a bit with filtered_by (bits 0-30) leaves it out.
  */
 u32 			    DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 filtered_by, const struct aabb *bbox);
 /* remove the leaf at node index index (DBVHInsert's return) */
@@ -166,6 +166,7 @@ enum c_ShapeType
 struct c_Shape
 {
     SDB_NODE;
+    u32 pool_flags;
     void *                  mem;                /* one ds_Alloc block: the id and the geometry (c_ShapeDBAdd) */
     void *                  render_mesh;        /* the renderer's mesh, one ds_Alloc block; NULL until it builds one */
     void *                  render_bvh;         /* the renderer's lines of a mesh's BVH, likewise */

@@ -63,7 +63,7 @@ static void BVHNodeSerialize(struct SS *ss, const struct BVHNode *node)
 {
 	SSWriteU32LeN(ss, node->bt_child, 2);
 	SSWriteU32Le(ss, node->bt_parent);
-	SSWriteU32Le(ss, node->pool_slot);
+	SSWriteU32Le(ss, node->pool_flags);
 	V3Serialize(ss, node->bbox.min);
 	V3Serialize(ss, node->bbox.max);
 }
@@ -77,10 +77,10 @@ static u32 BVHNodeTryDeserialize(struct SS *ss, struct BVHNode *node)
 
 	SSReadU32LeN(ss, node->bt_child, 2);
 	node->bt_parent = SSReadU32Le(ss);
-	node->pool_slot = SSReadU32Le(ss);
+	node->pool_flags = SSReadU32Le(ss);
 	V3Deserialize(ss, &node->bbox.min);
 	V3Deserialize(ss, &node->bbox.max);
-	return node->pool_slot < POOL_INDEX_MASK;
+	return 1;
 }
 
 DEFINE_POOL_SERIALIZE(BVHNode, BVHNode)
@@ -283,7 +283,7 @@ static void DBVHInternalBalanceNode(struct BVH *bvh, const u32 node)
 
 u32 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 filtered_by, const struct aabb *bbox)
 {
-    ds_Assert(filtered_by < POOL_INDEX_MASK);
+    ds_Assert(!(filtered_by & DS_FREE));
     struct slot leaf = ds_PoolAdd(bvh->pool);
     struct slot internal = { .address = NULL, .index = U32_MAX };
 	if (bvh->bt.root == BT_INDEX_NULL)
@@ -294,7 +294,7 @@ u32 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 filte
 		/* Store external id's in bt_child[0] of leaves */
 		nodes[leaf.index].bt_child[0] = shape;
 		nodes[leaf.index].bt_child[1] = body;
-		nodes[leaf.index].pool_slot = filtered_by;
+		nodes[leaf.index].pool_flags = filtered_by;
 		nodes[leaf.index].bbox = *bbox;
 	}
 	else
@@ -305,7 +305,7 @@ u32 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 filte
 		nodes[leaf.index].bt_parent = BT_LEAF_MASK | internal.index;
 		nodes[leaf.index].bt_child[0] = shape;
 		nodes[leaf.index].bt_child[1] = body;
-		nodes[leaf.index].pool_slot = filtered_by;
+		nodes[leaf.index].pool_flags = filtered_by;
         bvh->bt.count += 2;
 
 		/**
@@ -490,7 +490,7 @@ ds_Array(u32) BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aa
         const struct BVHNode *n = nodes + node_stack[ sc ];
         if (BTLeafCheck(n))
         {
-            if (n->pool_slot & filter)
+            if (n->pool_flags & filter)
             {
                 continue;
             }
@@ -559,7 +559,7 @@ ds_Array(u32) DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, c
         /* bt_child[1] == ds_Body index */
         if (BTLeafCheck(n))
         {
-            if (n->pool_slot & filter)
+            if (n->pool_flags & filter)
             {
                 continue;
             }

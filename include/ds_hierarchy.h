@@ -25,7 +25,7 @@ siblings and first/last child by pool index, so indices are the handles. Two fix
 on: HI_ROOT (index 0) and HI_ORPHAN (index 1), each with no parent. Not thread-safe.
 Sections: HI, the hierarchy (below), and HII, a depth-first iterator over a node's sub-hierarchy.
 
-    struct node { HI_NODE; ... };
+    struct node { HI_NODE; u32 pool_flags; ... };
     DEFINE_HI(node);                                    ds_Pool(node) and the type HI(node) = { ds_Pool(node) pool; }
 
     HI(node) hi;
@@ -62,8 +62,7 @@ commented-out #defines are their declarations; the definitions are at the bottom
     i32         hi_prev;        \
     i32         hi_first;       \
     i32         hi_last;        \
-    u32         hi_child_count; \
-    POOL_NODE
+    u32         hi_child_count
 
 #define HI(T) HI_ ## T
 
@@ -170,7 +169,7 @@ struct HIPool
 struct HILayout
 {
 	u64 slot_size;
-	u64 pool_slot_offset;
+	u64 pool_flags_offset;
 	u64 link_offset;
 };
 
@@ -224,7 +223,7 @@ static ds_ForceInline struct slot HIAddInternal(const struct HIPool pool, const 
 	ds_Assert(parent_index < *pool.count_max);
 
 	/* add before taking addresses: a growable pool may move */
-	const struct slot slot = ds_PoolAddInternal(pool.buf, pool.length, pool.count, pool.count_max, pool.next_free, *pool.growable, layout.slot_size, layout.pool_slot_offset);
+	const struct slot slot = ds_PoolAddInternal(pool.buf, pool.length, pool.count, pool.count_max, pool.next_free, *pool.growable, layout.slot_size, layout.pool_flags_offset);
 	if (slot.index == U32_MAX)
 	{
 		return (struct slot) { .index = HI_NULL, .address = NULL };
@@ -302,7 +301,7 @@ static ds_ForceInline void HIRemoveInternal(struct arena *tmp, const struct HIPo
 			{
 				custom_free((u8 *) sub - layout.link_offset, sub_index, data);
 			}
-			ds_PoolRemoveInternal(base, pool.count, pool.next_free, *pool.count_max, sub_index, layout.slot_size, layout.pool_slot_offset);
+			ds_PoolRemoveInternal(base, pool.count, pool.next_free, *pool.count_max, sub_index, layout.slot_size, layout.pool_flags_offset);
 		}
 		ArenaPopRecord(tmp);
 	}
@@ -326,7 +325,7 @@ static ds_ForceInline void HIRemoveInternal(struct arena *tmp, const struct HIPo
 	{
 		custom_free((u8 *) node - layout.link_offset, index, data);
 	}
-	ds_PoolRemoveInternal(base, pool.count, pool.next_free, *pool.count_max, index, layout.slot_size, layout.pool_slot_offset);
+	ds_PoolRemoveInternal(base, pool.count, pool.next_free, *pool.count_max, index, layout.slot_size, layout.pool_flags_offset);
 }
 
 static ds_ForceInline void HIAdoptNodeInternal(const struct HIPool pool, const struct HILayout layout, const u32 index, const u32 new_parent_index)

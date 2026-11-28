@@ -42,7 +42,7 @@ extern "C" {
 /*
 BT
 --
-    struct node { POOL_NODE; BT_NODE; ... };
+    struct node { u32 pool_flags; BT_NODE; ... };
     struct BT bt;
     BTFlush(bt);
     BTAddRoot(bt, pool.buf, root);

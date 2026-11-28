@@ -644,6 +644,7 @@ DEFINE_CPOOL_STRUCT(ui_Size);
 typedef struct ui_Node
 {
 	HI_NODE;
+	u32 pool_flags;
 	utf8			id;		/* unique identifier  */
 	struct ui_TextInput	input;		/* text to display OR text to edit */
 

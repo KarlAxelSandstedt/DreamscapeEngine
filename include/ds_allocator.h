@@ -32,7 +32,7 @@ Contents (in this order):
     Arena       stack allocator (push, pop, records) on a heap block or inside another arena.
     Ring        ring buffer whose end wraps through mirrored virtual memory (Linux, Windows).
     CPool       ds_CPool(T): compact typed array; removal moves the last element into the hole.
-    Pool        ds_Pool(T) of POOL_NODE structs: stable indices, free list, serializable.
+    Pool        ds_Pool(T) of structs with a u32 pool_flags: stable indices, free list, serializable.
     TPool       ds_TPool(T) (ds_slab.h): a ds_TSlab(T) adding and removing single slots.
 Poisoning, Utilities, Heap, VM and ds_TStack are below. The others live in ds_arena.h, ds_ring.h, ds_compact_pool.h, ds_pool.h
 (Pool) and ds_slab.h (TSlab and TPool), included at the end in this order; they are not included on their own.

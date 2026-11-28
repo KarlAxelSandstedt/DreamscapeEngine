@@ -62,6 +62,7 @@ yaw = pitch = 0 (ds_math.h). Mesh triangles are CCW about their outward normal.
 struct r_Mesh
 {
     SDB_NODE;
+    u32 pool_flags;
 
 	u32		index_count;		
 	u32 *	index_data; 		/* index_data[index_count] */
@@ -361,8 +362,8 @@ struct r_Proxy3d_config
 typedef struct r_Proxy3d
 {
     HI_NODE;
+    u32 pool_flags;
 
-	u32	flags;
 	v3f64	spec_position;
 	q	spec_rotation;
 
@@ -424,7 +425,7 @@ struct r_Raw3d
 /* something to draw this frame: its command (on the scene's frame arena) and, by type, the proxy, UI bucket, mesh or raw mesh it draws */
 struct r_Instance
 {
-    POOL_NODE;
+    u32         pool_flags;
     i32         next;
 
 	u64			frame_last_touched;	/* last scene frame it was touched; if not touched during frame, then prune */

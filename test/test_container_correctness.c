@@ -32,6 +32,7 @@
 typedef struct test_SdbNode
 {
     SDB_NODE;
+    u32 pool_flags;
     u32 value;
 } test_SdbNode;
 DEFINE_SDB(test_SdbNode);
@@ -39,6 +40,7 @@ DEFINE_SDB(test_SdbNode);
 typedef struct test_HINode
 {
     HI_NODE;
+    u32 pool_flags;
     u32 value;
 } test_HINode;
 DEFINE_HI(test_HINode);
@@ -357,7 +359,7 @@ static u32 DLLTestMatches(const struct DLL *list, const struct test_ListNode *ba
 
 struct bt_test_node
 {
-    POOL_NODE;
+    u32 pool_flags;
     BT_NODE;
 };
 DEFINE_POOL(bt_test_node);

@@ -104,7 +104,7 @@ ds_SimId ds_SimHostAdd(struct ds_Server *srv, const struct ds_SimConfig *config,
     const u32 old_max = srv->sim_pool.count_max;
     const struct slot slot = ds_PoolAdd(srv->sim_pool);
     struct ds_SimHost *dst = slot.address;
-    host.pool_slot = dst->pool_slot;
+    host.pool_flags = dst->pool_flags;
     host.id = ds_SimIdNextGeneration((old_max != srv->sim_pool.count_max) ? ds_SimIdInit(slot.index, 0) : dst->id);
     host.frame_payload = ds_SimCmdPayloadEmpty(host.id);
     *dst = host;

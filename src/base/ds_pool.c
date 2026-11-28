@@ -17,7 +17,7 @@
 ==========================================================================
 */
 
-void ds_PoolSerializeFreeListInternal(struct SS *ss, const void *buf, const u32 length, const u32 count, const u32 count_max, const u32 next_free, const u64 slot_size, const u64 pool_slot_offset)
+void ds_PoolSerializeFreeListInternal(struct SS *ss, const void *buf, const u32 length, const u32 count, const u32 count_max, const u32 next_free, const u64 slot_size, const u64 pool_flags_offset)
 {
 	const u8 *base = buf;
 	SSWriteU32Le(ss, length);
@@ -25,7 +25,7 @@ void ds_PoolSerializeFreeListInternal(struct SS *ss, const void *buf, const u32 
 	SSWriteU32Le(ss, count_max);
 
 	u32 free_count = 0;
-	for (u32 i = next_free; i != POOL_INDEX_MASK; i = *(const u32 *) (base + i*slot_size + pool_slot_offset) & POOL_INDEX_MASK)
+	for (u32 i = next_free; i != POOL_INDEX_MASK; i = *(const u32 *) (base + i*slot_size + pool_flags_offset) & POOL_INDEX_MASK)
 	{
 		SSWriteU32Le(ss, i);
 		free_count += 1;
@@ -33,31 +33,29 @@ void ds_PoolSerializeFreeListInternal(struct SS *ss, const void *buf, const u32 
 	ds_Assert(free_count == count_max - count);
 }
 
-void ds_PoolSerializeInternal(struct SS *ss, const void *buf, const u32 length, const u32 count, const u32 count_max, const u32 next_free, const u64 slot_size, const u64 pool_slot_offset)
+void ds_PoolSerializeInternal(struct SS *ss, const void *buf, const u32 length, const u32 count, const u32 count_max, const u32 next_free, const u64 slot_size, const u64 pool_flags_offset)
 {
-	ds_Assert(3*sizeof(u32) + (u64) (count_max - count)*sizeof(u32) + (u64) count*slot_size <= SSBytesLeft(ss));
+	ds_Assert(3*sizeof(u32) + (u64) (count_max - count)*sizeof(u32) + (u64) count*(sizeof(u32) + slot_size) <= SSBytesLeft(ss));
 
-	ds_PoolSerializeFreeListInternal(ss, buf, length, count, count_max, next_free, slot_size, pool_slot_offset);
+	ds_PoolSerializeFreeListInternal(ss, buf, length, count, count_max, next_free, slot_size, pool_flags_offset);
 	const u8 *base = buf;
 	for (u32 i = 0; i < count_max; ++i)
 	{
 		const u8 *slot = base + i*slot_size;
-		if (*(const u32 *) (slot + pool_slot_offset) & POOL_ALLOCATION_MASK)
+		if (*(const u32 *) (slot + pool_flags_offset) & DS_FREE)
 		{
 			continue;
 		}
 
-		SSWrite8N(ss, (const b8 *) slot, pool_slot_offset);
 		SSWriteU32Le(ss, i);
-		SSWrite8N(ss, (const b8 *) (slot + pool_slot_offset + sizeof(u32)), slot_size - pool_slot_offset - sizeof(u32));
+		SSWrite8N(ss, (const b8 *) slot, slot_size);
 	}
 }
 
 /*
- * pool_slot is 0 for a newly allocated slot and its owner's until removal (< POOL_INDEX_MASK); a removed
- * slot holds POOL_ALLOCATION_MASK | the next free index,
- * POOL_INDEX_MASK ending the free list. Add and Remove are force-inlined (ds_pool.h): the macros pass
- * sizeof(Type) and the offset of pool_slot, so both are constants in the inlined code. Growth is out of
+ * pool_flags is 0 for a newly allocated slot, and bits 0-30 are its owner's until removal; a removed slot
+ * holds DS_FREE | the next free index, POOL_INDEX_MASK ending the free list. Add and Remove are force-inlined (ds_pool.h): the macros pass
+ * sizeof(Type) and the offset of pool_flags, so both are constants in the inlined code. Growth is out of
  * line (ds_PoolGrowInternal) and reallocates (length + 1)*2 slots, stub included.
  */
 u32 ds_PoolAllocInternal(struct arena *mem, u32 *heap_allocated, void **buf, u32 *length, u32 *count, u32 *count_max, u32 *next_free, u32 *growable, const u64 slot_size, const u32 alloc_length, const u32 alloc_growable)
@@ -132,18 +130,18 @@ u32 ds_PoolTryDeserializeHeaderInternal(struct SS *ss, u32 *length, u32 *count, 
 
 /*
  * indices are written into the pool buffer, so each one must be in range and appear once (free list
- * and allocated slots together cover [0, count_max)): pool_slot starts as POOL_INDEX_MASK, a state no
- * finished slot has (allocated: < POOL_INDEX_MASK, free: mask bit set), and a second visit fails the
- * deserialization
+ * and allocated slots together cover [0, count_max)): pool_flags starts as POOL_UNREAD, a state no
+ * finished slot has (allocated: DS_FREE clear; free: DS_FREE | an index below it, or | POOL_INDEX_MASK),
+ * and a second visit fails the deserialization
  */
-u32 ds_PoolTryDeserializeFreeListInternal(struct SS *ss, void *buf, u32 *next_free, const u32 count, const u32 count_max, const u64 slot_size, const u64 pool_slot_offset)
+u32 ds_PoolTryDeserializeFreeListInternal(struct SS *ss, void *buf, u32 *next_free, const u32 count, const u32 count_max, const u64 slot_size, const u64 pool_flags_offset)
 {
 	u8 *base = buf;
 	for (u32 i = 0; i < count_max; ++i)
 	{
-		u32 *pool_slot = (u32 *) (base + i*slot_size + pool_slot_offset);
-		UnpoisonAddress(pool_slot, sizeof(u32));
-		*pool_slot = POOL_INDEX_MASK;
+		u32 *pool_flags = (u32 *) (base + i*slot_size + pool_flags_offset);
+		UnpoisonAddress(pool_flags, sizeof(u32));
+		*pool_flags = POOL_UNREAD;
 	}
 
 	u32 *prev_link = next_free;
@@ -155,21 +153,21 @@ u32 ds_PoolTryDeserializeFreeListInternal(struct SS *ss, void *buf, u32 *next_fr
 			return 0;
 		}
 
-		u32 *link = (u32 *) (base + index*slot_size + pool_slot_offset);
-		if (*link != POOL_INDEX_MASK)
+		u32 *link = (u32 *) (base + index*slot_size + pool_flags_offset);
+		if (*link != POOL_UNREAD)
 		{
 			return 0;
 		}
 
 		/* end of the list until a successor is linked */
-		*link = POOL_ALLOCATION_MASK | POOL_INDEX_MASK;
-		*prev_link = (prev_link == next_free) ? index : (POOL_ALLOCATION_MASK | index);
+		*link = DS_FREE | POOL_INDEX_MASK;
+		*prev_link = (prev_link == next_free) ? index : (DS_FREE | index);
 		prev_link = link;
 	}
 	return 1;
 }
 
-u32 ds_PoolTryDeserializeInternal(struct arena *mem, struct SS *ss, u32 *heap_allocated, void **buf, u32 *length, u32 *count, u32 *count_max, u32 *next_free, u32 *growable, const u64 slot_size, const u64 pool_slot_offset, const u32 alloc_growable)
+u32 ds_PoolTryDeserializeInternal(struct arena *mem, struct SS *ss, u32 *heap_allocated, void **buf, u32 *length, u32 *count, u32 *count_max, u32 *next_free, u32 *growable, const u64 slot_size, const u64 pool_flags_offset, const u32 alloc_growable)
 {
 	const u64 bit_index = ss->bit_index;
 	const u64 mem_left = (mem) ? mem->mem_left : 0;
@@ -183,9 +181,9 @@ u32 ds_PoolTryDeserializeInternal(struct arena *mem, struct SS *ss, u32 *heap_al
 
 	/* division instead of count*slot_size: a corrupt count must not overflow the check */
 	const u64 free_count = (u64) serialized_count_max - serialized_count;
-	if (serialized_count > (SSBytesLeft(ss) - free_count*sizeof(u32)) / slot_size
+	if (serialized_count > (SSBytesLeft(ss) - free_count*sizeof(u32)) / (sizeof(u32) + slot_size)
 		|| !ds_PoolAllocInternal(mem, heap_allocated, buf, length, count, count_max, next_free, growable, slot_size, serialized_length, alloc_growable)
-		|| !ds_PoolTryDeserializeFreeListInternal(ss, *buf, next_free, serialized_count, serialized_count_max, slot_size, pool_slot_offset))
+		|| !ds_PoolTryDeserializeFreeListInternal(ss, *buf, next_free, serialized_count, serialized_count_max, slot_size, pool_flags_offset))
 	{
 		goto failure;
 	}
@@ -193,23 +191,23 @@ u32 ds_PoolTryDeserializeInternal(struct arena *mem, struct SS *ss, u32 *heap_al
 	u8 *base = *buf;
 	for (u32 i = 0; i < serialized_count; ++i)
 	{
+		const u32 index = SSReadU32Le(ss);
 		struct SS peek = *ss;
-		peek.bit_index += 8*pool_slot_offset;
-		const u32 index = SSReadU32Le(&peek);
-		if (index >= serialized_count_max)
+		peek.bit_index += 8*pool_flags_offset;
+		const u32 pool_flags = SSReadU32Le(&peek);
+		if (index >= serialized_count_max || (pool_flags & DS_FREE))
 		{
 			goto failure;
 		}
 
 		u8 *slot = base + index*slot_size;
-		if (*(u32 *) (slot + pool_slot_offset) != POOL_INDEX_MASK)
+		if (*(u32 *) (slot + pool_flags_offset) != POOL_UNREAD)
 		{
 			goto failure;
 		}
 
 		UnpoisonAddress(slot, slot_size);
 		SSRead8N(ss, (b8 *) slot, slot_size);
-		*(u32 *) (slot + pool_slot_offset) = 0;
 	}
 
 	*count = serialized_count;

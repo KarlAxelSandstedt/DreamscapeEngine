@@ -54,6 +54,7 @@ level editor fat struct node that interfaces with all sub-systems.
 typedef struct led_Node
 {
     HI_NODE;
+    u32 pool_flags;
     ds_Id           tagged_id;      /* Generational identifier */
 	u64			    flags;
 	utf8			id;             /* User-provided identifier */

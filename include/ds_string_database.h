@@ -21,7 +21,7 @@
 ds_string_database.h
 ====================
 A typed database of nodes keyed by a utf8 id: a ds_Pool(T) (stable indices as handles) and a hash map from
-the id's hash to indices. T is a struct with SDB_NODE among its members.
+the id's hash to indices. T is a struct with SDB_NODE and u32 pool_flags among its members.
 
     DEFINE_SDB(T);                                  ds_Pool(T) and the database type ds_SDB(T)
 
@@ -63,8 +63,7 @@ extern "C" {
 #define SDB_NODE                        \
     utf8                id;             \
     u32                 id_hash;        \
-    u32                 reference_count;\
-    POOL_NODE
+    u32                 reference_count
 
 #define ds_SDB(T)	ds_SDB_ ## T
 
@@ -121,7 +120,7 @@ do                                                                              
 struct ds_SDBLayout
 {
 	u64 slot_size;
-	u64 pool_slot_offset;
+	u64 pool_flags_offset;
 	u64 id_offset;
 	u64 id_hash_offset;
 	u64 reference_count_offset;

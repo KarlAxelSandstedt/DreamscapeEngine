@@ -103,7 +103,7 @@ typedef struct cmdFunction
  */
 struct cmd
 {
-	POOL_NODE;
+	u32                         pool_flags;
 	i32                         next;
 
 	u32				            function;

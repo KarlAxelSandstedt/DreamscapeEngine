@@ -237,7 +237,7 @@ void r_Init(struct arena *mem_persistent, const u64 ns_tick, const u64 frame_siz
 	stub3d->spec_rotation = stub3d->rotation;
 	stub3d->linear.linear_velocity = V3Zero();
 	stub3d->linear.angular_velocity = V3Zero();
-	stub3d->flags = 0;
+	stub3d->pool_flags = 0;
 
 	g_r_core->mesh_database = mesh_database; 
 	struct r_Mesh *stub = g_r_core->mesh_database->pool.buf + SDB_STUB;
@@ -326,5 +326,5 @@ void r_CoreFlush(void)
 	stub3d->spec_rotation = stub3d->rotation;
 	stub3d->linear.linear_velocity = V3Zero();
 	stub3d->linear.angular_velocity = V3Zero();
-	stub3d->flags = 0;
+	stub3d->pool_flags = 0;
 }

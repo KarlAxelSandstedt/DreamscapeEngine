@@ -78,25 +78,25 @@ struct slot ds_ContactTryAdd(struct ds_Dynamics *pipeline, const struct ds_Conta
     c->generation += 1;
     const struct ds_Body *body[2] = { pipeline->body_pool.buf + shape[0]->body, pipeline->body_pool.buf + shape[1]->body };
     ds_Assert(ds_BodyDynamicCheck(body[0]) || ds_BodyDynamicCheck(body[1]));
-    c->flags = DS_MOTION_DYNAMIC;
+    c->pool_flags = DS_MOTION_DYNAMIC;
     if (!ds_BodyDynamicCheck(body[0]))
     {
-        c->flags = ds_BodyMotion(body[0]);
+        c->pool_flags = ds_BodyMotion(body[0]);
     }
     else if (!ds_BodyDynamicCheck(body[1]))
     {
-        c->flags = ds_BodyMotion(body[1]) | DS_CONTACT_NON_DYNAMIC_INDEX;
+        c->pool_flags = ds_BodyMotion(body[1]) | DS_CONTACT_NON_DYNAMIC_INDEX;
     }
 
     if (shape[0]->cshape_type != C_SHAPE_TRI_MESH && shape[1]->cshape_type != C_SHAPE_TRI_MESH)
     {
-        c->flags |= DS_CONTACT_CONVEX;
+        c->pool_flags |= DS_CONTACT_CONVEX;
     }
 
     const u32 inactive[2] = { body[0]->set != SOLVER_SET_ACTIVE, body[1]->set != SOLVER_SET_ACTIVE };
     if (inactive[0] != inactive[1])
     {
-        c->flags |= DS_CONTACT_PARTIAL_SLEEPING;
+        c->pool_flags |= DS_CONTACT_PARTIAL_SLEEPING;
     }
 
     if (ds_ContactConvexCheck(c))
@@ -419,7 +419,7 @@ void ds_ContactValidateAll(const struct ds_Dynamics *pipeline)
             };
 
             const u32 partial_sleeping = ((body[0]->set != SOLVER_SET_ACTIVE) != (body[1]->set != SOLVER_SET_ACTIVE));
-            ds_Assert(((c->flags & DS_CONTACT_PARTIAL_SLEEPING) != 0) == partial_sleeping);
+            ds_Assert(((c->pool_flags & DS_CONTACT_PARTIAL_SLEEPING) != 0) == partial_sleeping);
 
             if (c->set != SOLVER_SET_NULL && c->set >= SOLVER_SET_SLEEPING_FIRST)
             {

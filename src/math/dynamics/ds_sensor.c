@@ -219,7 +219,7 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
                 {
                     const u32 vi = hits.buf[h];
                     const struct ds_Shape *visitor = pipeline->shape_pool.buf + vi;
-                    if (!(visitor->flags & DS_SHAPE_SENSOR_DETECTABLE) || visitor->body == shape->body)
+                    if (!(visitor->pool_flags & DS_SHAPE_SENSOR_DETECTABLE) || visitor->body == shape->body)
                     {
                         continue;
                     }

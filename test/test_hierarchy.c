@@ -33,6 +33,7 @@
 typedef struct perf_HINode
 {
 	HI_NODE;
+	u32 pool_flags;
 	u32	value;
 	u8	payload[92];
 } perf_HINode;

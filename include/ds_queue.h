@@ -58,7 +58,7 @@ elements[0, object_pool.count) is the heap; elements[0] is a minimum. A push ret
 
 struct MQAObject
 {
-	POOL_NODE;
+	u32     pool_flags;
 	u32 	external_index;
 	u32	    queue_index;
 };

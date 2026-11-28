@@ -301,7 +301,7 @@ static void led_NodeAttachRigidBodyPrefabInternal(struct led *led, const u32 nod
     node->proxy = r_Proxy3dAlloc(&config);
 
     struct r_Proxy3d *proxy = r_Proxy3dAddress(node->proxy);
-    proxy->flags &= ~PROXY3D_DRAW;
+    proxy->pool_flags &= ~PROXY3D_DRAW;
 
     const struct ds_BodyPrefab *body = slot.address;
     const struct ds_ShapePrefabInstance *instance = NULL;
@@ -563,7 +563,7 @@ struct slot led_ShapePrefabAdd(struct led *led, const utf8 id, const utf8 cshape
 			prefab->restitution = restitution;
 			prefab->friction = friction;
 			prefab->density = density;
-			prefab->flags = 0;
+			prefab->pool_flags = 0;
 		}
 	}
 
@@ -2674,7 +2674,7 @@ static void led_NodeDrawProxies(struct led *led, const u32 index)
         if (child->flags & LED_SHAPE_PREFAB)
         {
             struct r_Proxy3d *proxy = r_Proxy3dAddress(child->proxy);
-            proxy->flags |= PROXY3D_DRAW;
+            proxy->pool_flags |= PROXY3D_DRAW;
         }
     }
 }
@@ -2689,7 +2689,7 @@ static void led_NodeDontDrawProxies(struct led *led, const u32 index)
         if (child->flags & LED_SHAPE_PREFAB)
         {
             struct r_Proxy3d *proxy = r_Proxy3dAddress(child->proxy);
-            proxy->flags &= ~PROXY3D_DRAW;
+            proxy->pool_flags &= ~PROXY3D_DRAW;
         }
     }
 }
@@ -3032,7 +3032,7 @@ static void led_EngineFlush(struct led *led)
 
             if (node->flags & LED_SHAPE_PREFAB)
             {
-                proxy->flags |= PROXY3D_DRAW;
+                proxy->pool_flags |= PROXY3D_DRAW;
             }
 		    proxy->color = node->color;
             proxy->blend = node->blend;

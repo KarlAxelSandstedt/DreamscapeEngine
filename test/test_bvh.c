@@ -185,7 +185,7 @@ struct test_Output DBVHQueryTest(struct test_Environment *env)
 
 /*
 One pass of DBVHFilterTest. Every leaf in the tree holds its shape index, its body index and its filtered_by
-(bt_child[0], bt_child[1], pool_slot). For every leaf q in the tree and each of the four filters over
+(bt_child[0], bt_child[1], pool_flags). For every leaf q in the tree and each of the four filters over
 BVH_TEST_FILTER_A and BVH_TEST_FILTER_B, as a set against brute force over the leaves: BVHQuery (mode 0) returns
 the leaves whose box overlaps q's and whose filtered_by shares no bit with the filter; DBVHQueryOnGreaterBody
 (mode 1) returns those of them its body rule allows (q's dirty bit set for the query).
@@ -202,9 +202,9 @@ static u32 BVHTestFilterPass(struct arena *mem, const struct BVH *bvh, const str
         }
 
         const struct BVHNode *node = bvh->pool.buf + leaf[i].node;
-        if (node->bt_child[0] != i || node->bt_child[1] != leaf[i].body || node->pool_slot != filtered_by[i])
+        if (node->bt_child[0] != i || node->bt_child[1] != leaf[i].body || node->pool_flags != filtered_by[i])
         {
-            fprintf(stderr, "leaf %u holds (%u, %u, %08x), expected (%u, %u, %08x)\n", i, node->bt_child[0], node->bt_child[1], node->pool_slot, i, leaf[i].body, filtered_by[i]);
+            fprintf(stderr, "leaf %u holds (%u, %u, %08x), expected (%u, %u, %08x)\n", i, node->bt_child[0], node->bt_child[1], node->pool_flags, i, leaf[i].body, filtered_by[i]);
             ok = 0;
         }
     }
@@ -278,7 +278,7 @@ static u32 BVHTestFilterPass(struct arena *mem, const struct BVH *bvh, const str
 Leaf filters (DBVHInsert's filtered_by against the queries' filter): random leaves filtered by nothing, by
 BVH_TEST_FILTER_A, by BVH_TEST_FILTER_B or by both, about half the shapes dirty. BVHTestFilterPass holds after the
 inserts, after every other leaf is removed, after those are inserted again, moved, with their filtered_by, and on
-a copy of the tree read back from its serialization.
+a copy of the tree read back from its serialization; a stream with DS_FREE in a node's pool_flags is refused.
 */
 struct test_Output DBVHFilterTest(struct test_Environment *env)
 {
@@ -345,9 +345,16 @@ struct test_Output DBVHFilterTest(struct test_Environment *env)
         BVHFree(&copy);
     }
 
+    /* DS_FREE in a node's pool_flags fails the read: the first node's word follows the two words of the tree, the two sets, the pool's counts and free list, the node's index and its three link words */
+    const u64 flags_offset = 2*sizeof(u32) + ds_BitSetSerializeSize(&bvh.leaf_set) + ds_BitSetSerializeSize(&bvh.internal_set) + 3*sizeof(u32) + (u64) (bvh.pool.count_max - bvh.pool.count)*sizeof(u32) + sizeof(u32) + 3*sizeof(u32);
+    buf[flags_offset + 3] |= 0x80;
+    struct SS bad = SSBuffered(buf, size);
+    struct BVH none;
+    const u32 rejected = !BVHTryDeserialize(NULL, &bad, &none, GROWABLE) && bad.bit_index == 0;
+
     BVHFree(&bvh);
     ds_BitSetDealloc(&dirty);
-    TEST_TRUE(ok && read);
+    TEST_TRUE(ok && read && rejected);
 
     return output;
 }

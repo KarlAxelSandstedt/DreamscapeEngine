@@ -397,7 +397,7 @@ void ds_BodySerialize(struct SS *ss, const struct ds_Body *body)
 {
 	WriteDLLNode(ss, body->island_body);
 	SSWriteU32Le(ss, body->generation);
-	SSWriteU32Le(ss, body->flags);
+	SSWriteU32Le(ss, body->pool_flags);
 	SSWriteU32Le(ss, body->island);
 	SSWriteU32Le(ss, body->set);
 	SSWriteU32Le(ss, body->sim);
@@ -415,7 +415,7 @@ u32 ds_BodyTryDeserialize(struct SS *ss, struct ds_Body *body)
 
 	body->island_body = ReadDLLNode(ss);
 	body->generation = SSReadU32Le(ss);
-	body->flags = SSReadU32Le(ss);
+	body->pool_flags = SSReadU32Le(ss);
 	body->island = SSReadU32Le(ss);
 	body->set = SSReadU32Le(ss);
 	body->sim = SSReadU32Le(ss);
@@ -487,7 +487,7 @@ void ds_ShapeSerialize(struct SS *ss, const struct ds_Shape *shape)
 	WriteDLLNode(ss, shape->body_shape);
 	SSWriteU32Le(ss, shape->sensor);
 	SSWriteU64Le(ss, shape->id.val);
-	SSWriteU32Le(ss, shape->flags);
+	SSWriteU32Le(ss, shape->pool_flags);
 	SSWriteU32Le(ss, shape->body);
 	SSWriteU32Le(ss, shape->proxy);
 	DLLSerialize(ss, shape->contact_list);
@@ -510,7 +510,7 @@ u32 ds_ShapeTryDeserialize(struct SS *ss, struct ds_Shape *shape)
 	shape->body_shape = ReadDLLNode(ss);
 	shape->sensor = SSReadU32Le(ss);
 	shape->id.val = SSReadU64Le(ss);
-	shape->flags = SSReadU32Le(ss);
+	shape->pool_flags = SSReadU32Le(ss);
 	shape->body = SSReadU32Le(ss);
 	shape->proxy = SSReadU32Le(ss);
 	DLLDeserialize(ss, shape->contact_list);
@@ -534,7 +534,7 @@ u64 ds_SensorSerializeSize(const struct ds_Sensor *sensor)
 void ds_SensorSerialize(struct SS *ss, const struct ds_Sensor *sensor)
 {
 	SSWriteU64Le(ss, sensor->ns_overlap_start);
-	SSWriteU32Le(ss, sensor->flags);
+	SSWriteU32Le(ss, sensor->pool_flags);
 	SSWriteU32Le(ss, sensor->shape);
 	DLLSerialize(ss, sensor->body_pair_list);
 	DLLSerialize(ss, sensor->shape_pair_list);
@@ -548,7 +548,7 @@ u32 ds_SensorTryDeserialize(struct SS *ss, struct ds_Sensor *sensor)
 	}
 
 	sensor->ns_overlap_start = SSReadU64Le(ss);
-	sensor->flags = SSReadU32Le(ss);
+	sensor->pool_flags = SSReadU32Le(ss);
 	sensor->shape = SSReadU32Le(ss);
 	DLLDeserialize(ss, sensor->body_pair_list);
 	DLLDeserialize(ss, sensor->shape_pair_list);
@@ -633,7 +633,7 @@ u64 ds_JointSerializeSize(const struct ds_Joint *joint)
 void ds_JointSerialize(struct SS *ss, const struct ds_Joint *joint)
 {
 	SSWriteU64Le(ss, joint->id.val);
-	SSWriteU32Le(ss, joint->flags);
+	SSWriteU32Le(ss, joint->pool_flags);
 	SSWriteU32Le(ss, (u32) joint->type);
 	SSWriteU32Le(ss, joint->island);
 	WriteDLLNode(ss, joint->island_joint);
@@ -654,7 +654,7 @@ u32 ds_JointTryDeserialize(struct SS *ss, struct ds_Joint *joint)
 	}
 
 	joint->id.val = SSReadU64Le(ss);
-	joint->flags = SSReadU32Le(ss);
+	joint->pool_flags = SSReadU32Le(ss);
 	joint->type = (enum ds_JointType) SSReadU32Le(ss);
 	joint->island = SSReadU32Le(ss);
 	joint->island_joint = ReadDLLNode(ss);
@@ -807,7 +807,7 @@ void ds_ContactSerialize(struct SS *ss, const struct ds_Contact *contact)
 	SSWriteU32Le(ss, contact->generation);
 	SSWriteU32LeN(ss, contact->key.shape, 2);
 	SSWriteU32LeN(ss, contact->body, 2);
-	SSWriteU32Le(ss, contact->flags);
+	SSWriteU32Le(ss, contact->pool_flags);
 	SSWriteU32Le(ss, contact->island);
 	SSWriteU32Le(ss, contact->set);
 	SSWriteU32Le(ss, contact->compute);
@@ -827,7 +827,7 @@ u32 ds_ContactTryDeserialize(struct SS *ss, struct ds_Contact *contact)
 	contact->generation = SSReadU32Le(ss);
 	SSReadU32LeN(ss, contact->key.shape, 2);
 	SSReadU32LeN(ss, contact->body, 2);
-	contact->flags = (u16) SSReadU32Le(ss);
+	contact->pool_flags = SSReadU32Le(ss);
 	contact->island = SSReadU32Le(ss);
 	contact->set = SSReadU32Le(ss);
 	contact->compute = SSReadU32Le(ss);
@@ -1560,9 +1560,9 @@ void ds_SolverSetSerialize(struct SS *ss, const struct ds_Dynamics *pipeline, co
 
 static void ds_SolverSetClear(struct ds_SolverSet *set)
 {
-	const u32 pool_slot = set->pool_slot;
+	const u32 pool_flags = set->pool_flags;
 	memset(set, 0, sizeof(*set));
-	set->pool_slot = pool_slot;
+	set->pool_flags = pool_flags;
 }
 
 u32 ds_SolverSetTryDeserialize(struct SS *ss, struct ds_Dynamics *pipeline, const u32 set_index)

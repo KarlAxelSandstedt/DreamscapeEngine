@@ -58,7 +58,7 @@ ds_BodyId ds_BodyAdd(struct ds_Dynamics *pipeline, const struct ds_BodyPrefab *p
 	pipeline->body_external_pool.buf[body_slot.index] = (struct ds_External) { .id = external_id };
 
 	ds_Assert(prefab->motion == DS_MOTION_STATIC || prefab->motion == DS_MOTION_DYNAMIC || prefab->motion == DS_MOTION_KINEMATIC);
-	body->flags = prefab->motion;
+	body->pool_flags = prefab->motion;
 
 	body->low_velocity_time = 0.0f;
 
@@ -73,10 +73,10 @@ ds_BodyId ds_BodyAdd(struct ds_Dynamics *pipeline, const struct ds_BodyPrefab *p
         body->sim = sim_slot.index;
 
         sim = sim_slot.address;
-        sim->flags = body->flags;
+        sim->flags = body->pool_flags;
 
         struct ds_BodyCompute *compute = compute_slot.address;
-        compute->flags = body->flags;
+        compute->flags = body->pool_flags;
 	    compute->linear_velocity = V3Zero();
 	    compute->angular_velocity = V3Zero();
 
@@ -95,7 +95,7 @@ ds_BodyId ds_BodyAdd(struct ds_Dynamics *pipeline, const struct ds_BodyPrefab *p
 		body->island = POOL_NULL;
 
         sim = sim_slot.address;
-        sim->flags = body->flags;
+        sim->flags = body->pool_flags;
 	}
 
     sim->body = body_slot.index;

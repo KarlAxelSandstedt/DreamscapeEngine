@@ -176,7 +176,7 @@ extern struct gl_Limits *g_gl_limits;
 
 struct gl_State
 {
-	POOL_NODE;
+	u32             pool_flags;
 
 	/* texture units */
 	GLenum 			tx_unit_active;
@@ -212,13 +212,13 @@ struct gl_TextureUnitBinding
 	GLuint 			tx_unit;
 
 	struct DLLNode texture_binding;
-	POOL_NODE;
+	u32             pool_flags;
 };
 DEFINE_POOL(gl_TextureUnitBinding);
 
 struct gl_Texture
 {
-    POOL_NODE;
+    u32 pool_flags;
 	GLuint 		name;
 	struct DLL 	binding_list;
 

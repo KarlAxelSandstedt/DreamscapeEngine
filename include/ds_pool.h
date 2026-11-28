@@ -20,7 +20,7 @@
 /*
 ds_pool.h
 =========
-Pool: ds_Pool(T) of POOL_NODE structs: stable indices, free list, serializable.
+Pool: ds_Pool(T) of structs with a u32 pool_flags: stable indices, free list, serializable.
 The inline definitions follow at the bottom, in the same order.
 Included by ds_allocator.h after its Heap section, not on its own.
 */
@@ -39,11 +39,12 @@ that is fatal.
 
 ::: Usage and Documentation :::
 
-struct Type contains POOL_NODE. Its pool_slot field belongs to the pool, except while the slot is allocated:
-then it is the owner's, for any value < POOL_INDEX_MASK (0 after ds_PoolAdd). DEFINE_POOL(Type) defines the
-pool type ds_Pool(Type) (once, where Type is declared); the macros below work on any pool type.
+struct Type declares u32 pool_flags. Bit 31 (DS_FREE) is the pool's: set while the slot is free, when the
+other bits link the free list. While the slot is allocated bits 0-30 are the type's own flags: 0 after
+ds_PoolAdd, gone at removal. DEFINE_POOL(Type) defines the pool type ds_Pool(Type) (once, where Type is
+declared); the macros below work on any pool type.
 
-    struct node { POOL_NODE; ... };
+    struct node { u32 pool_flags; ... };
     DEFINE_POOL(node);
 
     ds_Pool(node) pool;
@@ -71,7 +72,7 @@ than once):
     void            ds_PoolFlush(pool)
 
     // Allocate a slot and return { address, index }: the most recently removed slot, else the next unused
-    // one. Its contents are uninitialized (pool_slot aside: 0). Full and not growable: { NULL, POOL_NULL }.
+    // one. Its contents are uninitialized (pool_flags aside: 0). Full and not growable: { NULL, POOL_NULL }.
     struct slot     ds_PoolAdd(pool)
 
     // Remove an allocated slot, by index or by address.
@@ -84,7 +85,7 @@ than once):
     // 1 if the slot at ptr (in buf[0, count_max)) is allocated.
     u32             ds_PoolSlotAllocated(ptr)
 
-    // WARNING: Platform-dependent. An allocated slot's pool_slot is not kept: 0 after ds_PoolTryDeserialize.
+    // WARNING: Platform-dependent.
     // Bytes ds_PoolSerialize writes.
     u64             ds_PoolSerializeSize(pool)
 
@@ -93,31 +94,32 @@ than once):
 
     // Read a pool from ss into mem (fixed) or the heap (mem == NULL; growable allowed), with slot positions
     // and free-list order as written (later adds return the same indices). Returns 1 on success; 0 if mem
-    // is full or ss holds no valid pool: inconsistent counts, an index out of range or repeated (the pool
-    // is empty, ss's position unchanged).
+    // is full or ss holds no valid pool: inconsistent counts, an index out of range or repeated, a slot
+    // with DS_FREE set (the pool is empty, ss's position unchanged).
     u32             ds_PoolTryDeserialize(mem, ss, pool, growable)
 
     // Element-wise: define static T##PoolSerializeSize(const ds_Pool(T) *), T##PoolSerialize(ss, pool) and
     // T##PoolTryDeserialize(mem, ss, pool, growable) (as the three above, pool a pointer) over the element
     // functions ELEM##SerializeSize(const struct T *), ELEM##Serialize(ss, const struct T *) and
     // ELEM##TryDeserialize(ss, struct T *) (1 on success): the counts and the free list little-endian,
-    // then every allocated slot as its index and element. ELEM##TryDeserialize gets the slot with pool_slot 0
-    // and may set it (< POOL_INDEX_MASK).
+    // then every allocated slot as its index and element. ELEM##TryDeserialize gets the slot with pool_flags 0
+    // and may set bits 0-30; DS_FREE set fails the read.
     DEFINE_POOL_SERIALIZE(T, ELEM)
 
 ::: Stub slot and serialized format :::
 
 buf[-1] is a stub slot, so index -1 (DS_STUB_INDEX) is addressable: intrusive lists over pools
 (ds_list.h) use it as their sentinel. The allocation (stub included) is cache-line aligned. Serialized format (LE): u32 length, count, count_max; the
-count_max - count free indices in free-list order; the count allocated slots as raw bytes, each with
-pool_slot replaced by its index. DEFINE_POOL_SERIALIZE writes the same counts and free list, then each
-allocated slot as u32 index + element.
+count_max - count free indices in free-list order; the count allocated slots, each as its u32 index and
+its raw bytes. DEFINE_POOL_SERIALIZE writes the same counts and free list, then each allocated slot as u32
+index + element.
 */
 
-#define POOL_NODE 	        u32 pool_slot
 #define POOL_NULL		        0xffffffff
-#define POOL_ALLOCATION_MASK	0x80000000
+#define DS_FREE	                ((u32) 1 << 31)
 #define POOL_INDEX_MASK		    0x7fffffff
+/* Internal: pool_flags of a slot a deserialization has not read yet; no free or allocated slot holds it */
+#define POOL_UNREAD             (DS_FREE | (POOL_INDEX_MASK - 1))
 
 #define ds_Pool(T) ds_Pool_ ## T
 
@@ -133,30 +135,30 @@ typedef struct ds_Pool(T)                                                       
 	u32 heap_allocated;	        /* buf - 1 is a ds_Alloc block (else arena memory)              */  \
 } ds_Pool(T)
 
-#define ds_PoolSlotAllocated(ptr)	(!((ptr)->pool_slot & POOL_ALLOCATION_MASK))
+#define ds_PoolSlotAllocated(ptr)	(!((ptr)->pool_flags & DS_FREE))
 
 /*
-Internal: byte offset of pool_slot in the pool's slot type, a constant. (1 ? NULL : buf) is a null pointer of
+Internal: byte offset of pool_flags in the pool's slot type, a constant. (1 ? NULL : buf) is a null pointer of
 buf's type that never reads buf (it may be uninitialized, e.g. before ds_PoolTryDeserialize).
 */
-#define ds_PoolSlotOffset(pool)		((u64) &((1 ? NULL : (pool).buf)->pool_slot))
+#define ds_PoolSlotOffset(pool)		((u64) &((1 ? NULL : (pool).buf)->pool_flags))
 
 /* Internal: see ds_PoolAlloc. Returns 1 on success and 0 on failure. */
 u32  ds_PoolAllocInternal(struct arena *mem, u32 *heap_allocated, void **buf, u32 *length, u32 *count, u32 *count_max, u32 *next_free, u32 *growable, const u64 slot_size, const u32 alloc_length, const u32 alloc_growable);
 /* Internal: grow a full growable pool (the cold path of ds_PoolAdd). */
 void ds_PoolGrowInternal(void **buf, u32 *length, const u64 slot_size);
 /* Internal: the image's counts and free list (see DEFINE_POOL_SERIALIZE); the deserializers return 1 on success. */
-void ds_PoolSerializeFreeListInternal(struct SS *ss, const void *buf, const u32 length, const u32 count, const u32 count_max, const u32 next_free, const u64 slot_size, const u64 pool_slot_offset);
+void ds_PoolSerializeFreeListInternal(struct SS *ss, const void *buf, const u32 length, const u32 count, const u32 count_max, const u32 next_free, const u64 slot_size, const u64 pool_flags_offset);
 u32  ds_PoolTryDeserializeHeaderInternal(struct SS *ss, u32 *length, u32 *count, u32 *count_max);
-u32  ds_PoolTryDeserializeFreeListInternal(struct SS *ss, void *buf, u32 *next_free, const u32 count, const u32 count_max, const u64 slot_size, const u64 pool_slot_offset);
+u32  ds_PoolTryDeserializeFreeListInternal(struct SS *ss, void *buf, u32 *next_free, const u32 count, const u32 count_max, const u64 slot_size, const u64 pool_flags_offset);
 /* Internal: see ds_PoolSerialize. */
-void ds_PoolSerializeInternal(struct SS *ss, const void *buf, const u32 length, const u32 count, const u32 count_max, const u32 next_free, const u64 slot_size, const u64 pool_slot_offset);
+void ds_PoolSerializeInternal(struct SS *ss, const void *buf, const u32 length, const u32 count, const u32 count_max, const u32 next_free, const u64 slot_size, const u64 pool_flags_offset);
 /* Internal: see ds_PoolTryDeserialize. */
-u32  ds_PoolTryDeserializeInternal(struct arena *mem, struct SS *ss, u32 *heap_allocated, void **buf, u32 *length, u32 *count, u32 *count_max, u32 *next_free, u32 *growable, const u64 slot_size, const u64 pool_slot_offset, const u32 alloc_growable);
+u32  ds_PoolTryDeserializeInternal(struct arena *mem, struct SS *ss, u32 *heap_allocated, void **buf, u32 *length, u32 *count, u32 *count_max, u32 *next_free, u32 *growable, const u64 slot_size, const u64 pool_flags_offset, const u32 alloc_growable);
 
 /* Internal: see ds_PoolAdd, ds_PoolRemove, and the debug checks of ds_PoolIndex (empty in release builds). */
-static ds_ForceInline struct slot ds_PoolAddInternal(void **buf, u32 *length, u32 *count, u32 *count_max, u32 *next_free, const u32 growable, const u64 slot_size, const u64 pool_slot_offset);
-static ds_ForceInline void ds_PoolRemoveInternal(void *buf, u32 *count, u32 *next_free, const u32 count_max, const u32 index, const u64 slot_size, const u64 pool_slot_offset);
+static ds_ForceInline struct slot ds_PoolAddInternal(void **buf, u32 *length, u32 *count, u32 *count_max, u32 *next_free, const u32 growable, const u64 slot_size, const u64 pool_flags_offset);
+static ds_ForceInline void ds_PoolRemoveInternal(void *buf, u32 *count, u32 *next_free, const u32 count_max, const u32 index, const u64 slot_size, const u64 pool_flags_offset);
 static ds_ForceInline void ds_PoolIndexCheck(const void *buf, const u32 length, const void *addr, const u64 slot_size);
 
 #define ds_PoolAllocMemoryRequirement(__length, __slot_size)                                             \
@@ -208,7 +210,7 @@ do                                                                              
 
 #define ds_PoolSerializeSize(pool)                                                                      \
 	(3*sizeof(u32) + (u64) ((pool).count_max - (pool).count)*sizeof(u32)                               \
-	               + (u64) (pool).count*sizeof((pool).buf[0]))
+	               + (u64) (pool).count*(sizeof(u32) + sizeof((pool).buf[0])))
 
 #define ds_PoolSerialize(ss, pool)                                                                      \
 	ds_PoolSerializeInternal((ss), (pool).buf, (pool).length, (pool).count, (pool).count_max,          \
@@ -271,13 +273,13 @@ static u32 T##PoolTryDeserialize(struct arena *mem, struct SS *ss, ds_Pool(T) *p
 			goto failure;                                                                               \
 		}                                                                                               \
 		const u32 index = SSReadU32Le(ss);                                                              \
-		if (index >= count_max || pool->buf[index].pool_slot != POOL_INDEX_MASK)                        \
+		if (index >= count_max || pool->buf[index].pool_flags != POOL_UNREAD)                           \
 		{                                                                                               \
 			goto failure;                                                                               \
 		}                                                                                               \
 		UnpoisonAddress(pool->buf + index, sizeof(pool->buf[0]));                                       \
-		pool->buf[index].pool_slot = 0;                                                                 \
-		if (!ELEM##TryDeserialize(ss, pool->buf + index))                                               \
+		pool->buf[index].pool_flags = 0;                                                                \
+		if (!ELEM##TryDeserialize(ss, pool->buf + index) || (pool->buf[index].pool_flags & DS_FREE))    \
 		{                                                                                               \
 			goto failure;                                                                               \
 		}                                                                                               \
@@ -295,7 +297,7 @@ failure:                                                                        
 /******************************** Pool inline definitions *********************************/
 
 /* Internal: see ds_PoolAdd. */
-static ds_ForceInline struct slot ds_PoolAddInternal(void **buf, u32 *length, u32 *count, u32 *count_max, u32 *next_free, const u32 growable, const u64 slot_size, const u64 pool_slot_offset)
+static ds_ForceInline struct slot ds_PoolAddInternal(void **buf, u32 *length, u32 *count, u32 *count_max, u32 *next_free, const u32 growable, const u64 slot_size, const u64 pool_flags_offset)
 {
 	if (*count == *length)
 	{
@@ -313,9 +315,9 @@ static ds_ForceInline struct slot ds_PoolAddInternal(void **buf, u32 *length, u3
 		allocation.index = *next_free;
 		allocation.address = (u8 *) *buf + allocation.index*slot_size;
 		UnpoisonAddress(allocation.address, slot_size);
-		const u32 pool_slot = *(const u32 *) ((u8 *) allocation.address + pool_slot_offset);
-		ds_Assert(pool_slot & POOL_ALLOCATION_MASK);
-		*next_free = pool_slot & POOL_INDEX_MASK;
+		const u32 pool_flags = *(const u32 *) ((u8 *) allocation.address + pool_flags_offset);
+		ds_Assert(pool_flags & DS_FREE);
+		*next_free = pool_flags & POOL_INDEX_MASK;
 	}
 	else
 	{
@@ -325,26 +327,26 @@ static ds_ForceInline struct slot ds_PoolAddInternal(void **buf, u32 *length, u3
 		*count_max += 1;
 	}
 
-	*(u32 *) ((u8 *) allocation.address + pool_slot_offset) = 0;
+	*(u32 *) ((u8 *) allocation.address + pool_flags_offset) = 0;
 	*count += 1;
 	return allocation;
 }
 
 /* Internal: see ds_PoolRemove. */
-static ds_ForceInline void ds_PoolRemoveInternal(void *buf, u32 *count, u32 *next_free, const u32 count_max, const u32 index, const u64 slot_size, const u64 pool_slot_offset)
+static ds_ForceInline void ds_PoolRemoveInternal(void *buf, u32 *count, u32 *next_free, const u32 count_max, const u32 index, const u64 slot_size, const u64 pool_flags_offset)
 {
 	ds_Assert(index < count_max);
 
 	u8 *slot = (u8 *) buf + index*slot_size;
-	u32 *pool_slot = (u32 *) (slot + pool_slot_offset);
-	ds_Assert((*pool_slot & POOL_ALLOCATION_MASK) == 0);
+	u32 *pool_flags = (u32 *) (slot + pool_flags_offset);
+	ds_Assert((*pool_flags & DS_FREE) == 0);
 
-	*pool_slot = POOL_ALLOCATION_MASK | *next_free;
+	*pool_flags = DS_FREE | *next_free;
 	*next_free = index;
 	*count -= 1;
 
-	PoisonAddress(slot, pool_slot_offset);
-	PoisonAddress(slot + pool_slot_offset + sizeof(u32), slot_size - pool_slot_offset - sizeof(u32));
+	PoisonAddress(slot, pool_flags_offset);
+	PoisonAddress(slot + pool_flags_offset + sizeof(u32), slot_size - pool_flags_offset - sizeof(u32));
 }
 
 /* Internal: debug checks of ds_PoolIndex (empty in release builds). */

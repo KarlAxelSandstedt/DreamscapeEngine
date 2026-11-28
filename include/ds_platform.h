@@ -464,7 +464,7 @@ enum ds_EventType
 
 struct ds_Event 
 {
-    POOL_NODE;
+    u32              pool_flags;
     struct DLLNode   node;
 	u64			native_handle;	/* window handle 			*/
 	u64			ns_timestamp;	/* external event time; NOT OUR CLOCK 	*/

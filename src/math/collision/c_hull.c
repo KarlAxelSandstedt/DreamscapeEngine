@@ -74,7 +74,7 @@ zero-area face asserts in debug and gives the box stub in release.
 
 struct ddcelFace
 {
-	POOL_NODE;
+	u32             pool_flags;
 	struct DLL	ce_list;	/* conflicts: the unprocessed points more than 2 tol in front */
 	v3		        normal;		/* unit, 0 for a face without area; the plane: dot(normal, x) = offset */
 	f32		        offset;
@@ -89,7 +89,7 @@ struct ddcelFace
 
 struct ddcelEdge
 {
-    POOL_NODE;
+    u32 pool_flags;
 	u32 		origin;		/* vertex index origin */
 	u32 		twin; 		/* twin half edge */
 	u32 		next;		/* next ccw edge */
@@ -104,7 +104,7 @@ struct conflictEdge
     struct DLLNode   vertex_edge;
 	u32                 vertex;
 	u32                 face;
-    POOL_NODE;
+    u32              pool_flags;
 };
 
 DEFINE_POOL(ddcelFace);

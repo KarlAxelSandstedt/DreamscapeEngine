@@ -452,14 +452,14 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
         const struct BVHNode *leaf = pipeline->bvh[ ds_ShapeMotion(shape) ].pool.buf + shape->proxy;
         ds_Assert(leaf->bt_child[0] == i);
         ds_Assert(leaf->bt_child[1] == shape->body);
-        ds_Assert(leaf->pool_slot == ds_ShapeSensorCheck(shape));
+        ds_Assert(leaf->pool_flags == ds_ShapeSensorCheck(shape));
         if (ds_ShapeSensorCheck(shape))
         {
             const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + shape->sensor;
             ds_Assert(shape->sensor < pipeline->sensor_pool.count_max);
             ds_Assert(ds_PoolSlotAllocated(sensor));
             ds_Assert(sensor->shape == i);
-            ds_Assert(sensor->flags == shape->flags);
+            ds_Assert(sensor->pool_flags == shape->pool_flags);
             sensor_shape_count += 1;
         }
         else
@@ -2174,7 +2174,7 @@ u64 ds_DynamicsHash(const struct ds_Dynamics *pipeline)
         const struct ds_BodySim *sim = set->body_sim_pool.buf + body->sim;
 
         XXH3_64bits_update(state, &i, sizeof(u32));
-        XXH3_64bits_update(state, &body->flags, sizeof(body->flags));
+        XXH3_64bits_update(state, &body->pool_flags, sizeof(body->pool_flags));
         XXH3_64bits_update(state, &sim->world.position, sizeof(v3f64));
         XXH3_64bits_update(state, &sim->world.rotation, sizeof(q));
         if (body->set == SOLVER_SET_ACTIVE)

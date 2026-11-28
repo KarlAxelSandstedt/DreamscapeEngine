@@ -43,7 +43,7 @@ static u32 internal_SdbNodeSet(struct ds_HashMap *hash, const struct ds_SDBLayou
 /* the pool and hash map are empty: add the stub (index SDB_STUB, empty id) */
 static void internal_SdbStubAdd(const struct ds_SDBPool pool, struct ds_HashMap *hash, const struct ds_SDBLayout layout)
 {
-	const struct slot slot = ds_PoolAddInternal(pool.buf, pool.length, pool.count, pool.count_max, pool.next_free, *pool.growable, layout.slot_size, layout.pool_slot_offset);
+	const struct slot slot = ds_PoolAddInternal(pool.buf, pool.length, pool.count, pool.count_max, pool.next_free, *pool.growable, layout.slot_size, layout.pool_flags_offset);
 	ds_Assert(slot.index == SDB_STUB);
 	const u32 linked = internal_SdbNodeSet(hash, layout, slot.address, slot.index, Utf8Empty());
 	ds_Assert(linked);
@@ -84,7 +84,7 @@ struct slot ds_SDBAddInternal(struct arena *mem, const struct ds_SDBPool pool, s
 		return failure;
 	}
 
-	const struct slot slot = ds_PoolAddInternal(pool.buf, pool.length, pool.count, pool.count_max, pool.next_free, *pool.growable, layout.slot_size, layout.pool_slot_offset);
+	const struct slot slot = ds_PoolAddInternal(pool.buf, pool.length, pool.count, pool.count_max, pool.next_free, *pool.growable, layout.slot_size, layout.pool_flags_offset);
 	if (slot.address == NULL)
 	{
 		return failure;
@@ -93,7 +93,7 @@ struct slot ds_SDBAddInternal(struct arena *mem, const struct ds_SDBPool pool, s
 	const utf8 id = (mem) ? Utf8Copy(mem, str) : str;
 	if (id.len == 0 || !internal_SdbNodeSet(hash, layout, slot.address, slot.index, id))
 	{
-		ds_PoolRemoveInternal(*pool.buf, pool.count, pool.next_free, *pool.count_max, slot.index, layout.slot_size, layout.pool_slot_offset);
+		ds_PoolRemoveInternal(*pool.buf, pool.count, pool.next_free, *pool.count_max, slot.index, layout.slot_size, layout.pool_flags_offset);
 		return failure;
 	}
 
@@ -117,6 +117,6 @@ u32 ds_SDBRemoveInternal(const struct ds_SDBPool pool, struct ds_HashMap *hash, 
 	}
 
 	ds_HashMapRemove(hash, *(const u32 *) (node + layout.id_hash_offset), slot.index);
-	ds_PoolRemoveInternal(*pool.buf, pool.count, pool.next_free, *pool.count_max, slot.index, layout.slot_size, layout.pool_slot_offset);
+	ds_PoolRemoveInternal(*pool.buf, pool.count, pool.next_free, *pool.count_max, slot.index, layout.slot_size, layout.pool_flags_offset);
 	return 1;
 }

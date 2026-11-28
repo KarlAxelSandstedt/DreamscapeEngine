@@ -43,7 +43,7 @@ extern "C" {
 /*
 LL
 --
-    struct node { POOL_NODE; LLNode next; ... };
+    struct node { u32 pool_flags; LLNode next; ... };
     struct LL list;
     LLFlush(list);
     LLAppend(list, pool.buf, slot.index, next);
@@ -155,7 +155,7 @@ do                                                                              
 /*
 DLL
 ---
-    struct node { POOL_NODE; struct DLLNode dll; ... };
+    struct node { u32 pool_flags; struct DLLNode dll; ... };
     struct DLL list;
     DLLFlush(list);
     DLLAppend(list, pool.buf, slot.index, dll);

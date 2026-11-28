@@ -174,7 +174,7 @@ void ds_SolverSetWakeUp(struct ds_Dynamics *pipeline, const u32 index)
         body->low_velocity_time = 0.0f;
         memcpy(new_sim, old_sim, sizeof(*new_sim));
 
-        compute->flags = body->flags;
+        compute->flags = body->pool_flags;
 	    compute->linear_velocity = V3Zero();
 	    compute->angular_velocity = V3Zero();
 
@@ -188,7 +188,7 @@ void ds_SolverSetWakeUp(struct ds_Dynamics *pipeline, const u32 index)
                 struct ds_Contact *c = pipeline->contact_pool.buf + ci;
                 const u32 neighbour_index = ((u32) si == c->key.shape[0]);
                 const i32 ci_next = c->shape_contact[1-neighbour_index].next;
-                c->flags ^= DS_CONTACT_PARTIAL_SLEEPING;
+                c->pool_flags ^= DS_CONTACT_PARTIAL_SLEEPING;
                 if (c->set == index)
                 {
                     ds_ContactWakeUp(pipeline, ci);
@@ -294,7 +294,7 @@ void ds_SolverSetSleep(struct ds_Dynamics *pipeline, const u32 island_index)
                 struct ds_Contact *c = pipeline->contact_pool.buf + ci;
                 const u32 neighbour_index = ((u32) si == c->key.shape[0]);
                 const i32 ci_next = c->shape_contact[1-neighbour_index].next;
-                c->flags ^= DS_CONTACT_PARTIAL_SLEEPING;
+                c->pool_flags ^= DS_CONTACT_PARTIAL_SLEEPING;
                 
                 /* Contact must be partially or fully sleeping here */
                 if (!ds_ContactPartialSleepingCheck(c))
@@ -395,7 +395,7 @@ void ds_SolverSetMoveBody(struct ds_Dynamics *pipeline, const u32 body_index, co
         struct ds_BodyCompute *compute = ds_CPoolPush(new_set->body_compute_pool).address;
 	    compute->linear_velocity = V3Zero();
 	    compute->angular_velocity = V3Zero();
-        compute->flags = body->flags;
+        compute->flags = body->pool_flags;
     }
 
     body->set = set_index;

@@ -629,7 +629,7 @@ static u32 SnapshotTestEqual(const struct ds_Dynamics *a, const struct ds_Dynami
             return 0;
         }
 
-        if (ds_PoolSlotAllocated(shape_a) && (!ds_ShapeIdEqual(shape_a->id, shape_b->id) || shape_a->flags != shape_b->flags || shape_a->sensor != shape_b->sensor))
+        if (ds_PoolSlotAllocated(shape_a) && (!ds_ShapeIdEqual(shape_a->id, shape_b->id) || shape_a->pool_flags != shape_b->pool_flags || shape_a->sensor != shape_b->sensor))
         {
             return 0;
         }
@@ -649,7 +649,7 @@ static u32 SnapshotTestEqual(const struct ds_Dynamics *a, const struct ds_Dynami
             return 0;
         }
 
-        if (ds_PoolSlotAllocated(sensor_a) && (sensor_a->flags != sensor_b->flags || sensor_a->shape != sensor_b->shape || sensor_a->ns_overlap_start != sensor_b->ns_overlap_start || sensor_a->shape_pair_list.count != sensor_b->shape_pair_list.count || sensor_a->body_pair_list.count != sensor_b->body_pair_list.count))
+        if (ds_PoolSlotAllocated(sensor_a) && (sensor_a->pool_flags != sensor_b->pool_flags || sensor_a->shape != sensor_b->shape || sensor_a->ns_overlap_start != sensor_b->ns_overlap_start || sensor_a->shape_pair_list.count != sensor_b->shape_pair_list.count || sensor_a->body_pair_list.count != sensor_b->body_pair_list.count))
         {
             return 0;
         }
@@ -1591,7 +1591,7 @@ static u32 SensorTestCheck(const struct ds_Dynamics *pipeline, const ds_ShapeId 
     }
 
     const struct ds_Sensor *s = slot.address;
-    return s->shape == ds_ShapeIdIndex(sensor) && s->flags == flags && shape->flags == flags && s->body_pair_list.count == 0 && s->shape_pair_list.count == 0;
+    return s->shape == ds_ShapeIdIndex(sensor) && s->pool_flags == flags && shape->pool_flags == flags && s->body_pair_list.count == 0 && s->shape_pair_list.count == 0;
 }
 
 /*
@@ -1620,8 +1620,8 @@ static u32 SensorTestRun(void)
     const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC };
     const ds_TransformWorld t_static = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(V3(0.0f, 0.0f, 0.0f))) };
     const ds_TransformWorld t_dynamic = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(V3(5.0f, 3.0f, 0.0f))) };
-    const struct ds_ShapePrefab sensor_prefab_static = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A };
-    const struct ds_ShapePrefab sensor_prefab_dynamic = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_B };
+    const struct ds_ShapePrefab sensor_prefab_static = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A };
+    const struct ds_ShapePrefab sensor_prefab_dynamic = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_B };
     const ds_BodyId body_static = ds_BodyAdd(&pipeline, &static_prefab, &t_static, 1);
     const ds_ShapeId solid_static = ds_ShapeAdd(&pipeline, &solid_prefab, &t_local, body_static, DS_EXTERNAL_ID_NULL);
     const ds_ShapeId sensor_static = ds_ShapeAdd(&pipeline, &sensor_prefab_static, &t_local, body_static, DS_EXTERNAL_ID_NULL);
@@ -1656,7 +1656,7 @@ static u32 SensorTestRun(void)
     }
 
     /* the next sensor shape takes the freed slot and starts over */
-    const struct ds_ShapePrefab sensor_prefab_next = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A | SENSOR_TEST_FLAG_B };
+    const struct ds_ShapePrefab sensor_prefab_next = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A | SENSOR_TEST_FLAG_B };
     const ds_BodyId body_next = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_dynamic, 3);
     const ds_ShapeId sensor_next = ds_ShapeAdd(&pipeline, &sensor_prefab_next, &t_local, body_next, DS_EXTERNAL_ID_NULL);
     if (pipeline.sensor_pool.count != 2 || ds_SensorLookup(&pipeline, sensor_next).index != freed_sensor || !SensorTestCheck(&pipeline, sensor_next, flags_next))
@@ -1801,8 +1801,8 @@ static u32 SensorPhaseTestRun(void)
     const struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.5f, 0.5f, 0.5f)) };
     const u32 zone_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("phase_zone"), &zone_src).index;
     const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("phase_box"), &box_src).index;
-    const struct ds_ShapePrefab zone_prefab = { .cshape = zone_cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR };
-    const struct ds_ShapePrefab detectable_prefab = { .cshape = box_cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR_DETECTABLE };
+    const struct ds_ShapePrefab zone_prefab = { .cshape = zone_cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR };
+    const struct ds_ShapePrefab detectable_prefab = { .cshape = box_cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR_DETECTABLE };
     const struct ds_ShapePrefab plain_prefab = { .cshape = box_cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
     const v3 centre = V3Zero();
     const v3 lane1_offset[2] = { V3(-0.6f, 0.0f, 0.0f), V3(0.6f, 0.0f, 0.0f) };
@@ -2046,8 +2046,8 @@ static u32 SensorManyTestRun(void)
 
     const struct c_Shape zone_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(1.0f, 1.0f, 1.0f)) };
     const struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.5f, 0.5f, 0.5f)) };
-    const struct ds_ShapePrefab zone_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("many_zone"), &zone_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR };
-    const struct ds_ShapePrefab detectable_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("many_box"), &box_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR_DETECTABLE };
+    const struct ds_ShapePrefab zone_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("many_zone"), &zone_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR };
+    const struct ds_ShapePrefab detectable_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("many_box"), &box_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR_DETECTABLE };
     const ds_Transform t_identity = ds_TransformIdentity();
     const struct ds_BodyPrefab static_prefab = { .motion = DS_MOTION_STATIC };
     const struct ds_BodyPrefab kinematic_prefab = { .motion = DS_MOTION_KINEMATIC };
@@ -2163,9 +2163,9 @@ static struct sensor_TestPass SensorPassTestRun(const u32 scene, const u32 with_
     const struct c_Shape zone_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(1.0f, 1.0f, 1.0f)) };
     const struct c_Shape slab_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(3.0f, 0.05f, 3.0f)) };
     const struct ds_ShapePrefab floor_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("pass_floor"), &floor_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
-    const struct ds_ShapePrefab box_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("pass_box"), &box_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR_DETECTABLE };
-    const struct ds_ShapePrefab zone_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("pass_zone"), &zone_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR };
-    const struct ds_ShapePrefab slab_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("pass_slab"), &slab_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR };
+    const struct ds_ShapePrefab box_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("pass_box"), &box_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR_DETECTABLE };
+    const struct ds_ShapePrefab zone_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("pass_zone"), &zone_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR };
+    const struct ds_ShapePrefab slab_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("pass_slab"), &slab_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR };
     const v3 centre = V3Zero();
 
     ds_ShapeId floor_shape;
@@ -2322,7 +2322,7 @@ static u32 SensorMassTestRun(void)
     const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("mass_box"), &box_src).index;
     const struct ds_ShapePrefab box_prefab = { .cshape = box_cshape, .density = 2.0f, .restitution = 0.0f, .friction = 0.8f };
     const struct ds_ShapePrefab weightless_prefab = { .cshape = box_cshape, .density = 0.0f, .restitution = 0.0f, .friction = 0.8f };
-    const struct ds_ShapePrefab zone_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("mass_zone"), &zone_src).index, .density = 0.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR };
+    const struct ds_ShapePrefab zone_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("mass_zone"), &zone_src).index, .density = 0.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR };
     const ds_Transform t_box = { .rotation = QIdentity(), .position = V3(0.2f, 0.1f, 0.0f) };
     const ds_Transform t_zone = { .rotation = QIdentity(), .position = V3(3.0f, 0.0f, 0.0f) };
     const struct ds_BodyPrefab body_prefab = { .motion = DS_MOTION_DYNAMIC };
@@ -2416,9 +2416,9 @@ static u32 SensorSleepTestRun(void)
     const struct c_Shape small_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.25f, 0.25f, 0.25f)) };
     const struct c_Shape zone_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(1.0f, 1.0f, 1.0f)) };
     const struct ds_ShapePrefab floor_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sleep_floor"), &floor_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
-    const struct ds_ShapePrefab box_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sleep_box"), &box_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR_DETECTABLE };
-    const struct ds_ShapePrefab small_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sleep_small"), &small_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR_DETECTABLE };
-    const struct ds_ShapePrefab zone_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sleep_zone"), &zone_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR };
+    const struct ds_ShapePrefab box_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sleep_box"), &box_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR_DETECTABLE };
+    const struct ds_ShapePrefab small_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sleep_small"), &small_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR_DETECTABLE };
+    const struct ds_ShapePrefab zone_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sleep_zone"), &zone_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR };
     const v3 centre = V3Zero();
 
     ds_ShapeId floor_shape;
@@ -2548,8 +2548,8 @@ static struct sensor_TestSweep SensorSweepTestRun(const u32 with_sensor)
     const struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.25f, 0.25f, 0.25f)) };
     const struct c_Shape zone_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(1.0f, 1.0f, 1.0f)) };
     const struct ds_ShapePrefab floor_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sweep_floor"), &floor_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
-    const struct ds_ShapePrefab box_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sweep_box"), &box_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR_DETECTABLE };
-    const struct ds_ShapePrefab zone_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sweep_zone"), &zone_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR };
+    const struct ds_ShapePrefab box_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sweep_box"), &box_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR_DETECTABLE };
+    const struct ds_ShapePrefab zone_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sweep_zone"), &zone_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR };
     const v3 centre = V3Zero();
 
     ds_ShapeId floor_shape;

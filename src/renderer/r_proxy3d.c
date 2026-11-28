@@ -49,8 +49,8 @@ void r_Proxy3dLinearSpeculationSet(const v3f64 position, const q rotation, const
 {
 	struct r_Proxy3d *proxy = r_Proxy3dAddress(proxy_index);
 
-	proxy->flags &= ~(PROXY3D_SPECULATE_FLAGS | PROXY3D_MOVING);
-	proxy->flags |= PROXY3D_SPECULATE_LINEAR;
+	proxy->pool_flags &= ~(PROXY3D_SPECULATE_FLAGS | PROXY3D_MOVING);
+	proxy->pool_flags |= PROXY3D_SPECULATE_LINEAR;
 	proxy->ns_at_update = ns_time;
 	proxy->position = position;
 	proxy->rotation = rotation;
@@ -60,7 +60,7 @@ void r_Proxy3dLinearSpeculationSet(const v3f64 position, const q rotation, const
 	proxy->linear.angular_velocity = angular_velocity;
 	if (V3Dot(linear_velocity, linear_velocity) + V3Dot(angular_velocity, angular_velocity) > 0.0f)
 	{
-		proxy->flags |= PROXY3D_MOVING;
+		proxy->pool_flags |= PROXY3D_MOVING;
 	}
 }
 
@@ -68,7 +68,7 @@ u32 r_Proxy3dAlloc(const struct r_Proxy3d_config *config)
 {
 	struct slot slot = HIAdd(g_r_core->proxy3d_hierarchy, config->parent);
 	struct r_Proxy3d *proxy = slot.address;
-	proxy->flags = (config->parent != g_r_core->proxy3d_root)
+	proxy->pool_flags = (config->parent != g_r_core->proxy3d_root)
 		? PROXY3D_DRAW | PROXY3D_RELATIVE
 		: PROXY3D_DRAW;
 
@@ -105,7 +105,7 @@ static void r_InternalProxy3dLocalSpeculativeOrientation(struct r_Proxy3d *proxy
 {
 	const f32 timestep = (f32) (ns_time - proxy->ns_at_update) / NSEC_PER_SEC;
 
-	switch (proxy->flags & PROXY3D_SPECULATE_FLAGS)
+	switch (proxy->pool_flags & PROXY3D_SPECULATE_FLAGS)
 	{
 		case PROXY3D_SPECULATE_LINEAR:
 		{
@@ -139,7 +139,7 @@ void r_Proxy3dHierarchySpeculate(struct arena *mem, const u64 ns_time)
         HIIAdvance(it, g_r_core->proxy3d_hierarchy);
 
 		struct r_Proxy3d *proxy = r_Proxy3dAddress(index);
-		if (proxy->flags & PROXY3D_MOVING)
+		if (proxy->pool_flags & PROXY3D_MOVING)
 		{
 			r_InternalProxy3dLocalSpeculativeOrientation(proxy, ns_time);
 		}
@@ -147,7 +147,7 @@ void r_Proxy3dHierarchySpeculate(struct arena *mem, const u64 ns_time)
 		if (proxy->hi_parent != (i32) g_r_core->proxy3d_root)
 		{
 			const struct r_Proxy3d *parent = r_Proxy3dAddress(proxy->hi_parent);
-			if ((proxy->flags & PROXY3D_MOVING) == 0)
+			if ((proxy->pool_flags & PROXY3D_MOVING) == 0)
 			{
 				proxy->spec_position = proxy->position;	
 				proxy->spec_rotation = proxy->rotation;	

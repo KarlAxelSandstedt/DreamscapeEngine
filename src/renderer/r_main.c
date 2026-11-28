@@ -571,7 +571,7 @@ static void r_EditorDraw(const struct led *led)
 	//		const u32 index = it.at;
 	//        HIIAdvance(it, g_r_core->proxy3d_hierarchy);
 	//		struct r_Proxy3d *proxy = r_Proxy3dAddress(index);
-	//        if ((proxy->flags & PROXY3D_DRAW) == 0)
+	//        if ((proxy->pool_flags & PROXY3D_DRAW) == 0)
 	//        {
 	//            continue;
 	//        }

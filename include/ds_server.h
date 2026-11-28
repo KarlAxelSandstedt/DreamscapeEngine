@@ -71,7 +71,7 @@ enum ds_SimMode
 
 struct ds_SimHost
 {
-    POOL_NODE;
+    u32                     pool_flags;
     struct DLLNode          srv_sim;        /* ds_Server.sim_list node          */
     ds_SimId                id;             /* generational identifier          */
 
