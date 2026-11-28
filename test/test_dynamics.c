@@ -4046,6 +4046,435 @@ static struct test_Output DynamicsSensorBallTest(struct test_Environment *env)
 	return output;
 }
 
+/*
+ * The sensor's overlap test by shape type. Three static sensors, 10 m apart along z: a sphere (radius 1), a
+ * capsule (radius 0.5, half height 1) and a box (half width 1) turned 45 degrees about y. Each has six static
+ * detectable visitors: a sphere (radius 0.25), a capsule (radius 0.2, half height 0.25) and a box (half width
+ * 0.25), once overlapping the sensor by 0.1 m or more and once inside the sensor's bounding box but clear
+ * of the sensor by 0.17 m or more.
+ * Checked after one tick: every sensor holds its three overlapping visitors and no other.
+ */
+static u32 SensorShapeTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = 1;
+
+    /* [0, 3): the sensors' shapes; [3, 6): the visitors'; sphere, capsule, box each */
+    const struct dcel sensor_hull = DcelBox(&mem, V3(1.0f, 1.0f, 1.0f));
+    const struct dcel visitor_hull = DcelBox(&mem, V3(0.25f, 0.25f, 0.25f));
+    const struct c_Shape src[6] =
+    {
+        { .type = C_SHAPE_SPHERE, .sphere.radius = 1.0f },
+        { .type = C_SHAPE_CAPSULE, .capsule = { .half_height = 1.0f, .radius = 0.5f } },
+        { .type = C_SHAPE_CONVEX_HULL, .hull = sensor_hull },
+        { .type = C_SHAPE_SPHERE, .sphere.radius = 0.25f },
+        { .type = C_SHAPE_CAPSULE, .capsule = { .half_height = 0.25f, .radius = 0.2f } },
+        { .type = C_SHAPE_CONVEX_HULL, .hull = visitor_hull },
+    };
+    struct ds_ShapePrefab prefab[6];
+    for (u32 i = 0; i < 6; ++i)
+    {
+        const utf8 name = Utf8Format(&mem, "sensor_shape_%u", i);
+        const u32 cshape = c_ShapeDBAdd(&cshape_db, name, src + i).index;
+        prefab[i] = (struct ds_ShapePrefab)
+        {
+            .cshape = cshape,
+            .density = 1.0f,
+            .restitution = 0.0f,
+            .friction = 0.8f,
+            .pool_flags = (i < 3) ? DS_SHAPE_SENSOR : 0,
+        };
+    }
+
+    /* visitor [sensor][k]: k 0..2 the overlapping sphere, capsule, box; k 3..5 the clear ones */
+    const v3 offset[3][6] =
+    {
+        {
+            V3(1.1f, 0.0f, 0.0f),
+            V3(-1.1f, 0.0f, 0.0f),
+            V3(0.0f, 0.0f, 1.2f),
+            V3(0.85f, 0.85f, 0.85f),
+            V3(-0.9f, 0.9f, -0.9f),
+            V3(0.95f, -0.95f, -0.95f),
+        },
+        {
+            V3(0.6f, 0.0f, 0.0f),
+            V3(-0.55f, 0.5f, 0.0f),
+            V3(0.0f, 0.0f, 0.65f),
+            V3(0.55f, 1.5f, 0.55f),
+            V3(-0.55f, 1.6f, -0.55f),
+            V3(0.65f, -1.65f, -0.65f),
+        },
+        {
+            V3(0.0f, 1.15f, 0.0f),
+            V3(0.0f, -1.3f, 0.0f),
+            V3(0.3f, 0.0f, 0.3f),
+            V3(1.05f, 0.0f, 1.05f),
+            V3(-1.05f, 0.0f, 1.05f),
+            V3(1.1f, 0.0f, -1.1f),
+        },
+    };
+
+    const ds_Transform t_identity = ds_TransformIdentity();
+    const struct ds_BodyPrefab static_prefab = { .motion = DS_MOTION_STATIC };
+    ds_ShapeId sensor[3];
+    for (u32 i = 0; i < 3; ++i)
+    {
+        /* the box sensor is turned, so that its bounding box is larger than it */
+        const v3 center = V3(0.0f, 3.0f, 10.0f * (f32) i);
+        const f32 angle = (i == 2) ? F32_PI / 4.0f : 0.0f;
+        const ds_TransformWorld t_world =
+        {
+            .rotation = QAxisAngle(V3(0.0f, 1.0f, 0.0f), angle),
+            .position = V3F64Add(dynamics_test_origin[0], V3Promote(center)),
+        };
+        const ds_BodyId body = ds_BodyAdd(&pipeline, &static_prefab, &t_world, 100 + i);
+        sensor[i] = ds_ShapeAdd(&pipeline, prefab + i, &t_identity, body, 200 + i);
+        for (u32 k = 0; k < 6; ++k)
+        {
+            const u64 id = 1000 + 10*i + k;
+            const v3 position = V3Add(center, offset[i][k]);
+            const ds_BodyId visitor = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, position, id);
+            ds_ShapeAdd(&pipeline, prefab + 3 + (k % 3), &t_identity, visitor, 1000 + id);
+        }
+    }
+
+    SnapshotTestTick(&pipeline);
+    const u64 ns_now = pipeline.frames_completed * pipeline.ns_tick;
+    for (u32 i = 0; i < 3; ++i)
+    {
+        ArenaPushRecord(&mem);
+        const ds_Array(ds_SensorData) held = ds_SensorFetchShapeData(&mem, &pipeline, sensor[i], ns_now);
+        u32 found = 0;
+        for (u32 h = 0; h < held.length; ++h)
+        {
+            found |= (u32) 1 << (held.buf[h].external_id - (2000 + 10*i));
+        }
+
+        if (held.length != 3 || found != 0x7)
+        {
+            fprintf(stdout, "    sensor %u holds %u visitors, mask %02x (3, 07)\n", i, held.length, found);
+            success = 0;
+        }
+        ArenaPopRecord(&mem);
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* sensors and visitors of every convex shape type (SensorShapeTestRun) */
+static struct test_Output DynamicsSensorShapeTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SensorShapeTestRun());
+
+	return output;
+}
+
+/*
+ * A turning sensor. A kinematic body turns about +y at a quarter turn per second (1.5 degrees per tick); its
+ * sensor is a hand, a box 2 m long and 0.2 m thick reaching from the body's origin along its local +x, with
+ * DS_SENSOR_EMIT_SHAPE_OVERLAP. Four static detectable boxes (half width 0.15) stand 1.5 m from the origin
+ * at -z, -x, +z and +x: where the hand points after 90, 180, 270 and 360 degrees. The hand starts at 45
+ * degrees and makes one turn in 240 ticks; a box is under it for 10.5 degrees on either side.
+ * Checked: each box's begin and end, in that order, at ticks 23 + 60 i and 37 + 60 i within three ticks;
+ * no other event; at tick 30 the sensor holds the first box only; no pair is left after the turn.
+ */
+static u32 SensorTurnTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = 1;
+
+    const v3 hand_hw = V3(1.0f, 0.1f, 0.1f);
+    const v3 box_hw = V3(0.15f, 0.15f, 0.15f);
+    const struct c_Shape hand_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, hand_hw) };
+    const struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, box_hw) };
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("turn_box"), &box_src).index;
+    const struct ds_ShapePrefab box_prefab =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    struct ds_ShapePrefab hand_prefab = box_prefab;
+    hand_prefab.cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("turn_hand"), &hand_src).index;
+    hand_prefab.pool_flags = DS_SHAPE_SENSOR | DS_SENSOR_EMIT_SHAPE_OVERLAP;
+
+    const ds_Transform t_identity = ds_TransformIdentity();
+    const ds_Transform t_hand = { .rotation = QIdentity(), .position = V3(1.0f, 0.0f, 0.0f) };
+    const struct ds_BodyPrefab kinematic_prefab = { .motion = DS_MOTION_KINEMATIC };
+    const ds_TransformWorld t_world =
+    {
+        .rotation = QAxisAngle(V3(0.0f, 1.0f, 0.0f), F32_PI / 4.0f),
+        .position = V3F64Add(dynamics_test_origin[0], V3Promote(V3(0.0f, 2.0f, 0.0f))),
+    };
+    const ds_BodyId body = ds_BodyAdd(&pipeline, &kinematic_prefab, &t_world, 300);
+    const ds_ShapeId hand = ds_ShapeAdd(&pipeline, &hand_prefab, &t_hand, body, 301);
+    ds_BodyVelocitySet(&pipeline, body, V3Zero(), V3(0.0f, F32_PI / 2.0f, 0.0f));
+
+    const v3 box_position[4] =
+    {
+        V3(0.0f, 2.0f, -1.5f),
+        V3(-1.5f, 2.0f, 0.0f),
+        V3(0.0f, 2.0f, 1.5f),
+        V3(1.5f, 2.0f, 0.0f),
+    };
+    ds_ShapeId box[4];
+    for (u32 i = 0; i < 4; ++i)
+    {
+        const ds_BodyId visitor = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, box_position[i], 400 + i);
+        box[i] = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, visitor, 500 + i);
+    }
+
+    struct sensor_TestLog *log = ArenaPushZero(&mem, sizeof(struct sensor_TestLog));
+    for (u32 t = 1; t <= 240; ++t)
+    {
+        SensorEventTestTick(log, &pipeline);
+        if (t == 30)
+        {
+            const u64 ns_now = pipeline.frames_completed * pipeline.ns_tick;
+            const ds_Array(ds_SensorData) held = ds_SensorFetchShapeData(&mem, &pipeline, hand, ns_now);
+            if (held.length != 1 || held.buf[0].shape.val != box[0].val)
+            {
+                fprintf(stdout, "    at tick 30 the hand holds %u boxes, or not the first\n", held.length);
+                success = 0;
+            }
+        }
+    }
+
+    struct sensor_TestExpect x = { .sensor = hand.val, .sensor_external = 301 };
+    for (u32 i = 0; i < 4; ++i)
+    {
+        SensorEventTestExpect(&x, PHYSICS_EVENT_SENSOR_SHAPE_BEGIN, 0, box[i].val, 500 + i);
+        SensorEventTestExpect(&x, PHYSICS_EVENT_SENSOR_SHAPE_END, 0, box[i].val, 500 + i);
+    }
+
+    u32 in_time = log->count == 8;
+    for (u32 i = 0; in_time && i < 4; ++i)
+    {
+        const u64 begin = log->event[2*i].tick;
+        const u64 end = log->event[2*i + 1].tick;
+        in_time = 20 + 60*i <= begin && begin <= 26 + 60*i && 34 + 60*i <= end && end <= 40 + 60*i;
+    }
+
+    if (!SensorEventTestMatch(log, &x) || !in_time || pipeline.sensor_shape_pair_pool.count != 0)
+    {
+        fprintf(stdout, "    the hand's %u events are not the four boxes in turn and in time, ", log->count);
+        fprintf(stdout, "or %u pairs are left\n", pipeline.sensor_shape_pair_pool.count);
+        SensorEventTestPrint(log, 301);
+        success = 0;
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* a turning kinematic sensor (SensorTurnTestRun) */
+static struct test_Output DynamicsSensorTurnTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SensorTurnTestRun());
+
+	return output;
+}
+
+#define SENSOR_CROWD_TEST_COUNT     1500    /* visitors: 50 x 30, 0.8 m apart */
+
+/* count the pending sensor events (shape begin, shape end, body begin, body end) and clear the event list */
+static void SensorCrowdTestEvents(u32 count[4], struct ds_Dynamics *pipeline)
+{
+    memset(count, 0, 4*sizeof(u32));
+    const struct ds_PhysicsEvent *event = NULL;
+    for (i32 i = pipeline->event_list.first; i != DLL_SENTINEL; i = event->node.next)
+    {
+        event = pipeline->event_pool.buf + i;
+        const u32 type = (u32) event->type;
+        if (PHYSICS_EVENT_SENSOR_SHAPE_BEGIN <= type && type <= PHYSICS_EVENT_SENSOR_BODY_END)
+        {
+            count[type - PHYSICS_EVENT_SENSOR_SHAPE_BEGIN] += 1;
+        }
+    }
+
+    ds_PoolFlush(pipeline->event_pool);
+    DLLFlush(pipeline->event_list);
+}
+
+/* a visitor of the crowd: a static detectable box at its place in the grid */
+static ds_BodyId SensorCrowdTestVisitor(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab *box, const u32 i)
+{
+    const ds_Transform t_identity = ds_TransformIdentity();
+    const v3 position = V3(-19.6f + 0.8f * (f32) (i % 50), 2.0f, -11.6f + 0.8f * (f32) (i / 50));
+    const ds_BodyId body = SensorFetchTestBody(pipeline, DS_MOTION_STATIC, position, 10000 + i);
+    ds_ShapeAdd(pipeline, box, &t_identity, body, 20000 + i);
+    return body;
+}
+
+/*
+ * One sensor with a crowd in it: the pair pools (256 slots at first) and the event pool grow within one
+ * sensor phase. A static sensor box of 42 x 2 x 26 m with both event flags over SENSOR_CROWD_TEST_COUNT
+ * static detectable boxes (half width 0.2), each its own body.
+ *   1. a tick: a pair, a body pair, a shape begin and a body begin event per box; the fetched bodies are all
+ *      of them, once each;
+ *   2. every other box is removed, a tick: half the pairs are left, with an end event of each kind per
+ *      removed box;
+ *   3. the removed boxes are added again, a tick: all the pairs again, in the freed slots;
+ *   4. the sensor's body is removed: no pair is left, at once, with an end event of each kind per box.
+ */
+static u32 SensorCrowdTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = 1;
+
+    const u32 n = SENSOR_CROWD_TEST_COUNT;
+    const v3 zone_hw = V3(21.0f, 1.0f, 13.0f);
+    const v3 box_hw = V3(0.2f, 0.2f, 0.2f);
+    const struct c_Shape zone_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, zone_hw) };
+    const struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, box_hw) };
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("crowd_box"), &box_src).index;
+    const struct ds_ShapePrefab box_prefab =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    struct ds_ShapePrefab zone_prefab = box_prefab;
+    zone_prefab.cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("crowd_zone"), &zone_src).index;
+    zone_prefab.pool_flags = DS_SHAPE_SENSOR | DS_SENSOR_EMIT_SHAPE_OVERLAP | DS_SENSOR_EMIT_BODY_OVERLAP;
+
+    const ds_Transform t_identity = ds_TransformIdentity();
+    const ds_BodyId zone_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, 2.0f, 0.0f), 5);
+    const ds_ShapeId zone = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, zone_body, 6);
+    ds_BodyId *visitor = ArenaPush(&mem, n * sizeof(ds_BodyId));
+    for (u32 i = 0; i < n; ++i)
+    {
+        visitor[i] = SensorCrowdTestVisitor(&pipeline, &box_prefab, i);
+    }
+
+    /* 1. every box gets its pairs and events; the fetched external ids are 10000 + [0, n), once each */
+    u32 events[4];
+    ds_DynamicsConfigPush(&pipeline);
+    ds_DynamicsTick(DynamicsTestTickArena(), &pipeline, NSEC_PER_SEC / 60);
+    SensorCrowdTestEvents(events, &pipeline);
+    u32 shape_pairs = pipeline.sensor_shape_pair_pool.count;
+    u32 body_pairs = pipeline.sensor_body_pair_pool.count;
+    u32 events_ok = events[0] == n && events[1] == 0 && events[2] == n && events[3] == 0;
+    ArenaPushRecord(&mem);
+    const u64 ns_now = pipeline.frames_completed * pipeline.ns_tick;
+    const ds_Array(ds_SensorData) held = ds_SensorFetchBodyData(&mem, &pipeline, zone, ns_now);
+    u8 *seen = ArenaPushZero(&mem, n);
+    u32 distinct = 0;
+    for (u32 h = 0; h < held.length; ++h)
+    {
+        const u64 index = held.buf[h].external_id - 10000;
+        if (index < n && !seen[index])
+        {
+            seen[index] = 1;
+            distinct += 1;
+        }
+    }
+
+    if (shape_pairs != n || body_pairs != n || !events_ok || held.length != n || distinct != n)
+    {
+        fprintf(stdout, "    step 1: pairs %u %u, begins %u %u, ", shape_pairs, body_pairs, events[0], events[2]);
+        fprintf(stdout, "fetched %u, distinct %u (%u each)\n", held.length, distinct, n);
+        success = 0;
+    }
+    ArenaPopRecord(&mem);
+
+    /* 2. every other box is removed */
+    for (u32 i = 1; i < n; i += 2)
+    {
+        ds_BodyRemove(&mem, &pipeline, visitor[i]);
+    }
+
+    ds_DynamicsConfigPush(&pipeline);
+    ds_DynamicsTick(DynamicsTestTickArena(), &pipeline, NSEC_PER_SEC / 60);
+    SensorCrowdTestEvents(events, &pipeline);
+    shape_pairs = pipeline.sensor_shape_pair_pool.count;
+    body_pairs = pipeline.sensor_body_pair_pool.count;
+    events_ok = events[0] == 0 && events[1] == n / 2 && events[2] == 0 && events[3] == n / 2;
+    if (shape_pairs != n / 2 || body_pairs != n / 2 || !events_ok)
+    {
+        fprintf(stdout, "    step 2: pairs %u %u, ends %u %u ", shape_pairs, body_pairs, events[1], events[3]);
+        fprintf(stdout, "(%u each expected)\n", n / 2);
+        success = 0;
+    }
+
+    /* 3. and added again */
+    for (u32 i = 1; i < n; i += 2)
+    {
+        visitor[i] = SensorCrowdTestVisitor(&pipeline, &box_prefab, i);
+    }
+
+    ds_DynamicsConfigPush(&pipeline);
+    ds_DynamicsTick(DynamicsTestTickArena(), &pipeline, NSEC_PER_SEC / 60);
+    SensorCrowdTestEvents(events, &pipeline);
+    shape_pairs = pipeline.sensor_shape_pair_pool.count;
+    const u32 slots = pipeline.sensor_shape_pair_pool.count_max;
+    events_ok = events[0] == n / 2 && events[1] == 0 && events[2] == n / 2 && events[3] == 0;
+    if (shape_pairs != n || slots != n || !events_ok)
+    {
+        fprintf(stdout, "    step 3: %u pairs in %u slots (%u expected), ", shape_pairs, slots, n);
+        fprintf(stdout, "begin events %u %u (%u expected)\n", events[0], events[2], n / 2);
+        success = 0;
+    }
+
+    /* 4. the sensor's body is removed: its pairs end at once */
+    ds_BodyRemove(&mem, &pipeline, zone_body);
+    SensorCrowdTestEvents(events, &pipeline);
+    shape_pairs = pipeline.sensor_shape_pair_pool.count;
+    body_pairs = pipeline.sensor_body_pair_pool.count;
+    events_ok = events[0] == 0 && events[1] == n && events[2] == 0 && events[3] == n;
+    if (shape_pairs != 0 || body_pairs != 0 || !events_ok || pipeline.sensor_pool.count != 0)
+    {
+        fprintf(stdout, "    step 4: pairs %u %u, ends %u %u ", shape_pairs, body_pairs, events[1], events[3]);
+        fprintf(stdout, "(0 pairs, %u events expected)\n", n);
+        success = 0;
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* one sensor with 1500 visitors: pool growth within one sensor phase (SensorCrowdTestRun) */
+static struct test_Output DynamicsSensorCrowdTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SensorCrowdTestRun());
+
+	return output;
+}
+
 #define SNAPSHOT_CACHE_TEST_BOXES       2       /* per side */
 #define SNAPSHOT_CACHE_TEST_SLEEP_TICKS 600     /* the boxes fall asleep well before */
 #define SNAPSHOT_CACHE_TEST_MAX         1       /* the lowered cache_count_max */
@@ -9582,6 +10011,9 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsSensorElevatorTest,
     DynamicsSensorCrateTest,
     DynamicsSensorBallTest,
+    DynamicsSensorShapeTest,
+    DynamicsSensorTurnTest,
+    DynamicsSensorCrowdTest,
     DynamicsSnapshotCacheMaxTest,
     DynamicsMeshArrayStatsTest,
     DynamicsShapeTest,
