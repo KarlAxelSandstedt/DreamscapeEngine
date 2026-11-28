@@ -122,7 +122,7 @@ void ds_GameTick(struct ds_Game *game, struct ds_Dynamics *dynamics, const u64 n
      */
     const f32 ray_length = DS_GAME_MOVER_POGO_REST + game->mover.capsule.radius;
     const struct rayWorld ray = { .origin = V3F64Sub(game->mover.position, V3F64(0.0, (f64) game->mover.capsule.half_height, 0.0)), .dir = V3(0.0f, -1.0f, 0.0f) };
-    const u32f32 hit = ds_DynamicsRayCastParameter(dynamics, &ray);
+    const u32f32 hit = ds_DynamicsRayCastParameter(dynamics, &ray, 0);
     if (hit.u == U32_MAX || hit.f > ray_length || v.y > 0.0f)
     {
         game->on_ground = 0;

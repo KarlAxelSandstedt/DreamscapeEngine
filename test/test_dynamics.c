@@ -3353,8 +3353,9 @@ static u32 SensorFilterTestExpected(const struct ds_Dynamics *pipeline, const u3
  * other: a static, a kinematic and a dynamic box; the same three with DS_SHAPE_SENSOR_UNDETECTABLE;
  * and a small static sensor. Checked: a query of each tree over the big box returns every shape
  * there without a filter bit, and only those, for no filter, the solid queries' filter and the
- * sensors' filter; after a tick the big sensor's pairs are the three boxes without the flag, and
- * the small sensor has none.
+ * sensors' filter; a ray along the row hits, for those three filters, the big sensor's face, the
+ * first undetectable box and the first box without the flag; after a tick the big sensor's pairs
+ * are the three boxes without the flag, and the small sensor has none.
  */
 static u32 SensorFilterTestRun(void)
 {
@@ -3389,17 +3390,13 @@ static u32 SensorFilterTestRun(void)
 
     /* x -3, -2, -1: a static, a kinematic and a dynamic box; x 1, 2, 3: the same, undetectable */
     const u32 motion[3] = { DS_MOTION_STATIC, DS_MOTION_KINEMATIC, DS_MOTION_DYNAMIC };
-    ds_ShapeId found[3];
+    ds_ShapeId row[6];
     for (u32 i = 0; i < 6; ++i)
     {
         const f32 x = (i < 3) ? -3.0f + (f32) i : (f32) i - 2.0f;
         const ds_BodyId body = SensorFetchTestBody(&pipeline, motion[i % 3], V3(x, 1.0f, 0.0f), 10 + i);
         prefab.pool_flags = (i < 3) ? 0 : DS_SHAPE_SENSOR_UNDETECTABLE;
-        const ds_ShapeId shape = ds_ShapeAdd(&pipeline, &prefab, &t_identity, body, 20 + i);
-        if (i < 3)
-        {
-            found[i] = shape;
-        }
+        row[i] = ds_ShapeAdd(&pipeline, &prefab, &t_identity, body, 20 + i);
     }
 
     /* the small sensor at x 4, then the big one around everything */
@@ -3435,13 +3432,31 @@ static u32 SensorFilterTestRun(void)
         }
     }
 
+    /* a ray from x 10 along -x through the row: the big sensor's face at 5, the box at 3, the box at -1 */
+    const struct rayWorld ray =
+    {
+        .origin = V3F64Add(dynamics_test_origin[0], V3Promote(V3(10.0f, 1.0f, 0.0f))),
+        .dir = V3(-1.0f, 0.0f, 0.0f),
+    };
+    const ds_ShapeId ray_shape[3] = { big, row[5], row[2] };
+    const f32 ray_t[3] = { 5.0f, 6.75f, 10.75f };
+    for (u32 f = 0; f < 3; ++f)
+    {
+        const u32f32 hit = ds_DynamicsRayCastParameter(&pipeline, &ray, filter[f]);
+        if (hit.u != ds_ShapeIdIndex(ray_shape[f]) || F32Abs(hit.f - ray_t[f]) > 0.001f)
+        {
+            fprintf(stdout, "    ray, filter %08x: shape %u at %f, not at %f\n", filter[f], hit.u, hit.f, ray_t[f]);
+            success = 0;
+        }
+    }
+
     SnapshotTestTick(&pipeline);
     const u32 big_sensor = ds_SensorLookup(&pipeline, big).index;
     const struct ds_Sensor *small_sensor = ds_SensorLookup(&pipeline, small).address;
     u32 pairs = pipeline.sensor_shape_pair_pool.count == 3 && small_sensor->shape_pair_list.count == 0;
     for (u32 i = 0; pairs && i < 3; ++i)
     {
-        const struct ds_SensorPairKey key = ds_SensorPairKeyInit(big_sensor, found[i].val);
+        const struct ds_SensorPairKey key = ds_SensorPairKeyInit(big_sensor, row[i].val);
         pairs = ds_SensorShapePairLookup(&pipeline, key).address != NULL;
     }
 

@@ -139,7 +139,7 @@ static u32 KinematicTestAsleepCheck(const struct kinematic_TestWorld *world, con
 static u32f32 KinematicTestRayDown(const struct kinematic_TestWorld *world, const f64 x, const f64 z)
 {
     const struct rayWorld ray = { .origin = V3F64(x, 5.0, z), .dir = V3(0.0f, -1.0f, 0.0f) };
-    return ds_DynamicsRayCastParameter(&world->pipeline, &ray);
+    return ds_DynamicsRayCastParameter(&world->pipeline, &ray, 0);
 }
 
 /* 1 if the ray down at the body's position hits the body's cube on its top face (4.5 m below the ray's origin) */

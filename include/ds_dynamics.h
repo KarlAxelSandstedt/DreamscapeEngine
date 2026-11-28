@@ -2367,10 +2367,11 @@ u64             ds_DynamicsHash(const struct ds_Dynamics *pipeline);
 /* Validate and ds_Assert internal state of physics pipeline */
 void			ds_DynamicsValidate(const struct ds_Dynamics *pipeline);
 /*
- * Return (shape index, t) of the first surface hit over all shapes (see ds_ShapeRayCastParameter), or
- * (U32_MAX, F32_INFINITY) on no hit or if |ray->dir|^2 == 0. The ray is in world space.
+ * Return (shape index, t) of the first surface hit over the shapes whose flags share no bit with filter
+ * (see ds_ShapeRayCastParameter), or (U32_MAX, F32_INFINITY) on no hit or if |ray->dir|^2 == 0. The ray
+ * is in world space.
  */
-u32f32 			ds_DynamicsRayCastParameter(const struct ds_Dynamics *pipeline, const struct rayWorld *ray);
+u32f32 			ds_DynamicsRayCastParameter(const struct ds_Dynamics *pipeline, const struct rayWorld *ray, const u32 filter);
 /*
  * Internal: switch sleeping on or off at once; switching off wakes every sleeping set and zeroes every body's rest
  * timer. Callers set config.solver.sleep_enabled instead; ds_DynamicsConfigUpdatePending applies it through these.
