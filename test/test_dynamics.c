@@ -4548,6 +4548,8 @@ static struct c_Shape SensorMeshTestBox(struct arena *mem, const v3 hw)
     return shape;
 }
 
+#define SENSOR_MESH_TEST_CROWD   132
+
 /* a body with one shape; its body has the external id 100 + its index, its shape 200 + its index */
 struct sensor_MeshTestShape
 {
@@ -4584,6 +4586,9 @@ struct sensor_MeshTestEvent
  * three static visitors only.
  *
  * Mesh against mesh has no overlap test: a static grid across the box sensor's +x wall is never a visitor.
+ *
+ * A crowd: 132 static sensor spheres, capsules and boxes stand in a third grid. They fill three blocks of the
+ * sensor set, so that at two workers or more the mesh tests run side by side. Each holds that grid alone.
  *
  * Checked per sensor: exactly the expected events with their ids and external ids, each within three ticks.
  */
@@ -4666,6 +4671,27 @@ static u32 SensorMeshTestRun(void)
         {
             ds_BodyVelocitySet(&pipeline, body, shape[i].v, V3Zero());
         }
+    }
+
+    /* the crowd: its grid (shape 301), then the sensors (shapes 2000 + i) 0.3 m apart, 0.2 m over the grid */
+    struct ds_ShapePrefab crowd_prefab =
+    {
+        .cshape = cshape[0],
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    const v3 crowd_center = V3(0.0f, 0.0f, 30.0f);
+    const ds_BodyId crowd_floor = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, crowd_center, 300);
+    ds_ShapeAdd(&pipeline, &crowd_prefab, &t_identity, crowd_floor, 301);
+    crowd_prefab.pool_flags = DS_SHAPE_SENSOR;
+    ds_ShapeId crowd[SENSOR_MESH_TEST_CROWD];
+    for (u32 i = 0; i < SENSOR_MESH_TEST_CROWD; ++i)
+    {
+        const v3 position = V3(-1.8f + 0.3f*(f32) (i % 12), 0.2f, 28.2f + 0.3f*(f32) (i / 12));
+        const ds_BodyId body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, position, 1000 + i);
+        crowd_prefab.cshape = cshape[2 + (i % 3)];
+        crowd[i] = ds_ShapeAdd(&pipeline, &crowd_prefab, &t_identity, body, 2000 + i);
     }
 
     struct sensor_TestLog *log = ArenaPushZero(&mem, sizeof(struct sensor_TestLog));
@@ -4786,10 +4812,21 @@ static u32 SensorMeshTestRun(void)
         }
     }
 
-    const u32 pairs_left = pipeline.sensor_shape_pair_pool.count;
-    if (pairs_left != 3)
+    const u64 ns_end = pipeline.frames_completed * pipeline.ns_tick;
+    u32 crowd_held = 0;
+    for (u32 i = 0; i < SENSOR_MESH_TEST_CROWD; ++i)
     {
-        fprintf(stdout, "    %u shape pairs are left, expected the box sensor's 3\n", pairs_left);
+        ArenaPushRecord(&mem);
+        const ds_Array(ds_SensorData) held = ds_SensorFetchShapeData(&mem, &pipeline, crowd[i], ns_end);
+        crowd_held += (held.length == 1 && held.buf[0].external_id == 301);
+        ArenaPopRecord(&mem);
+    }
+
+    const u32 pairs_left = pipeline.sensor_shape_pair_pool.count;
+    if (crowd_held != SENSOR_MESH_TEST_CROWD || pairs_left != 3 + SENSOR_MESH_TEST_CROWD)
+    {
+        fprintf(stdout, "    %u of the crowd's sensors hold their grid alone, ", crowd_held);
+        fprintf(stdout, "%u shape pairs are left (%u)\n", pairs_left, 3 + SENSOR_MESH_TEST_CROWD);
         success = 0;
     }
 
@@ -10349,8 +10386,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsSensorShapeTest,
     DynamicsSensorTurnTest,
     DynamicsSensorCrowdTest,
-    /* off until the mesh overlap tests exist: today the sensor search skips every pair with a mesh */
-    //DynamicsSensorMeshTest,
+    DynamicsSensorMeshTest,
     DynamicsSnapshotCacheMaxTest,
     DynamicsMeshArrayStatsTest,
     DynamicsShapeTest,

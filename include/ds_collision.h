@@ -257,8 +257,8 @@ f32		DcelConvexHullTolerance(const v3 *v, const u32 v_count);
 
 /********************************** TESTS **********************************/
 
-/* 1 if the shapes overlap or touch (hull pairs: within GJK's touch band), else 0. Mesh pairs: not implemented
- * yet (debug: assert; release: 1). */
+/* 1 if the shapes overlap or touch (hull pairs: within GJK's touch band), else 0. A mesh is its triangles,
+ * both sides: a shape inside a closed mesh that touches no triangle does not overlap it. */
 u32     c_SphereTest(const struct c_Shape *s0, const ds_TransformWorld *t0, const struct c_Shape *s1, const ds_TransformWorld *t1);
 u32     c_CapsuleSphereTest(const struct c_Shape *s0, const ds_TransformWorld *t0, const struct c_Shape *s1, const ds_TransformWorld *t1);
 u32     c_CapsuleTest(const struct c_Shape *s0, const ds_TransformWorld *t0, const struct c_Shape *s1, const ds_TransformWorld *t1);

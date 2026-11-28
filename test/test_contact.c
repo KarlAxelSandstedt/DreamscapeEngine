@@ -5414,9 +5414,8 @@ static struct test_Output (*mesh_contact_tests[])(struct test_Environment *) =
     MeshTerrainRandomTest,
     MeshHullCasesTest,
     MeshHullRandomTest,
-    /* off until c_MeshSphereTest, c_MeshCapsuleTest and c_MeshHullTest are implemented (they assert) */
-    //MeshOverlapCasesTest,
-    //MeshOverlapRandomTest,
+    MeshOverlapCasesTest,
+    MeshOverlapRandomTest,
 };
 
 struct suite_Correctness m_mesh_contact_suite =

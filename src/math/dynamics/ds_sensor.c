@@ -340,8 +340,8 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
                         continue;
                     }
 
-                    //TODO the mesh overlap tests (c_Mesh*Test) are not implemented
-                    if (shape->cshape_type == C_SHAPE_TRI_MESH || visitor->cshape_type == C_SHAPE_TRI_MESH)
+                    //TODO no mesh against mesh overlap test
+                    if (shape->cshape_type == C_SHAPE_TRI_MESH && visitor->cshape_type == C_SHAPE_TRI_MESH)
                     {
                         continue;
                     }

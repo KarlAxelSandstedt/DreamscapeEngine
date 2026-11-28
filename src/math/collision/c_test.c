@@ -107,20 +107,136 @@ u32 c_HullTest(const struct c_Shape *s0, const ds_TransformWorld *t0, const stru
     return GJKWorld(&c0, &c1, &n, &cache, NULL, &vset0, t0, &vset1, t1, 0.0f) == 0.0f;
 }
 
+struct c_MeshTestHelper
+{
+    const struct mesh * mesh;
+    m3                  rot_inv;
+    v3                  pos;
+    struct aabb         local;
+    ds_Array(u32)       tri;
+};
+
+static void c_MeshTestInit(struct arena *mem, struct c_MeshTestHelper *helper, const struct mesh *mesh, const ds_TransformWorld *t_mesh, const ds_TransformWorld *t_convex, const struct aabb *local)
+{
+    /* x_mesh = rot x_convex + pos */
+    const ds_Transform convex_to_mesh = ds_TransformWorldRelative(t_mesh, t_convex);
+    const m3 rot = M3QUnit(convex_to_mesh.rotation);
+    helper->mesh = mesh;
+    helper->rot_inv = M3QUnit(QConj(convex_to_mesh.rotation));
+    helper->pos = convex_to_mesh.position;
+    helper->local = *local;
+
+    /* the local box in mesh space: center rot c + pos, half widths |rot| e */
+    const v3 center = V3Add(M3V3Mul(rot, V3Scale(V3Add(local->min, local->max), 0.5f)), helper->pos);
+    const v3 half = M3V3Mul(M3Abs(rot), V3Scale(V3Sub(local->max, local->min), 0.5f));
+    const struct aabb bbox = { .min = V3Sub(center, half), .max = V3Add(center, half) };
+    helper->tri = MeshQuery(mem, mesh, &bbox);
+}
+
+static u32 c_MeshTestTriangle(v3 tri[3], const struct c_MeshTestHelper *helper, const u32 tri_index)
+{
+    const u32 *v = helper->mesh->tri[tri_index].buf;
+    for (u32 i = 0; i < 3; ++i)
+    {
+        tri[i] = M3V3Mul(helper->rot_inv, V3Sub(helper->mesh->v[v[i]], helper->pos));
+    }
+
+    const struct aabb tri_bbox =
+    {
+        .min = V3Min(V3Min(tri[0], tri[1]), tri[2]),
+        .max = V3Max(V3Max(tri[0], tri[1]), tri[2]),
+    };
+    return AabbTest(&tri_bbox, &helper->local);
+}
+
 u32 c_MeshSphereTest(const struct c_Shape *s0, const ds_TransformWorld *t0, const struct c_Shape *s1, const ds_TransformWorld *t1)
 {
-    v3f64 c0, c1;
-    return c_MeshSphereDistance(&c0, &c1, s0, t0, s1, t1) == 0.0f;
+    ds_Assert(s0->type == C_SHAPE_TRI_MESH && s1->type == C_SHAPE_SPHERE);
+    const f32 r = s1->sphere.radius;
+    const struct aabb local = { .min = V3(-r, -r, -r), .max = V3(r, r, r) };
+
+    struct arena *tmp = ArenaPushScratch();
+    struct c_MeshTestHelper helper;
+    c_MeshTestInit(tmp, &helper, &s0->mesh, t0, t1, &local);
+
+    u32 overlap = 0;
+    for (u32 candidate = 0; candidate < helper.tri.length && !overlap; ++candidate)
+    {
+        v3 tri[3];
+        if (!c_MeshTestTriangle(tri, &helper, helper.tri.buf[candidate]))
+        {
+            continue;
+        }
+
+        f32 w[3];
+        const enum voronoi region = TriOriginVoronoi(w, tri[0], tri[1], tri[2]);
+        ds_AssertString(region != VORONOI_INVALID, "mesh triangle without area or NaN input");
+        const v3 c = V3Add(V3Add(V3Scale(tri[0], w[0]), V3Scale(tri[1], w[1])), V3Scale(tri[2], w[2]));
+        overlap = V3LengthSquared(c) <= r*r;
+    }
+    ArenaPopScratch();
+    return overlap;
 }
 
 u32 c_MeshCapsuleTest(const struct c_Shape *s0, const ds_TransformWorld *t0, const struct c_Shape *s1, const ds_TransformWorld *t1)
 {
-    v3f64 c0, c1;
-    return c_MeshCapsuleDistance(&c0, &c1, s0, t0, s1, t1) == 0.0f;
+    ds_Assert(s0->type == C_SHAPE_TRI_MESH && s1->type == C_SHAPE_CAPSULE);
+    const f32 r = s1->capsule.radius;
+    const f32 half_height = s1->capsule.half_height;
+    const f32 h = half_height + r;
+    const struct aabb local = { .min = V3(-r, -h, -r), .max = V3(r, h, r) };
+    const struct segment core = Segment(V3(0.0f, half_height, 0.0f), V3(0.0f, -half_height, 0.0f));
+
+    struct arena *tmp = ArenaPushScratch();
+    struct c_MeshTestHelper helper;
+    c_MeshTestInit(tmp, &helper, &s0->mesh, t0, t1, &local);
+
+    u32 overlap = 0;
+    for (u32 candidate = 0; candidate < helper.tri.length && !overlap; ++candidate)
+    {
+        v3 tri[3];
+        if (!c_MeshTestTriangle(tri, &helper, helper.tri.buf[candidate]))
+        {
+            continue;
+        }
+
+        f32 w[3], s;
+        const enum voronoi region = TriSegmentVoronoi(w, &s, tri[0], tri[1], tri[2], core.p[0], core.p[1]);
+        ds_AssertString(region != VORONOI_INVALID, "TriSegmentVoronoi: NaN input or distances beyond f32");
+        const v3 c_t = V3Add(V3Add(V3Scale(tri[0], w[0]), V3Scale(tri[1], w[1])), V3Scale(tri[2], w[2]));
+        const v3 c_s = SegmentBc(&core, s);
+        overlap = V3DistanceSquared(c_t, c_s) <= r*r;
+    }
+    ArenaPopScratch();
+    return overlap;
 }
 
 u32 c_MeshHullTest(const struct c_Shape *s0, const ds_TransformWorld *t0, const struct c_Shape *s1, const ds_TransformWorld *t1)
 {
-    v3f64 c0, c1;
-    return c_MeshHullDistance(&c0, &c1, s0, t0, s1, t1) == 0.0f;
+    ds_Assert(s0->type == C_SHAPE_TRI_MESH && s1->type == C_SHAPE_CONVEX_HULL);
+    struct GJKVertexSet vset_hull;
+    GJKVertexSetHull(&vset_hull, &s1->hull);
+    const ds_Transform t_identity = ds_TransformIdentity();
+
+    struct arena *tmp = ArenaPushScratch();
+    struct c_MeshTestHelper helper;
+    c_MeshTestInit(tmp, &helper, &s0->mesh, t0, t1, &s1->hull.bbox);
+
+    u32 overlap = 0;
+    for (u32 candidate = 0; candidate < helper.tri.length && !overlap; ++candidate)
+    {
+        v3 tri[3];
+        if (!c_MeshTestTriangle(tri, &helper, helper.tri.buf[candidate]))
+        {
+            continue;
+        }
+
+        struct GJKVertexSet vset_tri;
+        GJKVertexSetTriangle(&vset_tri, tri);
+        v3 c0, c1, n;
+        struct GJKCache cache;
+        overlap = GJK(&c0, &c1, &n, &cache, NULL, &vset_hull, &vset_tri, &t_identity, 0.0f) == 0.0f;
+    }
+    ArenaPopScratch();
+    return overlap;
 }
