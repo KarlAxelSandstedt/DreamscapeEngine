@@ -54,7 +54,8 @@ void ds_PoolSerializeInternal(struct SS *ss, const void *buf, const u32 length, 
 }
 
 /*
- * pool_slot is 0 for an allocated slot; a removed slot holds POOL_ALLOCATION_MASK | the next free index,
+ * pool_slot is 0 for a newly allocated slot and its owner's until removal (< POOL_INDEX_MASK); a removed
+ * slot holds POOL_ALLOCATION_MASK | the next free index,
  * POOL_INDEX_MASK ending the free list. Add and Remove are force-inlined (ds_pool.h): the macros pass
  * sizeof(Type) and the offset of pool_slot, so both are constants in the inlined code. Growth is out of
  * line (ds_PoolGrowInternal) and reallocates (length + 1)*2 slots, stub included.
@@ -132,7 +133,8 @@ u32 ds_PoolTryDeserializeHeaderInternal(struct SS *ss, u32 *length, u32 *count, 
 /*
  * indices are written into the pool buffer, so each one must be in range and appear once (free list
  * and allocated slots together cover [0, count_max)): pool_slot starts as POOL_INDEX_MASK, a state no
- * finished slot has (allocated: 0, free: mask bit set), and a second visit fails the deserialization
+ * finished slot has (allocated: < POOL_INDEX_MASK, free: mask bit set), and a second visit fails the
+ * deserialization
  */
 u32 ds_PoolTryDeserializeFreeListInternal(struct SS *ss, void *buf, u32 *next_free, const u32 count, const u32 count_max, const u64 slot_size, const u64 pool_slot_offset)
 {

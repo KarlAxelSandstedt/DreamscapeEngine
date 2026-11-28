@@ -61,7 +61,7 @@ struct BVHNode
 {
     /* If leaf, bt_right == body_index, bt_left == shape index */
 	BT_NODE;
-    POOL_NODE;
+    POOL_NODE;          /* If leaf, pool_slot == DBVHInsert's filtered_by */
 	struct aabb bbox;
 };
 DEFINE_POOL(BVHNode);
@@ -90,22 +90,25 @@ void                BVHPropagateBoundingBoxesFromLeaves(struct BVH *bvh);
 void 		        BVHValidate(const struct BVH *bvh);
 /* return the tree's cost, a quality measure (lower is better) */
 f32 		        BVHCost(const struct BVH *bvh);
-/* the shapes whose leaf boxes overlap bbox */
-ds_Array(u32)       BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox);
+/* the shapes whose leaf boxes overlap bbox, without the leaves whose filtered_by shares a bit with filter */
+ds_Array(u32)       BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 filter);
 /*
  * BVHQuery for the broadphase, each pair reported once by one of its shapes and never two shapes of one body: a
  * shape with a body index > node's (bt_child[1]), or a shape of another body whose bit in dirty is clear. node's
  * shape (bt_child[0]) must be dirty: only dirty shapes query, so a pair of two dirty shapes comes from the
- * smaller body index and a pair with one dirty shape from that shape.
+ * smaller body index and a pair with one dirty shape from that shape. filter: as in BVHQuery.
  */
-ds_Array(u32)       BVHQueryAndFilterOnBody(struct arena *mem, const struct BVH *bvh, const struct BVHNode *node, const struct ds_BitSet *dirty);
+ds_Array(u32)       DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, const struct BVHNode *node, const struct ds_BitSet *dirty, const u32 filter);
 
 /* an empty dynamic bvh */
 struct BVH		    DBVHAlloc(struct arena *mem, const u32 initial_length, const u32 growable);
 /* flush / reset the hierarchy  */
 void 			    DBVHFlush(struct BVH *bvh);
-/* insert a leaf for (body, shape) with box bbox; return its node index (the handle for DBVHRemove) */
-u32 			    DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const struct aabb *bbox);
+/*
+ * insert a leaf for (body, shape) with box bbox; return its node index (the handle for DBVHRemove). A query
+ * whose filter shares a bit with filtered_by (< POOL_INDEX_MASK) leaves it out.
+ */
+u32 			    DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 filtered_by, const struct aabb *bbox);
 /* remove the leaf at node index index (DBVHInsert's return) */
 void 			    DBVHRemove(struct BVH *bvh, const u32 index);
 

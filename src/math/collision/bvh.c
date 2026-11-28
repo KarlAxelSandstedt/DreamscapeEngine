@@ -52,7 +52,7 @@ void BVHFree(struct BVH *bvh)
 }
 
 /* a node: bt_child[2], bt_parent and bbox, little-endian */
-#define BVH_NODE_SERIALIZE_SIZE (3*sizeof(u32) + 6*sizeof(f32))
+#define BVH_NODE_SERIALIZE_SIZE (4*sizeof(u32) + 6*sizeof(f32))
 
 static u64 BVHNodeSerializeSize(const struct BVHNode *node)
 {
@@ -63,6 +63,7 @@ static void BVHNodeSerialize(struct SS *ss, const struct BVHNode *node)
 {
 	SSWriteU32LeN(ss, node->bt_child, 2);
 	SSWriteU32Le(ss, node->bt_parent);
+	SSWriteU32Le(ss, node->pool_slot);
 	V3Serialize(ss, node->bbox.min);
 	V3Serialize(ss, node->bbox.max);
 }
@@ -76,9 +77,10 @@ static u32 BVHNodeTryDeserialize(struct SS *ss, struct BVHNode *node)
 
 	SSReadU32LeN(ss, node->bt_child, 2);
 	node->bt_parent = SSReadU32Le(ss);
+	node->pool_slot = SSReadU32Le(ss);
 	V3Deserialize(ss, &node->bbox.min);
 	V3Deserialize(ss, &node->bbox.max);
-	return 1;
+	return node->pool_slot < POOL_INDEX_MASK;
 }
 
 DEFINE_POOL_SERIALIZE(BVHNode, BVHNode)
@@ -279,8 +281,9 @@ static void DBVHInternalBalanceNode(struct BVH *bvh, const u32 node)
 	nodes[node].bbox = BboxUnion(nodes[left].bbox, nodes[right].bbox);
 }
 
-u32 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const struct aabb *bbox)
+u32 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 filtered_by, const struct aabb *bbox)
 {
+    ds_Assert(filtered_by < POOL_INDEX_MASK);
     struct slot leaf = ds_PoolAdd(bvh->pool);
     struct slot internal = { .address = NULL, .index = U32_MAX };
 	if (bvh->bt.root == BT_INDEX_NULL)
@@ -291,6 +294,7 @@ u32 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const struct aa
 		/* Store external id's in bt_child[0] of leaves */
 		nodes[leaf.index].bt_child[0] = shape;
 		nodes[leaf.index].bt_child[1] = body;
+		nodes[leaf.index].pool_slot = filtered_by;
 		nodes[leaf.index].bbox = *bbox;
 	}
 	else
@@ -301,6 +305,7 @@ u32 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const struct aa
 		nodes[leaf.index].bt_parent = BT_LEAF_MASK | internal.index;
 		nodes[leaf.index].bt_child[0] = shape;
 		nodes[leaf.index].bt_child[1] = body;
+		nodes[leaf.index].pool_slot = filtered_by;
         bvh->bt.count += 2;
 
 		/**
@@ -457,7 +462,7 @@ void DBVHRemove(struct BVH *bvh, const u32 index)
 	}
 }
 
-ds_Array(u32) BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox)
+ds_Array(u32) BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 filter)
 {
     if (BTLeafCount(bvh->bt) < 1) { return (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX }; }
 	const struct BVHNode *nodes = bvh->pool.buf;
@@ -485,6 +490,11 @@ ds_Array(u32) BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aa
         const struct BVHNode *n = nodes + node_stack[ sc ];
         if (BTLeafCheck(n))
         {
+            if (n->pool_slot & filter)
+            {
+                continue;
+            }
+
             if (query.length == mem_arr.len)
             {
 				LogString(T_PHYSICS, S_FATAL, "out-of-memory in query set, increase arena size!");		
@@ -520,7 +530,7 @@ ds_Array(u32) BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aa
     return query;
 }
 
-ds_Array(u32) BVHQueryAndFilterOnBody(struct arena *mem, const struct BVH *bvh, const struct BVHNode *node, const struct ds_BitSet *dirty)
+ds_Array(u32) DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, const struct BVHNode *node, const struct ds_BitSet *dirty, const u32 filter)
 {
 	if (BTLeafCount(bvh->bt) < 1) { return (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX }; }
 	const struct BVHNode *nodes = bvh->pool.buf;
@@ -549,6 +559,11 @@ ds_Array(u32) BVHQueryAndFilterOnBody(struct arena *mem, const struct BVH *bvh, 
         /* bt_child[1] == ds_Body index */
         if (BTLeafCheck(n))
         {
+            if (n->pool_slot & filter)
+            {
+                continue;
+            }
+
             if (node->bt_child[1] < n->bt_child[1] || (node->bt_child[1] != n->bt_child[1] && !ds_BitSetGet(dirty, n->bt_child[0])))
             {
                 if (query.length == mem_arr.len)

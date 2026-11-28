@@ -448,6 +448,11 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
             continue;
         }
 
+        /* a shape's leaf names it and its body, and is filtered by the shape's sensor bit */
+        const struct BVHNode *leaf = pipeline->bvh[ ds_ShapeMotion(shape) ].pool.buf + shape->proxy;
+        ds_Assert(leaf->bt_child[0] == i);
+        ds_Assert(leaf->bt_child[1] == shape->body);
+        ds_Assert(leaf->pool_slot == ds_ShapeSensorCheck(shape));
         if (ds_ShapeSensorCheck(shape))
         {
             const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + shape->sensor;
@@ -546,10 +551,17 @@ u32 ds_BroadJobPhaseDispatch(const ds_JobId job)
 
                 memset(query + si, 0, sizeof(struct ds_ProxyQuery));
 
+                /* a sensor whose proxy moved asks for no pairs */
+                if (ds_ShapeSensorCheck(shape))
+                {
+                    ArenaPopRecord(tmp);
+                    continue;
+                }
+
                 /* a kinematic shape pairs with dynamic shapes only; a dirty one reports the pair itself */
                 if (ds_ShapeMotion(shape) == DS_MOTION_KINEMATIC)
                 {
-                    const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + DS_MOTION_DYNAMIC, &node->bbox);
+                    const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + DS_MOTION_DYNAMIC, &node->bbox, DS_SHAPE_SENSOR);
                     query[si].query[DS_MOTION_DYNAMIC] = ArenaPushPacked(frame, hits.length*sizeof(u32));
                     for (u32 qi = 0; qi < hits.length; ++qi)
                     {
@@ -568,8 +580,8 @@ u32 ds_BroadJobPhaseDispatch(const ds_JobId job)
                     for (u32 m = 0; m < 3; ++m)
                     {
                         const ds_Array(u32) hits = (m == DS_MOTION_DYNAMIC) 
-                                                 ? BVHQueryAndFilterOnBody(tmp, pipeline->bvh + m, node, dirty) 
-                                                 : BVHQuery(tmp, pipeline->bvh + m, &node->bbox);
+                                                 ? DBVHQueryOnGreaterBody(tmp, pipeline->bvh + m, node, dirty, DS_SHAPE_SENSOR) 
+                                                 : BVHQuery(tmp, pipeline->bvh + m, &node->bbox, DS_SHAPE_SENSOR);
                         query[si].query[m] = ArenaPushPacked(frame, hits.length*sizeof(u32));
                         for (u32 qi = 0; qi < hits.length; ++qi)
                         {
@@ -1670,7 +1682,7 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
                             struct ds_Shape *shape = pipeline->shape_pool.buf + dirty->shape;
                             struct BVH *bvh = pipeline->bvh + ds_ShapeMotion(shape);
                     	    DBVHRemove(bvh, shape->proxy);
-                    	    shape->proxy = DBVHInsert(bvh, shape->body, dirty->shape, &dirty->bbox);
+                    	    shape->proxy = DBVHInsert(bvh, shape->body, dirty->shape, ds_ShapeSensorCheck(shape), &dirty->bbox);
                             ProfZoneEnd;
                         }
                     }
@@ -1704,7 +1716,7 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
                         if (dirty->reinsert)
                         {
                     	    DBVHRemove(&pipeline->bvh[DS_MOTION_KINEMATIC], shape->proxy);
-                    	    shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_KINEMATIC], shape->body, dirty->shape, &dirty->bbox);
+                    	    shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_KINEMATIC], shape->body, dirty->shape, ds_ShapeSensorCheck(shape), &dirty->bbox);
                         }
                     }
                 }

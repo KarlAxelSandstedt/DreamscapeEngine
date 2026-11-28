@@ -214,7 +214,7 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
             for (u32 m = 0; m < 3; ++m)
             {
                 ArenaPushRecord(tmp);
-                const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + m, box);
+                const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + m, box, 0);
                 for (u32 h = 0; h < hits.length; ++h)
                 {
                     const u32 vi = hits.buf[h];

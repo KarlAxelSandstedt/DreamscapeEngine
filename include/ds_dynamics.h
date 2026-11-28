@@ -832,9 +832,9 @@ struct ds_Contact
 DEFINE_POOL(ds_Contact);
 
 /*
- * Add the contact with the given unique key and return its slot. If the shapes' bodies may not collide
- * (ds_BodyPairMayCollide) or one of the shapes is a sensor, nothing is added and the empty slot (U32_MAX, NULL)
- * is returned.
+ * Add the contact with the given unique key and return its slot; neither shape is a sensor. If the shapes'
+ * bodies may not collide (ds_BodyPairMayCollide), nothing is added and the empty slot (U32_MAX, NULL) is
+ * returned.
  */
 struct slot ds_ContactTryAdd(struct ds_Dynamics *pipeline, const struct ds_ContactKey key);
 /* 

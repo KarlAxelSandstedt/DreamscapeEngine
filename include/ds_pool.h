@@ -39,7 +39,8 @@ that is fatal.
 
 ::: Usage and Documentation :::
 
-struct Type contains POOL_NODE (its pool_slot field belongs to the pool). DEFINE_POOL(Type) defines the
+struct Type contains POOL_NODE. Its pool_slot field belongs to the pool, except while the slot is allocated:
+then it is the owner's, for any value < POOL_INDEX_MASK (0 after ds_PoolAdd). DEFINE_POOL(Type) defines the
 pool type ds_Pool(Type) (once, where Type is declared); the macros below work on any pool type.
 
     struct node { POOL_NODE; ... };
@@ -70,7 +71,7 @@ than once):
     void            ds_PoolFlush(pool)
 
     // Allocate a slot and return { address, index }: the most recently removed slot, else the next unused
-    // one. Its contents are uninitialized (pool_slot aside). Full and not growable: { NULL, POOL_NULL }.
+    // one. Its contents are uninitialized (pool_slot aside: 0). Full and not growable: { NULL, POOL_NULL }.
     struct slot     ds_PoolAdd(pool)
 
     // Remove an allocated slot, by index or by address.
@@ -83,7 +84,7 @@ than once):
     // 1 if the slot at ptr (in buf[0, count_max)) is allocated.
     u32             ds_PoolSlotAllocated(ptr)
 
-    // WARNING: Platform-dependent.
+    // WARNING: Platform-dependent. An allocated slot's pool_slot is not kept: 0 after ds_PoolTryDeserialize.
     // Bytes ds_PoolSerialize writes.
     u64             ds_PoolSerializeSize(pool)
 
@@ -100,7 +101,8 @@ than once):
     // T##PoolTryDeserialize(mem, ss, pool, growable) (as the three above, pool a pointer) over the element
     // functions ELEM##SerializeSize(const struct T *), ELEM##Serialize(ss, const struct T *) and
     // ELEM##TryDeserialize(ss, struct T *) (1 on success): the counts and the free list little-endian,
-    // then every allocated slot as its index and element.
+    // then every allocated slot as its index and element. ELEM##TryDeserialize gets the slot with pool_slot 0
+    // and may set it (< POOL_INDEX_MASK).
     DEFINE_POOL_SERIALIZE(T, ELEM)
 
 ::: Stub slot and serialized format :::
@@ -274,11 +276,11 @@ static u32 T##PoolTryDeserialize(struct arena *mem, struct SS *ss, ds_Pool(T) *p
 			goto failure;                                                                               \
 		}                                                                                               \
 		UnpoisonAddress(pool->buf + index, sizeof(pool->buf[0]));                                       \
+		pool->buf[index].pool_slot = 0;                                                                 \
 		if (!ELEM##TryDeserialize(ss, pool->buf + index))                                               \
 		{                                                                                               \
 			goto failure;                                                                               \
 		}                                                                                               \
-		pool->buf[index].pool_slot = 0;                                                                 \
 	}                                                                                                   \
 	pool->count = count;                                                                                \
 	pool->count_max = count_max;                                                                        \

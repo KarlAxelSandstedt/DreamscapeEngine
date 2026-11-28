@@ -59,8 +59,8 @@ static u32 BVHTestQueriesAgree(struct arena *mem, const struct BVH *bvh, const s
     const u32 q_dirty = (filter) ? ds_BitSetGet(dirty, q) : 0;
     if (filter) { ds_BitSetSet(dirty, q, 1); }
     const ds_Array(u32) set = (filter)
-        ? BVHQueryAndFilterOnBody(mem, bvh, &probe, dirty)
-        : BVHQuery(mem, bvh, &probe.bbox);
+        ? DBVHQueryOnGreaterBody(mem, bvh, &probe, dirty, 0)
+        : BVHQuery(mem, bvh, &probe.bbox, 0);
 
     u8 found[BVH_TEST_LEAF_MAX] = { 0 };
     u32 ok = 1;
@@ -100,7 +100,7 @@ struct test_Output DBVHQueryTest(struct test_Environment *env)
     {
         leaf[i].box = BVHTestRandomBox(10.0f, (i % 8 == 0) ? 4.0f : 0.5f);
         leaf[i].body = (u32) RngU64Range(0, 63);	/* several shapes per body */
-        leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, &leaf[i].box);
+        leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, 0, &leaf[i].box);
     }
     BVHValidate(&bvh);
     /* about half the shapes dirty: the filter's one-sided reports are exercised both ways */
@@ -146,7 +146,7 @@ struct test_Output DBVHQueryTest(struct test_Environment *env)
         if (leaf[i].node == BT_INDEX_NULL)
         {
             leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
-            leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, &leaf[i].box);
+            leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, 0, &leaf[i].box);
         }
     }
     BVHValidate(&bvh);
@@ -168,7 +168,7 @@ struct test_Output DBVHQueryTest(struct test_Environment *env)
     }
     TEST_NOT_ZERO(bvh.bt.root == BT_INDEX_NULL && BTLeafCount(bvh.bt) == 0);
     TEST_NOT_ZERO(BVHTestQueriesAgree(env->mem_1, &bvh, leaf, count, 0, 0, NULL));
-    leaf[0].node = DBVHInsert(&bvh, leaf[0].body, 0, &leaf[0].box);
+    leaf[0].node = DBVHInsert(&bvh, leaf[0].body, 0, 0, &leaf[0].box);
     BVHValidate(&bvh);
     TEST_NOT_ZERO(BTLeafCount(bvh.bt) == 1 && BVHTestQueriesAgree(env->mem_1, &bvh, leaf, count, 0, 0, NULL));
 
@@ -176,6 +176,178 @@ struct test_Output DBVHQueryTest(struct test_Environment *env)
     TEST_NOT_ZERO(bvh.bt.root == BT_INDEX_NULL);
     BVHFree(&bvh);
     ds_BitSetDealloc(&dirty);
+
+    return output;
+}
+
+#define BVH_TEST_FILTER_A   ((u32) 1 << 0)
+#define BVH_TEST_FILTER_B   ((u32) 1 << 30)     /* the highest bit a leaf can hold */
+
+/*
+One pass of DBVHFilterTest. Every leaf in the tree holds its shape index, its body index and its filtered_by
+(bt_child[0], bt_child[1], pool_slot). For every leaf q in the tree and each of the four filters over
+BVH_TEST_FILTER_A and BVH_TEST_FILTER_B, as a set against brute force over the leaves: BVHQuery (mode 0) returns
+the leaves whose box overlaps q's and whose filtered_by shares no bit with the filter; DBVHQueryOnGreaterBody
+(mode 1) returns those of them its body rule allows (q's dirty bit set for the query).
+*/
+static u32 BVHTestFilterPass(struct arena *mem, const struct BVH *bvh, const struct BVHTestLeaf *leaf, const u32 *filtered_by, const u32 count, struct ds_BitSet *dirty)
+{
+    const u32 filter_set[4] = { 0, BVH_TEST_FILTER_A, BVH_TEST_FILTER_B, BVH_TEST_FILTER_A | BVH_TEST_FILTER_B };
+    u32 ok = 1;
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (leaf[i].node == BT_INDEX_NULL)
+        {
+            continue;
+        }
+
+        const struct BVHNode *node = bvh->pool.buf + leaf[i].node;
+        if (node->bt_child[0] != i || node->bt_child[1] != leaf[i].body || node->pool_slot != filtered_by[i])
+        {
+            fprintf(stderr, "leaf %u holds (%u, %u, %08x), expected (%u, %u, %08x)\n", i, node->bt_child[0], node->bt_child[1], node->pool_slot, i, leaf[i].body, filtered_by[i]);
+            ok = 0;
+        }
+    }
+
+    for (u32 q = 0; q < count; ++q)
+    {
+        if (leaf[q].node == BT_INDEX_NULL)
+        {
+            continue;
+        }
+
+        const struct BVHNode probe = { .bbox = leaf[q].box, .bt_child = { q, leaf[q].body } };
+        const u32 q_dirty = ds_BitSetGet(dirty, q);
+        ds_BitSetSet(dirty, q, 1);
+        for (u32 k = 0; k < 8; ++k)
+        {
+            const u32 filter = filter_set[k / 2];
+            const u32 mode = k % 2;
+            ArenaPushRecord(mem);
+            ds_Array(u32) set;
+            if (mode == 1)
+            {
+                set = DBVHQueryOnGreaterBody(mem, bvh, &probe, dirty, filter);
+            }
+            else
+            {
+                set = BVHQuery(mem, bvh, &probe.bbox, filter);
+            }
+
+            u8 found[BVH_TEST_LEAF_MAX] = { 0 };
+            for (u32 i = 0; i < set.length; ++i)
+            {
+                if (set.buf[i] >= count || found[set.buf[i]])
+                {
+                    fprintf(stderr, "query %u (filter %08x, mode %u): shape %u out of range or returned twice\n", q, filter, mode, set.buf[i]);
+                    ok = 0;
+                    break;
+                }
+
+                found[set.buf[i]] = 1;
+            }
+
+            for (u32 i = 0; i < count; ++i)
+            {
+                u32 expected = (leaf[i].node != BT_INDEX_NULL) && AabbTest(&leaf[q].box, &leaf[i].box);
+                if (filtered_by[i] & filter)
+                {
+                    expected = 0;
+                }
+
+                if (mode == 1 && !(leaf[q].body < leaf[i].body || (leaf[q].body != leaf[i].body && !ds_BitSetGet(dirty, i))))
+                {
+                    expected = 0;
+                }
+
+                if (expected != found[i])
+                {
+                    fprintf(stderr, "query %u (filter %08x, mode %u): shape %u (filtered by %08x) %s, expected %s\n", q, filter, mode, i, filtered_by[i], found[i] ? "returned" : "missing", expected ? "returned" : "absent");
+                    ok = 0;
+                }
+            }
+            ArenaPopRecord(mem);
+        }
+        ds_BitSetSet(dirty, q, q_dirty);
+    }
+
+    return ok;
+}
+
+/*
+Leaf filters (DBVHInsert's filtered_by against the queries' filter): random leaves filtered by nothing, by
+BVH_TEST_FILTER_A, by BVH_TEST_FILTER_B or by both, about half the shapes dirty. BVHTestFilterPass holds after the
+inserts, after every other leaf is removed, after those are inserted again, moved, with their filtered_by, and on
+a copy of the tree read back from its serialization.
+*/
+struct test_Output DBVHFilterTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    const u32 filtered_by_set[4] = { 0, BVH_TEST_FILTER_A, BVH_TEST_FILTER_B, BVH_TEST_FILTER_A | BVH_TEST_FILTER_B };
+    struct BVH bvh = DBVHAlloc(NULL, 16, GROWABLE);
+    struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
+    u32 filtered_by[BVH_TEST_LEAF_MAX];
+    const u32 count = BVH_TEST_LEAF_MAX;
+    struct ds_BitSet dirty = ds_BitSetAlloc(NULL, count, 0, NOT_GROWABLE);
+    for (u32 i = 0; i < count; ++i)
+    {
+        f32 size_max = 0.5f;
+        if (i % 8 == 0)
+        {
+            size_max = 4.0f;
+        }
+
+        leaf[i].box = BVHTestRandomBox(10.0f, size_max);
+        leaf[i].body = (u32) RngU64Range(0, 63);
+        filtered_by[i] = filtered_by_set[i % 4];
+        leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, filtered_by[i], &leaf[i].box);
+        const u32 bit = (u32) RngU64Range(0, 1);
+        ds_BitSetSet(&dirty, i, bit);
+    }
+    BVHValidate(&bvh);
+    u32 ok = (BTLeafCount(bvh.bt) == count) && BVHTestFilterPass(env->mem_1, &bvh, leaf, filtered_by, count, &dirty);
+
+    for (u32 k = 0; k < count; k += 2)
+    {
+        const u32 i = (k * 37) % count;
+        if (leaf[i].node != BT_INDEX_NULL)
+        {
+            DBVHRemove(&bvh, leaf[i].node);
+            leaf[i].node = BT_INDEX_NULL;
+        }
+    }
+    BVHValidate(&bvh);
+    ok = ok && BVHTestFilterPass(env->mem_1, &bvh, leaf, filtered_by, count, &dirty);
+
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (leaf[i].node == BT_INDEX_NULL)
+        {
+            leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
+            leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, filtered_by[i], &leaf[i].box);
+        }
+    }
+    BVHValidate(&bvh);
+    ok = ok && (BTLeafCount(bvh.bt) == count) && BVHTestFilterPass(env->mem_1, &bvh, leaf, filtered_by, count, &dirty);
+
+    const u64 size = BVHSerializeSize(&bvh);
+    u8 *buf = ArenaPush(env->mem_1, size);
+    struct SS out = SSBuffered(buf, size);
+    BVHSerialize(&out, &bvh);
+    struct SS in = SSBuffered(buf, size);
+    struct BVH copy;
+    const u32 read = BVHTryDeserialize(NULL, &in, &copy, GROWABLE);
+    if (read)
+    {
+        BVHValidate(&copy);
+        ok = ok && BVHTestFilterPass(env->mem_1, &copy, leaf, filtered_by, count, &dirty);
+        BVHFree(&copy);
+    }
+
+    BVHFree(&bvh);
+    ds_BitSetDealloc(&dirty);
+    TEST_TRUE(ok && read);
 
     return output;
 }
@@ -192,7 +364,7 @@ struct test_Output DBVHSerializeTest(struct test_Environment *env)
     {
         leaf[i].box = BVHTestRandomBox(5.0f, 1.0f);
         leaf[i].body = i / 2;
-        leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, &leaf[i].box);
+        leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, 0, &leaf[i].box);
     }
     struct ds_BitSet dirty = ds_BitSetAlloc(NULL, count, 0, NOT_GROWABLE);
     for (u32 i = 0; i < count; ++i)
@@ -236,7 +408,7 @@ struct test_Output DBVHSerializeTest(struct test_Environment *env)
     leaf[3].node = BT_INDEX_NULL;
     BVHValidate(&copy);
     TEST_NOT_ZERO(BVHTestQueriesAgree(env->mem_1, &copy, leaf, count, 5, 0, NULL));
-    leaf[3].node = DBVHInsert(&copy, leaf[3].body, 3, &leaf[3].box);
+    leaf[3].node = DBVHInsert(&copy, leaf[3].body, 3, 0, &leaf[3].box);
     BVHValidate(&copy);
 
     /* a truncated stream fails and leaves nothing behind */
@@ -406,6 +578,7 @@ struct test_Output MeshQueryTest(struct test_Environment *env)
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
 {
     DBVHQueryTest,
+    DBVHFilterTest,
     DBVHSerializeTest,
     MeshTest,
     MeshQueryTest,

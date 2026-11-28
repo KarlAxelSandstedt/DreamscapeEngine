@@ -117,7 +117,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
             bbox_proxy.max = V3AddConstant(bbox_proxy.max, shape->margin);
         }
 
-        shape->proxy = DBVHInsert(pipeline->bvh + ds_ShapeMotion(shape), shape->body, shape_slot.index, &bbox_proxy);
+        shape->proxy = DBVHInsert(pipeline->bvh + ds_ShapeMotion(shape), shape->body, shape_slot.index, ds_ShapeSensorCheck(shape), &bbox_proxy);
         return shape->id;
     }
 
@@ -128,7 +128,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 		bbox_proxy.max = V3AddConstant(bbox_proxy.max, shape->margin);
         ds_BitSetSet(&pipeline->shape_dynamic_usage_set, shape_slot.index, 1);
         ds_BitSetSet(&pipeline->shape_dirty_set, shape_slot.index, 1);
-        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_DYNAMIC], shape->body, shape_slot.index, &bbox_proxy);
+        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_DYNAMIC], shape->body, shape_slot.index, ds_ShapeSensorCheck(shape), &bbox_proxy);
     }
     else if (ds_BodyKinematicCheck(body))
     {
@@ -136,24 +136,21 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 		bbox_proxy.min = V3AddConstant(bbox_proxy.min, -shape->margin);
 		bbox_proxy.max = V3AddConstant(bbox_proxy.max, shape->margin);
         ds_BitSetSet(&pipeline->shape_dirty_set, shape_slot.index, 1);
-        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_KINEMATIC], shape->body, shape_slot.index, &bbox_proxy);
+        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_KINEMATIC], shape->body, shape_slot.index, ds_ShapeSensorCheck(shape), &bbox_proxy);
     }
     else
     {
-        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_STATIC], shape->body, shape_slot.index, &bbox_proxy);
+        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_STATIC], shape->body, shape_slot.index, ds_ShapeSensorCheck(shape), &bbox_proxy);
 
         /* static shapes never query the broadphase: pair the overlapping dynamic shapes here */
         struct arena *tmp = ArenaPushScratch();
         const struct BVHNode *node = pipeline->bvh[DS_MOTION_STATIC].pool.buf + shape->proxy;
-        const ds_Array(u32) overlap = BVHQuery(tmp, &pipeline->bvh[DS_MOTION_DYNAMIC], &node->bbox);
+        const ds_Array(u32) overlap = BVHQuery(tmp, &pipeline->bvh[DS_MOTION_DYNAMIC], &node->bbox, DS_SHAPE_SENSOR);
         for (u32 i = 0; i < overlap.length; ++i)
         {
             const struct ds_Shape *neighbour = pipeline->shape_pool.buf + overlap.buf[i];
-            if (!ds_ShapeSensorCheck(neighbour))
-            {
-                ds_SolverSetWakeUp(pipeline, pipeline->body_pool.buf[ neighbour->body ].set);
-                ds_ContactTryAdd(pipeline, ds_ContactKeyCanonical(shape_slot.index, overlap.buf[i]));
-            }
+            ds_SolverSetWakeUp(pipeline, pipeline->body_pool.buf[ neighbour->body ].set);
+            ds_ContactTryAdd(pipeline, ds_ContactKeyCanonical(shape_slot.index, overlap.buf[i]));
         }
         ArenaPopScratch();
     }

@@ -325,15 +325,10 @@ void ds_BodyCCDStatic(struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pi
         AabbTranslateOutward(&box1, &local1, t_shape1.position);
 
         const struct aabb swept = BboxUnion(box0, box1);
-        const ds_Array(u32) query = BVHQuery(tmp, &pipeline->bvh[DS_MOTION_STATIC], &swept);
+        const ds_Array(u32) query = BVHQuery(tmp, &pipeline->bvh[DS_MOTION_STATIC], &swept, DS_SHAPE_SENSOR);
         for (u32 j = 0; j < query.length; ++j)
         {
             const struct ds_Shape *s_static = pipeline->shape_pool.buf + query.buf[j];
-            if (ds_ShapeSensorCheck(s_static))
-            {
-                continue;
-            }
-
             const struct c_Shape *cs_static = c_ShapeDBShape(pipeline->external->cshape_db, s_static->cshape_handle);
             const struct ds_Body *b_static = pipeline->body_pool.buf + s_static->body;
             const struct ds_BodySim *sim_static = pipeline->solver_set_pool.buf[b_static->set].body_sim_pool.buf + b_static->sim;

@@ -2512,6 +2512,146 @@ static struct test_Output DynamicsSensorSleepTest(struct test_Environment *env)
 	return output;
 }
 
+#define SENSOR_SWEEP_TEST_BOXES  8
+#define SENSOR_SWEEP_TEST_TICKS  620
+#define SENSOR_SWEEP_TEST_LATE   300    /* the boxes sleep well before */
+
+struct sensor_TestSweep
+{
+    u64 digest;                 /* the boxes' poses after every tick                        */
+    u32 seen_count;             /* boxes that had a pair with the sensor at some tick       */
+    u32 pair_max;               /* most sensor shape pairs after any tick                   */
+    u32 pair_end;               /* sensor shape pairs after the last tick                   */
+    u32 contact_max;            /* most contacts in use after any tick                      */
+    u32 sensor_contact_ticks;   /* ticks the sensor shape had a contact                     */
+    u32 awake_last;             /* last tick with a box awake                               */
+};
+
+/*
+ * DynamicsSensorSweepTest's scene, with or without its sensor: SENSOR_SWEEP_TEST_BOXES dynamic detectable boxes
+ * (half width 0.25), 2 m apart along x, dropped from 1 m onto a static floor slab; a kinematic body whose only
+ * shape is a sensor box of half width 1 moves along the row at 2 m/s, low enough to overlap the floor and the
+ * resting boxes. While the boxes fall the dynamic tree is rebuilt every tick; once they rest only the sensor's
+ * proxy moves. The sensor's body is added last, so the other indices are the same with and without it.
+ */
+static struct sensor_TestSweep SensorSweepTestRun(const u32 with_sensor)
+{
+    struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    struct sensor_TestSweep result = { .digest = 0xcbf29ce484222325ull };
+
+    const struct c_Shape floor_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(12.0f, 0.5f, 4.0f)) };
+    const struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.25f, 0.25f, 0.25f)) };
+    const struct c_Shape zone_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(1.0f, 1.0f, 1.0f)) };
+    const struct ds_ShapePrefab floor_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sweep_floor"), &floor_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
+    const struct ds_ShapePrefab box_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sweep_box"), &box_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR_DETECTABLE };
+    const struct ds_ShapePrefab zone_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sweep_zone"), &zone_src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .flags = DS_SHAPE_SENSOR };
+    const v3 centre = V3Zero();
+
+    ds_ShapeId floor_shape;
+    ds_ShapeId box_shape[SENSOR_SWEEP_TEST_BOXES];
+    ds_BodyId box[SENSOR_SWEEP_TEST_BOXES];
+    ds_ShapeId sensor_shape = ds_ShapeIdNull();
+    u32 sensor = U32_MAX;
+    SensorPhaseTestBodyAdd(&floor_shape, &pipeline, DS_MOTION_STATIC, &floor_prefab, V3(8.0f, -0.5f, 0.0f), &centre, 1);
+    for (u32 i = 0; i < SENSOR_SWEEP_TEST_BOXES; ++i)
+    {
+        box[i] = SensorPhaseTestBodyAdd(box_shape + i, &pipeline, DS_MOTION_DYNAMIC, &box_prefab, V3(2.0f * (f32) (i + 1), 1.25f, 0.0f), &centre, 1);
+    }
+
+    if (with_sensor)
+    {
+        const ds_BodyId sweeper = SensorPhaseTestBodyAdd(&sensor_shape, &pipeline, DS_MOTION_KINEMATIC, &zone_prefab, V3(-2.0f, 0.75f, 0.0f), &centre, 1);
+        ds_BodyVelocitySet(&pipeline, sweeper, V3(2.0f, 0.0f, 0.0f), V3Zero());
+        sensor = ds_SensorLookup(&pipeline, sensor_shape).index;
+    }
+
+    u32 seen[SENSOR_SWEEP_TEST_BOXES] = { 0 };
+    for (u32 t = 1; t <= SENSOR_SWEEP_TEST_TICKS; ++t)
+    {
+        SnapshotTestTick(&pipeline);
+        result.contact_max = U32Max(result.contact_max, pipeline.contact_pool.count);
+        for (u32 i = 0; i < SENSOR_SWEEP_TEST_BOXES; ++i)
+        {
+            result.digest = SensorPassTestPoseDigest(result.digest, &pipeline, box[i]);
+            const struct ds_Body *body = ds_BodyLookup(&pipeline, box[i]).address;
+            if (body->set == SOLVER_SET_ACTIVE)
+            {
+                result.awake_last = t;
+            }
+
+            if (with_sensor && ds_SensorShapePairLookup(&pipeline, ds_SensorPairKeyInit(sensor, box_shape[i].val)).address)
+            {
+                seen[i] = 1;
+            }
+        }
+
+        if (with_sensor)
+        {
+            const struct ds_Shape *shape = ds_ShapeLookup(&pipeline, sensor_shape).address;
+            if (!shape || shape->contact_list.count)
+            {
+                result.sensor_contact_ticks += 1;
+            }
+
+            result.pair_max = U32Max(result.pair_max, pipeline.sensor_shape_pair_pool.count);
+        }
+    }
+
+    result.pair_end = pipeline.sensor_shape_pair_pool.count;
+    for (u32 i = 0; i < SENSOR_SWEEP_TEST_BOXES; ++i)
+    {
+        result.seen_count += seen[i];
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return result;
+}
+
+/*
+ * A moving sensor (SensorSweepTestRun): its proxy is put back in its tree again and again, in ticks with a
+ * rebuild of the dynamic tree and in ticks without. Checked: every box gets a pair as the sensor passes, at most
+ * two at a time, none at the end; the sensor shape never has a contact and the contacts are the boxes' with the
+ * floor; the boxes' poses over the run are bit for bit those of the run without the sensor, and they fall asleep
+ * at the same tick and stay asleep while the sensor passes over them.
+ */
+static struct test_Output DynamicsSensorSweepTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    const struct sensor_TestSweep with = SensorSweepTestRun(1);
+    const struct sensor_TestSweep without = SensorSweepTestRun(0);
+    u32 success = 1;
+    if (with.seen_count != SENSOR_SWEEP_TEST_BOXES || with.pair_max == 0 || with.pair_max > 2 || with.pair_end != 0)
+    {
+        fprintf(stdout, "    %u of %u boxes had a pair; at most %u pairs at a time (1 or 2 expected), %u at the end\n", with.seen_count, SENSOR_SWEEP_TEST_BOXES, with.pair_max, with.pair_end);
+        success = 0;
+    }
+
+    if (with.sensor_contact_ticks || with.contact_max != SENSOR_SWEEP_TEST_BOXES || without.contact_max != SENSOR_SWEEP_TEST_BOXES)
+    {
+        fprintf(stdout, "    the sensor shape had a contact after %u ticks; at most %u contacts with it, %u without (%u expected)\n", with.sensor_contact_ticks, with.contact_max, without.contact_max, SENSOR_SWEEP_TEST_BOXES);
+        success = 0;
+    }
+
+    if (with.digest != without.digest || with.awake_last != without.awake_last || with.awake_last == 0 || with.awake_last >= SENSOR_SWEEP_TEST_LATE)
+    {
+        fprintf(stdout, "    pose digest %016llx with the sensor, %016llx without; the last box slept after tick %u and %u (the same, before %u, expected)\n", (unsigned long long) with.digest, (unsigned long long) without.digest, with.awake_last, without.awake_last, SENSOR_SWEEP_TEST_LATE);
+        success = 0;
+    }
+
+    TEST_TRUE(success);
+
+	return output;
+}
+
 #define SNAPSHOT_CACHE_TEST_BOXES       2       /* per side */
 #define SNAPSHOT_CACHE_TEST_SLEEP_TICKS 600     /* the boxes fall asleep well before */
 #define SNAPSHOT_CACHE_TEST_MAX         1       /* the lowered cache_count_max */
@@ -8033,6 +8173,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsSensorPassTest,
     DynamicsSensorMassTest,
     DynamicsSensorSleepTest,
+    DynamicsSensorSweepTest,
     DynamicsSnapshotCacheMaxTest,
     DynamicsMeshArrayStatsTest,
     DynamicsShapeTest,
