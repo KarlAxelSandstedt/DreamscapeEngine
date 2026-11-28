@@ -1128,19 +1128,15 @@ struct dcel DcelConvexHull(struct arena *mem, const v3 *v, const u32 v_count)
 	 */
 	const u32 edge_count_upper_bound = 6*v_count - 12;
 	const u32 face_count_upper_bound = 2*v_count - 4;
-	struct ddcel ddcel =
-	{
-		.v = v,
-		.v_count = v_count,
-		.cv = ArenaPush(tmp1, v_count * sizeof(struct conflictVertex)),
-		.hv = ArenaPush(tmp1, v_count * sizeof(struct horizionVertex)),
-		.visible = ArenaPush(tmp1, face_count_upper_bound * sizeof(u32)),
-		.cone = ArenaPush(tmp1, edge_count_upper_bound * sizeof(u32)),
-		.cand = ArenaPush(tmp1, v_count * sizeof(u32)),
-	};
-	const u32 pools = ds_PoolAlloc(tmp1, ddcel.face_pool, face_count_upper_bound, NOT_GROWABLE)
-		& ds_PoolAlloc(tmp1, ddcel.edge_pool, edge_count_upper_bound, NOT_GROWABLE)
-		& ds_PoolAlloc(tmp2, ddcel.ce_pool, (u32) ((tmp2->mem_size - DS_CACHE_LINE) / sizeof(struct conflictEdge))-1, NOT_GROWABLE);
+	struct ddcel ddcel = { .v = v, .v_count = v_count };
+	ddcel.cv = ArenaPush(tmp1, v_count * sizeof(struct conflictVertex));
+	ddcel.hv = ArenaPush(tmp1, v_count * sizeof(struct horizionVertex));
+	ddcel.visible = ArenaPush(tmp1, face_count_upper_bound * sizeof(u32));
+	ddcel.cone = ArenaPush(tmp1, edge_count_upper_bound * sizeof(u32));
+	ddcel.cand = ArenaPush(tmp1, v_count * sizeof(u32));
+	u32 pools = ds_PoolAlloc(tmp1, ddcel.face_pool, face_count_upper_bound, NOT_GROWABLE);
+	pools &= ds_PoolAlloc(tmp1, ddcel.edge_pool, edge_count_upper_bound, NOT_GROWABLE);
+	pools &= ds_PoolAlloc(tmp2, ddcel.ce_pool, (u32) ((tmp2->mem_size - DS_CACHE_LINE) / sizeof(struct conflictEdge))-1, NOT_GROWABLE);
 
 	ddcel.tmp1 = *ArenaPushScratch();
 	if (!pools || !ddcel.cv || !ddcel.hv

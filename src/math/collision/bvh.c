@@ -29,13 +29,10 @@
 struct BVH DBVHAlloc(struct arena *mem, const u32 initial_length, const u32 growable)
 {
 	ds_Assert(!mem || !growable);
-	struct BVH bvh =
-	{
-        .leaf_set = ds_BitSetAlloc(mem, initial_length, 0, growable),
-        .internal_set = ds_BitSetAlloc(mem, initial_length, 0, growable),
-		.cost_queue = MQAAlloc(NULL, COST_QUEUE_INITIAL_COUNT, growable),
-		.heap_allocated = !mem,
-	};
+	struct BVH bvh = { .heap_allocated = !mem };
+	bvh.leaf_set = ds_BitSetAlloc(mem, initial_length, 0, growable);
+	bvh.internal_set = ds_BitSetAlloc(mem, initial_length, 0, growable);
+	bvh.cost_queue = MQAAlloc(NULL, COST_QUEUE_INITIAL_COUNT, growable);
 	ds_PoolAlloc(mem, bvh.pool, initial_length, growable);
 
     BTFlush(bvh.bt);

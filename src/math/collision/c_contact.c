@@ -933,11 +933,9 @@ static void PolygonCcwClipNegativeFaceAndProject(struct arena *mem, sat_FeatureI
 	const struct dcelFace *inc_face = h[b_v]->f + f[b_v];
 
     const u32 count = 2*inc_face->count + ref_face->count;
-    struct PolygonClipPoint *poly[2] =
-    {
-        ArenaPush(mem, count*sizeof(struct PolygonClipPoint)),
-        ArenaPush(mem, count*sizeof(struct PolygonClipPoint)),
-    };
+    struct PolygonClipPoint *poly[2];
+    poly[0] = ArenaPush(mem, count*sizeof(struct PolygonClipPoint));
+    poly[1] = ArenaPush(mem, count*sizeof(struct PolygonClipPoint));
     u32 poly_count[2] = { 0, 0 };
 	v3 *ref_v = ArenaPush(mem, ref_face->count * sizeof(v3));
 	*cp = ArenaPush(mem, count*sizeof(v3));
