@@ -326,8 +326,7 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
             const struct ds_Shape *shape = pipeline->shape_pool.buf + sensor->shape;
             const struct aabb *box = &pipeline->bvh[ ds_ShapeMotion(shape) ].pool.buf[shape->proxy].bbox;
             //TODO no mesh against mesh overlap test: a mesh sensor filters the meshes out
-            const u32 concave = shape->pool_flags & DS_CONCAVE;
-            const u32 filter = DS_SHAPE_SENSOR | DS_SHAPE_SENSOR_UNDETECTABLE | concave;
+            const u32 filter = DS_SHAPE_SENSOR | DS_SHAPE_SENSOR_UNDETECTABLE | ds_ShapeConcaveCheck(shape);
             for (u32 m = 0; m < 3; ++m)
             {
                 ArenaPushRecord(tmp);

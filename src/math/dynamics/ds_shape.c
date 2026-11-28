@@ -455,7 +455,7 @@ void ds_ShapeContact(struct arena *tmp, struct ds_Dynamics *pipeline, const u32 
     buffer->com_offset = V3F64Demote(V3F64Sub(com[1], com[0]));
 
     u32 local;
-    if (!ds_ContactConcaveCheck(c))
+    if (ds_ContactConvexCheck(c))
     {
         local = (c_s[0]->type >= c_s[1]->type) ? 0 : 1;
         const u32 flip_normal = local;

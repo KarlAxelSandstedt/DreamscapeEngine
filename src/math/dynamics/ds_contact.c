@@ -96,7 +96,7 @@ struct slot ds_ContactTryAdd(struct ds_Dynamics *pipeline, const struct ds_Conta
         c->pool_flags |= DS_CONTACT_PARTIAL_SLEEPING;
     }
 
-    if (!ds_ContactConcaveCheck(c))
+    if (ds_ContactConvexCheck(c))
     {
         pipeline->contact_narrow_pool.buf[contact_slot.index].cache.convex = (struct ds_ConvexCache) { .sat.type = SAT_CACHE_NONE, .gjk.count = 0 };
     }

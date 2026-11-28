@@ -789,7 +789,7 @@ static u32 SnapshotTestEqual(const struct ds_Dynamics *a, const struct ds_Dynami
             return 0;
         }
 
-        if (!ds_PoolSlotAllocated(c_a) || !ds_ContactConcaveCheck(c_a))
+        if (!ds_PoolSlotAllocated(c_a) || ds_ContactConvexCheck(c_a))
         {
             continue;
         }
@@ -4675,8 +4675,7 @@ static u32 SensorMeshTestRun(void)
         }
 
         const struct ds_Shape *added = ds_ShapeLookup(&pipeline, id[i]).address;
-        const u32 concave = added->pool_flags & DS_CONCAVE;
-        if ((concave != 0) != (shape[i].cshape < 2))
+        if ((ds_ShapeConcaveCheck(added) != 0) != (shape[i].cshape < 2))
         {
             fprintf(stdout, "    shape %u: DS_CONCAVE is set on a convex shape or missing on a mesh\n", i);
             success = 0;
@@ -4867,7 +4866,7 @@ static u32 SnapshotCacheTestLongSleeping(const struct ds_Dynamics *pipeline)
     for (u32 i = 0; i < pipeline->contact_pool.count_max; ++i)
     {
         const struct ds_Contact *c = pipeline->contact_pool.buf + i;
-        if (!ds_PoolSlotAllocated(c) || !ds_ContactConcaveCheck(c) || c->set == SOLVER_SET_ACTIVE)
+        if (!ds_PoolSlotAllocated(c) || ds_ContactConvexCheck(c) || c->set == SOLVER_SET_ACTIVE)
         {
             continue;
         }
@@ -4886,7 +4885,7 @@ static u32 SnapshotCacheTestActiveCapped(const struct ds_Dynamics *pipeline)
     for (u32 i = 0; i < pipeline->contact_pool.count_max; ++i)
     {
         const struct ds_Contact *c = pipeline->contact_pool.buf + i;
-        if (!ds_PoolSlotAllocated(c) || !ds_ContactConcaveCheck(c) || c->set != SOLVER_SET_ACTIVE)
+        if (!ds_PoolSlotAllocated(c) || ds_ContactConvexCheck(c) || c->set != SOLVER_SET_ACTIVE)
         {
             continue;
         }

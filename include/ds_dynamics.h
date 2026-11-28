@@ -307,6 +307,7 @@ transform, ds_Body must also store its center of mass:
 #define ds_ShapeStaticCheck(b)	(ds_ShapeMotion(b) == DS_MOTION_STATIC)
 #define ds_ShapeDynamicCheck(b)	((b)->pool_flags & DS_MOTION_DYNAMIC)
 #define ds_ShapeSensorCheck(b)	((b)->pool_flags & DS_SHAPE_SENSOR)
+#define ds_ShapeConcaveCheck(b)	((b)->pool_flags & DS_CONCAVE)
 
 struct ds_Shape
 {
@@ -815,6 +816,7 @@ manifolds (contact_narrow_pool, same index) stay with it in every state.
 #define ds_ContactStaticCheck(c)        (ds_ContactMotion(c) == DS_MOTION_STATIC)
 #define ds_ContactNonDynamicIndex(c)    (((c)->pool_flags & DS_CONTACT_NON_DYNAMIC_INDEX) >> DS_CONTACT_NON_DYNAMIC_INDEX_BIT)
 #define ds_ContactConcaveCheck(c)       ((c)->pool_flags & DS_CONCAVE)
+#define ds_ContactConvexCheck(c)        (!ds_ContactConcaveCheck(c))
 #define ds_ContactPartialSleepingCheck(c) ((c)->pool_flags & DS_CONTACT_PARTIAL_SLEEPING)
 
 struct ds_Contact
