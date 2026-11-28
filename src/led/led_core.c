@@ -1570,6 +1570,51 @@ void led_KinematicSetup(struct led *led)
     led->pending_body_color_mode = RB_COLOR_MODE_BODY;
 }
 
+enum led_MeshKind
+{
+    LED_MESH_WAVES,     /* a rolling field */
+    LED_MESH_BOWL,      /* a paraboloid, 5 m deep at the rim */
+    LED_MESH_STEPS      /* 2.5 m treads, 0.5 m risers, climbing along x */
+};
+
+/* a heightfield of n x n vertices over width x width metres, centred on the origin, y = f(x, z) by kind */
+static struct mesh TriMeshHeightfield(struct arena *mem, const u32 n, const f32 width, const enum led_MeshKind kind)
+{
+	struct mesh mesh = { .v_count = n*n, .tri_count = 2*(n-1)*(n-1) };
+	mesh.v = ArenaPush(mem, mesh.v_count*sizeof(v3));
+	mesh.tri = ArenaPush(mem, mesh.tri_count*sizeof(v3u32));
+	ds_Assert(mesh.v && mesh.tri);
+
+	const f32 unit = width / (f32) (n - 1);
+	for (u32 x = 0; x < n; ++x)
+	{
+		for (u32 z = 0; z < n; ++z)
+		{
+			const f32 px = -0.5f * width + x*unit;
+			const f32 pz = -0.5f * width + z*unit;
+			f32 py = 0.0f;
+			switch (kind)
+			{
+				case LED_MESH_WAVES: { py = 0.6f * F32Sin(0.8f * px) * F32Cos(0.8f * pz); } break;
+				case LED_MESH_BOWL:  { py = 0.05f * (px*px + pz*pz); } break;
+				case LED_MESH_STEPS: { py = 0.5f * (f32) (u32) ((px + 0.5f * width) / 2.5f); } break;
+			}
+			mesh.v[x*n + z] = V3(px, py, pz);
+		}
+	}
+
+	/* CCW about +y, as TriMeshPerlinNoise */
+	for (u32 x = 0; x < n-1; ++x)
+	{
+		for (u32 z = 0; z < n-1; ++z)
+		{
+			mesh.tri[2*(x*(n-1) + z) + 0] = V3U32(x*n + z, x*n + z+1, (x+1)*n + z);
+			mesh.tri[2*(x*(n-1) + z) + 1] = V3U32((x+1)*n + z, x*n + z+1, (x+1)*n + z+1);
+		}
+	}
+	return mesh;
+}
+
 /* TODO(Remove/Refactor) sensor scene: the lift's ends (its height over the scene's floor) and speed */
 #define LED_ELEVATOR_LOW        0.15f
 #define LED_ELEVATOR_HIGH       4.15f
@@ -1583,6 +1628,10 @@ void led_KinematicSetup(struct led *led)
  * The crate (x = 10): four static walls around a sensor without event flags; the viewport shows its body
  * count. One cube in front of it is undetectable. The ball (x = 17): a heavy ball carrying a sensor sphere
  * of radius 2, sent at 4 m/s into a field of cubes with a static wall behind.
+ * The waves (x = 24): a detectable mesh patch; a second ball rolls past its side to a wall, and the patch is
+ * lit while the ball's sensor sphere touches it. The bowl (x = -4): a mesh patch as the sensor, 0.38 m over
+ * the floor at its centre; of the five cubes under it the three that cut its skin are lit; three more fall
+ * through its rim. The viewport shows its body count under the crate's.
  */
 void led_SensorSetup(struct led *led)
 {
@@ -1595,6 +1644,8 @@ void led_SensorSetup(struct led *led)
     const v3 crate_center = V3(10.0f, 0.0f, 21.0f);
     const v3 ball_center = V3(17.0f, 0.5f, 16.0f);
     const v3 field_center = V3(17.0f, cube_hw, 22.0f);
+    const v3 waves_center = V3(24.0f, 0.6f, 21.0f);
+    const v3 bowl_center = V3(-4.0f, 0.38f, 21.0f);
     const v4 color = V4(0.8f, 0.6f, 0.6f, 0.6f);
 
     led_CollisionBoxAdd(led, Utf8Inline("c_floor"), V3(20.0f, 0.5f, 10.0f));
@@ -1609,9 +1660,20 @@ void led_SensorSetup(struct led *led)
     led_CollisionSphereAdd(led, Utf8Inline("c_ball"), 0.5f);
     led_CollisionSphereAdd(led, Utf8Inline("c_reach"), 2.0f);
 
+    /* the mesh patches: 13 x 13 vertices over 6 m */
+    const char *patch[2] = { "c_waves", "c_bowl" };
+    const enum led_MeshKind patch_kind[2] = { LED_MESH_WAVES, LED_MESH_BOWL };
+    for (u32 i = 0; i < 2; ++i)
+    {
+        struct mesh *mesh = ArenaPush(&led->mem_persistent, sizeof(struct mesh));
+        *mesh = TriMeshHeightfield(&led->mem_persistent, 13, 6.0f, patch_kind[i]);
+        MeshConstruct(&led->mem_persistent, mesh, 8);
+        led_CollisionMeshAdd(led, Utf8Cstr(sys_win->ui->mem_frame, patch[i]), mesh);
+    }
+
     /* shape prefab s_<name> on c_<name> with its render mesh and its flags (a new prefab is undetectable) */
     const u32 hidden = DS_SHAPE_SENSOR_UNDETECTABLE;
-    const char *shape[11] =
+    const char *shape[13] =
     {
         "floor",
         "cube",
@@ -1624,9 +1686,11 @@ void led_SensorSetup(struct led *led)
         "field_wall",
         "ball",
         "reach",
+        "waves",
+        "bowl",
     };
-    const f32 density[11] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 20.0f, 1.0f };
-    const u32 flags[11] =
+    const f32 density[13] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 20.0f, 1.0f, 1.0f, 1.0f };
+    const u32 flags[13] =
     {
         hidden,
         0,
@@ -1639,8 +1703,10 @@ void led_SensorSetup(struct led *led)
         0,
         hidden,
         DS_SHAPE_SENSOR,
+        0,
+        DS_SHAPE_SENSOR,
     };
-    for (u32 i = 0; i < 11; ++i)
+    for (u32 i = 0; i < 13; ++i)
     {
         const utf8 c = Utf8Format(sys_win->ui->mem_frame, "c_%s", shape[i]);
         const utf8 rm = Utf8Format(sys_win->ui->mem_frame, "rm_%s", shape[i]);
@@ -1653,9 +1719,17 @@ void led_SensorSetup(struct led *led)
 
     /* the bodies of one shape */
     ds_Transform t = ds_TransformIdentity();
-    const char *single[4] = { "floor", "cube", "hidden_cube", "field_wall" };
-    const u32 single_motion[4] = { DS_MOTION_STATIC, DS_MOTION_DYNAMIC, DS_MOTION_DYNAMIC, DS_MOTION_STATIC };
-    for (u32 i = 0; i < 4; ++i)
+    const char *single[6] = { "floor", "cube", "hidden_cube", "field_wall", "waves", "bowl" };
+    const u32 single_motion[6] =
+    {
+        DS_MOTION_STATIC,
+        DS_MOTION_DYNAMIC,
+        DS_MOTION_DYNAMIC,
+        DS_MOTION_STATIC,
+        DS_MOTION_STATIC,
+        DS_MOTION_STATIC,
+    };
+    for (u32 i = 0; i < 6; ++i)
     {
         const utf8 sp = Utf8Format(sys_win->ui->mem_frame, "s_%s", single[i]);
         const utf8 rb = Utf8Format(sys_win->ui->mem_frame, "rb_%s", single[i]);
@@ -1735,52 +1809,30 @@ void led_SensorSetup(struct led *led)
     const v3 wall_position = V3(field_center.x, 0.5f, field_center.z + 4.5f);
     led_JointSceneNodeAdd(led, "field_wall", 0, wall_position, Utf8Inline("rb_field_wall"), color);
 
+    /* --- the waves: a ball rolls along z past the patch's side, 1.2 m from its edge, to a wall --- */
+    led_JointSceneNodeAdd(led, "waves", 0, waves_center, Utf8Inline("rb_waves"), color);
+    const v3 wave_ball_position = V3(waves_center.x + 4.2f, 0.5f, waves_center.z - 6.0f);
+    const ds_Id wave_ball = led_JointSceneNodeAdd(led, "wave_ball", 0, wave_ball_position, rb_ball, color);
+    led_NodeSetVelocity(led, wave_ball, V3(0.0f, 0.0f, 3.0f), V3Zero());
+    const v3 wave_wall_position = V3(waves_center.x + 2.0f, 0.5f, waves_center.z + 8.0f);
+    led_JointSceneNodeAdd(led, "wave_wall", 0, wave_wall_position, Utf8Inline("rb_field_wall"), color);
+
+    /* --- the bowl: five cubes under it from its centre to its rim, three dropped through its rim --- */
+    const ds_Id bowl = led_JointSceneNodeAdd(led, "bowl", 0, bowl_center, Utf8Inline("rb_bowl"), color);
+    led->bowl_entity = led_NodeLookup(led, bowl).index;
+    for (u32 i = 0; i < 5; ++i)
+    {
+        const v3 position = V3(bowl_center.x + 0.7f * (f32) i, cube_hw, bowl_center.z);
+        led_JointSceneNodeAdd(led, "bowl_cube", i, position, Utf8Inline("rb_cube"), color);
+    }
+
+    for (u32 i = 0; i < 3; ++i)
+    {
+        const v3 position = V3(bowl_center.x - 1.2f + 1.2f * (f32) i, 1.5f, bowl_center.z + 2.4f);
+        led_JointSceneNodeAdd(led, "bowl_cube", 5 + i, position, Utf8Inline("rb_cube"), color);
+    }
+
     led->physics->runtime.draw_config.shape_color_mode = DRAW_COLOR_SENSOR;
-}
-
-enum led_MeshKind
-{
-    LED_MESH_WAVES,     /* a rolling field */
-    LED_MESH_BOWL,      /* a paraboloid, 5 m deep at the rim */
-    LED_MESH_STEPS      /* 2.5 m treads, 0.5 m risers, climbing along x */
-};
-
-/* a heightfield of n x n vertices over width x width metres, centred on the origin, y = f(x, z) by kind */
-static struct mesh TriMeshHeightfield(struct arena *mem, const u32 n, const f32 width, const enum led_MeshKind kind)
-{
-	struct mesh mesh = { .v_count = n*n, .tri_count = 2*(n-1)*(n-1) };
-	mesh.v = ArenaPush(mem, mesh.v_count*sizeof(v3));
-	mesh.tri = ArenaPush(mem, mesh.tri_count*sizeof(v3u32));
-	ds_Assert(mesh.v && mesh.tri);
-
-	const f32 unit = width / (f32) (n - 1);
-	for (u32 x = 0; x < n; ++x)
-	{
-		for (u32 z = 0; z < n; ++z)
-		{
-			const f32 px = -0.5f * width + x*unit;
-			const f32 pz = -0.5f * width + z*unit;
-			f32 py = 0.0f;
-			switch (kind)
-			{
-				case LED_MESH_WAVES: { py = 0.6f * F32Sin(0.8f * px) * F32Cos(0.8f * pz); } break;
-				case LED_MESH_BOWL:  { py = 0.05f * (px*px + pz*pz); } break;
-				case LED_MESH_STEPS: { py = 0.5f * (f32) (u32) ((px + 0.5f * width) / 2.5f); } break;
-			}
-			mesh.v[x*n + z] = V3(px, py, pz);
-		}
-	}
-
-	/* CCW about +y, as TriMeshPerlinNoise */
-	for (u32 x = 0; x < n-1; ++x)
-	{
-		for (u32 z = 0; z < n-1; ++z)
-		{
-			mesh.tri[2*(x*(n-1) + z) + 0] = V3U32(x*n + z, x*n + z+1, (x+1)*n + z);
-			mesh.tri[2*(x*(n-1) + z) + 1] = V3U32((x+1)*n + z, x*n + z+1, (x+1)*n + z+1);
-		}
-	}
-	return mesh;
 }
 
 /* a tri mesh collision shape from a heightfield, its BVH built with 8 bins */

@@ -619,13 +619,24 @@ static void led_Ui(struct led *led, const struct ui_Visual *visual)
 						}
 					}
 
-					/* TODO(Remove/Refactor) sensor scene: the bodies inside the crate's sensor, top left */
+					/* TODO(Remove/Refactor) sensor scene: the crate's and the bowl's body counts, top left */
 					const struct ds_Dynamics *physics = led->physics;
 					const struct ds_SimHost *host = ds_SimHostLookup(&led->srv, led->sim).address;
-					const ds_BodyId crate = ds_GameBodyByEntity(&host->sim.game, physics, led->crate_entity);
-					const struct ds_Body *body = ds_BodyLookup(physics, crate).address;
-					if (led->crate_entity && body)
+					const u32 counted[2] = { led->crate_entity, led->bowl_entity };
+					const char *label[2] =
 					{
+						"crate: %u bodies###crate_count",
+						"bowl: %u bodies###bowl_count",
+					};
+					for (u32 li = 0; li < 2; ++li)
+					{
+						const ds_BodyId counted_id = ds_GameBodyByEntity(&host->sim.game, physics, counted[li]);
+						const struct ds_Body *body = ds_BodyLookup(physics, counted_id).address;
+						if (!counted[li] || !body)
+						{
+							continue;
+						}
+
 						ds_ShapeId sensor = { 0 };
 						const struct ds_Shape *shape = NULL;
 						for (i32 si = body->shape_list.first; si != DLL_SENTINEL; si = shape->body_shape.next)
@@ -643,10 +654,10 @@ static void led_Ui(struct led *led, const struct ui_Visual *visual)
 						const u64 text = UI_DRAW_TEXT | UI_TEXT_ALLOW_OVERFLOW | UI_SKIP_HOVER_SEARCH;
 						const u64 box = UI_DRAW_BORDER | UI_DRAW_BACKGROUND;
 						ui_FixedX(node->pixel_position.x + 8.0f)
-						ui_FixedY(node->pixel_position.y + node->pixel_size.y - 32.0f)
+						ui_FixedY(node->pixel_position.y + node->pixel_size.y - 32.0f - 28.0f * (f32) li)
 						ui_Width(ui_SizeText(128.0f, 1.0f))
 						ui_Height(ui_SizePixel(24.0f, 1.0f))
-						ui_NodeAllocF(text | box, "crate: %u bodies###crate_count", count);
+						ui_NodeAllocF(text | box, label[li], count);
 					}
 
 					const struct rayWorld ray = led_ViewportPickRay(led, node, pointer);
