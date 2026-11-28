@@ -2108,6 +2108,298 @@ static struct test_Output ServerKinematicVelocityTest(struct test_Environment *e
 	return output;
 }
 
+#define SIM_LIFT_TEST_LOW       0.15    /* the lift's ends, m */
+#define SIM_LIFT_TEST_HIGH      4.15
+#define SIM_LIFT_TEST_FRAMES    900     /* the most a step of the test waits */
+
+/* the lift's client: its end (0 low, 1 high), parked there or on its way; its pending commands */
+struct sim_TestLift
+{
+    u32                 at_b;
+    u32                 moving;
+    u32                 trips;
+    ds_CPool(ds_SimCmd) cmds;
+};
+
+/* the height of entity's body */
+static f64 SimLiftTestHeight(const struct ds_SimHost *host, const u32 entity)
+{
+    const struct ds_Dynamics *dynamics = &host->sim.dynamics;
+    const ds_BodyId id = ds_GameBodyByEntity(&host->sim.game, dynamics, entity);
+    const struct ds_Body *body = ds_BodyLookup(dynamics, id).address;
+    return dynamics->solver_set_pool.buf[body->set].body_sim_pool.buf[body->sim].world.position.y;
+}
+
+/*
+ * One frame of the lift's client, as the editor runs it: send the pending commands, tick the server by one
+ * period, then consume the physics events. A body begin event of the lift's sensor (entity 1) while it is
+ * parked sends it to its other end; on its way, it is stopped once there. With client 0 (a replay) the events
+ * are only consumed.
+ */
+static void SimLiftTestFrame(struct sim_TestLift *lift, struct ds_Server *srv, const ds_SimId id, const u32 client)
+{
+    struct ds_SimHost *host = ds_SimHostLookup(srv, id).address;
+    struct ds_Dynamics *dynamics = &host->sim.dynamics;
+    if (lift->cmds.count)
+    {
+        ds_CPoolPushValue(srv->payload_pool, ds_SimCmdPayloadPushAll(&srv->frame, id, &lift->cmds));
+        ds_CPoolFlush(lift->cmds);
+    }
+    ds_ServerTick(srv, 1000 * host->sim.us_system_tick[SIM_SYSTEM_DYNAMICS]);
+
+    u32 entered = 0;
+    const struct ds_PhysicsEvent *event = NULL;
+    for (i32 i = dynamics->event_list.first; i != DLL_SENTINEL; i = event->node.next)
+    {
+        event = dynamics->event_pool.buf + i;
+        if (event->type == PHYSICS_EVENT_SENSOR_BODY_BEGIN)
+        {
+            const struct ds_Shape *sensor = ds_ShapeLookup(dynamics, event->sensor_shape).address;
+            entered |= (sensor && dynamics->body_external_pool.buf[sensor->body].id == 1);
+        }
+    }
+    ds_PoolFlush(dynamics->event_pool);
+    DLLFlush(dynamics->event_list);
+    if (!client)
+    {
+        return;
+    }
+
+    struct ds_SimCmd velocity_set = { .type = SIM_CMD_BODY_VELOCITY_SET };
+    velocity_set.body_velocity_set.entity = 1;
+    if (lift->moving)
+    {
+        const f64 height = SimLiftTestHeight(host, 1);
+        const u32 arrived_high = lift->at_b && height >= SIM_LIFT_TEST_HIGH;
+        const u32 arrived_low = !lift->at_b && height <= SIM_LIFT_TEST_LOW;
+        if (arrived_high || arrived_low)
+        {
+            lift->moving = 0;
+            ds_CPoolPushValue(lift->cmds, velocity_set);
+        }
+    }
+    else if (entered)
+    {
+        lift->at_b = !lift->at_b;
+        lift->moving = 1;
+        lift->trips += 1;
+        velocity_set.body_velocity_set.linear_velocity.y = (lift->at_b) ? 1.0f : -1.0f;
+        ds_CPoolPushValue(lift->cmds, velocity_set);
+    }
+}
+
+/* the lift's sensor: the bodies inside it, fetched on mem */
+static ds_Array(ds_SensorData) SimLiftTestRiders(struct arena *mem, const struct ds_SimHost *host)
+{
+    const struct ds_Dynamics *dynamics = &host->sim.dynamics;
+    const ds_BodyId id = ds_GameBodyByEntity(&host->sim.game, dynamics, 1);
+    const struct ds_Body *body = ds_BodyLookup(dynamics, id).address;
+    ds_ShapeId sensor = { 0 };
+    const struct ds_Shape *shape = NULL;
+    for (i32 i = body->shape_list.first; i != DLL_SENTINEL; i = shape->body_shape.next)
+    {
+        shape = dynamics->shape_pool.buf + i;
+        if (ds_ShapeSensorCheck(shape))
+        {
+            sensor = shape->id;
+        }
+    }
+
+    return ds_SensorFetchBodyData(mem, dynamics, sensor, dynamics->frames_completed * dynamics->ns_tick);
+}
+
+/*
+ * The sensor lift through the commands, recorded and replayed. Entity 1 is a kinematic deck with a sensor
+ * over it (DS_SENSOR_EMIT_BODY_OVERLAP), entity 2 a cube on the deck. The client (SimLiftTestFrame) reads
+ * the sensor's events and answers with BodyVelocitySet, a frame later, as the editor does.
+ *   1. the cube's begin event sends the lift up; it parks 4 m higher with the cube on its deck;
+ *   2. everything sleeps; the sleeping sensor keeps the sleeping cube;
+ *   3. a second cube (entity 3) is added in the sensor, 0.45 m over the deck: its begin event sends the
+ *      sleeping lift down before the cube has touched anything; both cubes, the sleeping one too, ride
+ *      down with it.
+ * The replay runs without the client, in frames of other lengths: it ends on the same hash with every tick
+ * hash matched, and the sensor holds the same bodies since the same times.
+ */
+static struct test_Output ServerSensorLiftTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 32, GROWABLE);
+    const v3 deck_hw = V3(1.5f, 0.1f, 1.5f);
+    const v3 zone_hw = V3(1.3f, 0.5f, 1.3f);
+    const v3 cube_hw = V3(0.25f, 0.25f, 0.25f);
+    const struct c_Shape deck_hull = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(env->mem_1, deck_hw) };
+    const struct c_Shape zone_hull = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(env->mem_1, zone_hw) };
+    const struct c_Shape cube_hull = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(env->mem_1, cube_hw) };
+    u32 cshape[3];
+    cshape[0] = c_ShapeDBAdd(&cshape_db, Utf8Inline("deck"), &deck_hull).index;
+    cshape[1] = c_ShapeDBAdd(&cshape_db, Utf8Inline("zone"), &zone_hull).index;
+    cshape[2] = c_ShapeDBAdd(&cshape_db, Utf8Inline("cube"), &cube_hull).index;
+
+    /* the deck is undetectable (and the lift's own); the cubes are detectable */
+    const char *shape_id[3] = { "deck_shape", "zone_shape", "cube_shape" };
+    const u32 shape_flags[3] =
+    {
+        DS_SHAPE_SENSOR_UNDETECTABLE,
+        DS_SHAPE_SENSOR | DS_SENSOR_EMIT_BODY_OVERLAP,
+        0,
+    };
+    ds_SDB(ds_ShapePrefab) shape_prefab_db = { 0 };
+    ds_SDBAlloc(NULL, shape_prefab_db, 32, GROWABLE);
+    for (u32 i = 0; i < 3; ++i)
+    {
+        const utf8 name = Utf8Cstr(env->mem_1, shape_id[i]);
+        struct ds_ShapePrefab *prefab = ds_SDBAdd(env->mem_1, shape_prefab_db, name).address;
+        prefab->cshape = cshape[i];
+        prefab->density = 1.0f;
+        prefab->friction = 0.5f;
+        prefab->restitution = 0.0f;
+        prefab->pool_flags = shape_flags[i];
+    }
+
+    ds_SDB(ds_BodyPrefab) prefab_db = { 0 };
+    ds_SDBAlloc(NULL, prefab_db, 32, GROWABLE);
+    const struct ds_DynamicsExternal external =
+    {
+        .cshape_db = &cshape_db,
+        .body_prefab_db = &prefab_db,
+        .shape_prefab_db = &shape_prefab_db,
+    };
+    struct ds_BodyPrefab *dynamic = ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("dynamic")).address;
+    dynamic->motion = DS_MOTION_DYNAMIC;
+    struct ds_BodyPrefab *kinematic = ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("kinematic")).address;
+    kinematic->motion = DS_MOTION_KINEMATIC;
+
+    struct ds_SimConfig config = ds_SimConfigDefault();
+    config.dynamics.initial_size = 32;
+
+    /* the scene: the lift at its low end, its sensor from the deck's top to 1 m over it; a cube on the deck */
+    struct sim_TestLift lift = { 0 };
+    ds_CPoolAlloc(env->mem_1, lift.cmds, 8, NOT_GROWABLE);
+    struct ds_SimCmd body_add = { .type = SIM_CMD_BODY_ADD };
+    body_add.body_add.t_world.rotation = QIdentity();
+    struct ds_SimCmd shape_add = { .type = SIM_CMD_SHAPE_ADD };
+    shape_add.shape_add.t_local = ds_TransformIdentity();
+
+    body_add.body_add.prefab = Utf8Inline("kinematic");
+    body_add.body_add.t_world.position = V3F64(0.0, SIM_LIFT_TEST_LOW, 0.0);
+    body_add.body_add.entity = 1;
+    ds_CPoolPushValue(lift.cmds, body_add);
+    shape_add.shape_add.prefab = Utf8Inline("deck_shape");
+    shape_add.shape_add.entity = 1;
+    ds_CPoolPushValue(lift.cmds, shape_add);
+    shape_add.shape_add.prefab = Utf8Inline("zone_shape");
+    shape_add.shape_add.t_local.position = V3(0.0f, 0.6f, 0.0f);
+    ds_CPoolPushValue(lift.cmds, shape_add);
+
+    body_add.body_add.prefab = Utf8Inline("dynamic");
+    body_add.body_add.t_world.position = V3F64(0.0, SIM_LIFT_TEST_LOW + 0.36, 0.0);
+    body_add.body_add.entity = 2;
+    ds_CPoolPushValue(lift.cmds, body_add);
+    shape_add.shape_add.prefab = Utf8Inline("cube_shape");
+    shape_add.shape_add.t_local.position = V3Zero();
+    shape_add.shape_add.entity = 2;
+    ds_CPoolPushValue(lift.cmds, shape_add);
+
+    /* record */
+    struct ds_Server srv;
+    ds_ServerAlloc(&srv, 16*1024*1024, 2);
+    const char *record_path = "agent_test_lift.bin";
+    const char *hash_path = "agent_test_lift_hash.bin";
+    const ds_SimId id = ds_SimHostAdd(&srv, &config, SIM_MODE_RECORD, record_path, hash_path, &external);
+    struct ds_SimHost *host = ds_SimHostLookup(&srv, id).address;
+    const struct ds_Dynamics *dynamics = &host->sim.dynamics;
+    const f64 step = 1.0 / 60.0;
+
+    /* 1. up: parked within three ticks of travel past the high end, the cube 0.35 over the lift's origin */
+    for (u32 f = 0; f < SIM_LIFT_TEST_FRAMES && (lift.trips < 1 || lift.moving || lift.cmds.count); ++f)
+    {
+        SimLiftTestFrame(&lift, &srv, id, 1);
+    }
+    SimLiftTestFrame(&lift, &srv, id, 1);
+    f64 height = SimLiftTestHeight(host, 1);
+    TEST_EQUAL(1u, lift.trips);
+    TEST_TRUE(!lift.moving && lift.at_b);
+    TEST_TRUE(SIM_LIFT_TEST_HIGH <= height && height <= SIM_LIFT_TEST_HIGH + 3.0*step);
+    f64 over_2 = SimLiftTestHeight(host, 2) - height;
+    TEST_TRUE(0.30 < over_2 && over_2 < 0.40);
+
+    /* 2. everything sleeps, the parked lift too; its sensor still holds the cube */
+    u32 awake = 1;
+    for (u32 f = 0; f < SIM_LIFT_TEST_FRAMES && awake; ++f)
+    {
+        SimLiftTestFrame(&lift, &srv, id, 1);
+        awake = dynamics->solver_set_pool.buf[SOLVER_SET_ACTIVE].body_sim_pool.count;
+    }
+    TEST_EQUAL(0u, awake);
+    TEST_EQUAL(1u, lift.trips);
+    TEST_EQUAL(1u, SimLiftTestRiders(env->mem_1, host).length);
+
+    /* 3. a second cube in the sensor: the lift is sent off within three frames, the cube still falling */
+    body_add.body_add.t_world.position = V3F64(0.6, height + 0.8, 0.0);
+    body_add.body_add.entity = 3;
+    ds_CPoolPushValue(lift.cmds, body_add);
+    shape_add.shape_add.entity = 3;
+    ds_CPoolPushValue(lift.cmds, shape_add);
+    for (u32 f = 0; f < 3; ++f)
+    {
+        SimLiftTestFrame(&lift, &srv, id, 1);
+    }
+    TEST_EQUAL(2u, lift.trips);
+
+    /* down, both cubes on the deck */
+    for (u32 f = 0; f < SIM_LIFT_TEST_FRAMES && (lift.trips < 2 || lift.moving || lift.cmds.count); ++f)
+    {
+        SimLiftTestFrame(&lift, &srv, id, 1);
+    }
+    SimLiftTestFrame(&lift, &srv, id, 1);
+    height = SimLiftTestHeight(host, 1);
+    TEST_EQUAL(2u, lift.trips);
+    TEST_TRUE(!lift.moving && !lift.at_b);
+    TEST_TRUE(SIM_LIFT_TEST_LOW - 3.0*step <= height && height <= SIM_LIFT_TEST_LOW);
+    over_2 = SimLiftTestHeight(host, 2) - height;
+    const f64 over_3 = SimLiftTestHeight(host, 3) - height;
+    TEST_TRUE(0.30 < over_2 && over_2 < 0.40);
+    TEST_TRUE(0.30 < over_3 && over_3 < 0.40);
+
+    /* the sensor holds both cubes; kept for the replay */
+    const ds_Array(ds_SensorData) riders = SimLiftTestRiders(env->mem_1, host);
+    TEST_EQUAL(2u, riders.length);
+    const u64 us_end = host->sim.us_time;
+    const u64 hash_end = ds_SimHash(&host->sim);
+    const u64 hash_count = host->hash_count;
+    ds_SimHostRemove(&srv, id);
+
+    /* replay, without the client */
+    const ds_SimId id_replay = ds_SimHostAdd(&srv, NULL, SIM_MODE_REPLAY, record_path, hash_path, &external);
+    struct ds_SimHost *replay = ds_SimHostLookup(&srv, id_replay).address;
+    const u64 period = replay->sim.us_system_tick[SIM_SYSTEM_DYNAMICS];
+    while (replay->sim.us_time < us_end)
+    {
+        ds_ServerTick(&srv, 1000 * U64Min(3 * period / 2, us_end - replay->sim.us_time));
+        ds_PoolFlush(replay->sim.dynamics.event_pool);
+        DLLFlush(replay->sim.dynamics.event_list);
+    }
+    TEST_EQUAL(hash_end, ds_SimHash(&replay->sim));
+    TEST_EQUAL(hash_count, replay->hash_count);
+    TEST_EQUAL(1, replay->hash_success);
+    const ds_Array(ds_SensorData) riders_replay = SimLiftTestRiders(env->mem_1, replay);
+    TEST_EQUAL(riders.length, riders_replay.length);
+    for (u32 i = 0; i < riders.length && i < riders_replay.length; ++i)
+    {
+        TEST_EQUAL(riders.buf[i].body.val, riders_replay.buf[i].body.val);
+        TEST_EQUAL(riders.buf[i].external_id, riders_replay.buf[i].external_id);
+        TEST_EQUAL(riders.buf[i].ns_overlap_start, riders_replay.buf[i].ns_overlap_start);
+    }
+
+    ds_ServerDealloc(&srv);
+    ds_SDBDealloc(prefab_db);
+    ds_SDBDealloc(shape_prefab_db);
+    c_ShapeDBDealloc(&cshape_db);
+	return output;
+}
+
 static struct test_Output (*simulation_tests[])(struct test_Environment *) =
 {
     SimConfigSerializeTest,
@@ -2128,6 +2420,7 @@ static struct test_Output (*simulation_tests[])(struct test_Environment *) =
     ServerBodyVelocityTest,
     ServerKinematicVelocityTest,
     ServerGrabTest,
+    ServerSensorLiftTest,
 };
 
 struct suite_Correctness m_simulation_suite =
