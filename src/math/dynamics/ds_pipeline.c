@@ -410,6 +410,7 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
 	DBVHFlush(&pipeline->bvh[DS_MOTION_KINEMATIC]);
     DBVH3Flush(&pipeline->dbvh3);
     pipeline->dbvh3_step_debt = 0;
+    pipeline->dbvh3_sweep_debt = 0;
 	ds_PoolFlush(pipeline->shape_pool);
 	ds_CPoolFlush(pipeline->shape_auxilliary_pool);
 	ds_PoolFlush(pipeline->sensor_pool);
@@ -1982,8 +1983,12 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         }
 
         const u64 ns_partial_start = ds_TimeNs();
+        /* a re-insert buys 16 nodes of the rebuild sweep, paid 1024 at a time; unpaid nodes carry over, up to about one sweep */
+        pipeline->dbvh3_sweep_debt = U32Min(pipeline->dbvh3_sweep_debt + 16*dirty_count, 8*dbvh3->node.count);
+        if (pipeline->dbvh3_sweep_debt >= 1024)
         {
             ProfZoneNamed("DBVH3 Partial3");
+            pipeline->dbvh3_sweep_debt -= 1024;
             DBVH3RebuildPartial3(dbvh3, 512, 1024);
             ProfZoneEnd;
         }
