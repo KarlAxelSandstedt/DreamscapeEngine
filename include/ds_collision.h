@@ -172,6 +172,46 @@ void                DBVH3RebuildPartial3(struct DBVH3 *bvh, const u32 leaf_limit
 ds_Array(u32)       DBVH3Query(struct arena *mem, const struct DBVH3 *bvh, const struct aabb *bbox, const u32 filter, const i32 group);
 ds_Array(u32)       DBVH3QueryOnGreaterBody(struct arena *mem, const struct DBVH3 *bvh, const struct DBVH3Leaf *leaf, const struct ds_BitSet *dirty, const u32 filter);
 
+/********************************** DBVHWide **********************************/
+
+struct DBVHWideLeaf
+{
+    u32         pool_flags;
+    struct aabb bbox;
+    u32         parent;
+    u32         category;
+    i32         group;
+    u32         shape;
+};
+DEFINE_POOL(DBVHWideLeaf);
+
+struct DBVHWideNode
+{
+    f32 min_x[4];
+    f32 min_y[4];
+    f32 min_z[4];
+    f32 max_x[4];
+    f32 max_y[4];
+    f32 max_z[4];
+    u32 child[4];
+    u32 parent;
+    u32 count;
+    u32 pad[2];
+};
+DEFINE_CPOOL_STRUCT(DBVHWideNode);
+
+struct DBVHWide
+{
+    ds_Pool(DBVHWideLeaf)   leaf;
+    ds_CPool(DBVHWideNode)  node;
+    u32                     root;
+    u32                     subtree_limit;
+};
+
+struct DBVHWide     DBVHWideAlloc(struct arena *mem, const u32 initial_length, const u32 subtree_limit, const u32 growable);
+void                DBVHWideFree(struct DBVHWide *bvh);
+void                DBVHWideFlush(struct DBVHWide *bvh);
+
 /*
  * triangle mesh: tri_count triangles, each three indices into the v_count vertices v; no adjacency. Precondition:
  * every triangle has nonzero area (asserted by the mesh contacts). A sphere or capsule gets no contact while its

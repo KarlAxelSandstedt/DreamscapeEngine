@@ -1393,6 +1393,51 @@ struct test_Output DBVH3RebuildPartial3Test(struct test_Environment *env)
     return output;
 }
 
+/*
+DBVHWideAlloc, DBVHWideFlush, DBVHWideFree, on the heap (the pools grow) and on an arena: a new tree is empty and
+holds its subtree limit, a flush empties the pools and the root again, a free leaves no buffer behind.
+*/
+struct test_Output DBVHWideAllocTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    const u32 fill[2] = { 40, 12 };
+    u32 ok = 1;
+    for (u32 pass = 0; pass < 2; ++pass)
+    {
+        ArenaPushRecord(env->mem_1);
+        struct DBVHWide bvh;
+        if (pass == 0)
+        {
+            bvh = DBVHWideAlloc(NULL, 16, 512, GROWABLE);
+        }
+        else
+        {
+            bvh = DBVHWideAlloc(env->mem_1, 16, 512, NOT_GROWABLE);
+        }
+        ok = ok && bvh.root == U32_MAX && bvh.subtree_limit == 512 && bvh.leaf.count == 0 && bvh.node.count == 0;
+
+        for (u32 i = 0; i < fill[pass]; ++i)
+        {
+            ds_PoolAdd(bvh.leaf);
+            ds_CPoolPush(bvh.node);
+        }
+        bvh.root = 0;
+        ok = ok && bvh.leaf.count == fill[pass] && bvh.node.count == fill[pass];
+
+        DBVHWideFlush(&bvh);
+        ok = ok && bvh.root == U32_MAX && bvh.subtree_limit == 512;
+        ok = ok && bvh.leaf.count == 0 && bvh.leaf.count_max == 0 && bvh.node.count == 0;
+
+        DBVHWideFree(&bvh);
+        ok = ok && bvh.leaf.buf == NULL && bvh.node.buf == NULL;
+        ArenaPopRecord(env->mem_1);
+    }
+    TEST_TRUE(ok);
+
+    return output;
+}
+
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
 {
     DBVHQueryTest,
@@ -1403,6 +1448,7 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVH3RebuildPartial1Test,
     DBVH3RebuildPartial2Test,
     DBVH3RebuildPartial3Test,
+    DBVHWideAllocTest,
     MeshTest,
     MeshQueryTest,
 };
