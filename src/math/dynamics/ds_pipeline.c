@@ -255,6 +255,7 @@ struct ds_Dynamics ds_DynamicsAlloc(const struct ds_DynamicsConfig *config, cons
 	pipeline.bvh[DS_MOTION_DYNAMIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
 	pipeline.bvh[DS_MOTION_STATIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
 	pipeline.bvh[DS_MOTION_KINEMATIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
+    pipeline.dbvh3 = DBVH3Alloc(NULL, initial_size, 1, 1, GROWABLE);
     pipeline.shape_dirty_set = ds_BitSetAlloc(NULL, initial_size, 0, GROWABLE);
     ds_CPoolAlloc(NULL, pipeline.dirty_shape_query, initial_size, GROWABLE);
 
@@ -308,6 +309,7 @@ void ds_DynamicsDealloc(struct ds_Dynamics *pipeline)
 	BVHFree(&pipeline->bvh[DS_MOTION_DYNAMIC]);
 	BVHFree(&pipeline->bvh[DS_MOTION_STATIC]);
 	BVHFree(&pipeline->bvh[DS_MOTION_KINEMATIC]);
+    DBVH3Free(&pipeline->dbvh3);
     ds_PoolDealloc(pipeline->contact_pool);
     ds_CPoolDealloc(pipeline->contact_narrow_pool);
     ds_HashMapDealloc(&pipeline->contact_map);
@@ -406,6 +408,7 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
 	DBVHFlush(&pipeline->bvh[DS_MOTION_DYNAMIC]);
 	DBVHFlush(&pipeline->bvh[DS_MOTION_STATIC]);
 	DBVHFlush(&pipeline->bvh[DS_MOTION_KINEMATIC]);
+    DBVH3Flush(&pipeline->dbvh3);
 	ds_PoolFlush(pipeline->shape_pool);
 	ds_CPoolFlush(pipeline->shape_auxilliary_pool);
 	ds_PoolFlush(pipeline->sensor_pool);
@@ -440,6 +443,7 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
 
     /* a sensor shape and its sensor name each other and hold the same flags; a solid shape names none */
     u32 sensor_shape_count = 0;
+    u32 dynamic_shape_count = 0;
     for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
     {
         const struct ds_Shape *shape = pipeline->shape_pool.buf + i;
@@ -453,6 +457,16 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
         ds_Assert(leaf->bt_child[0] == i);
         ds_Assert(leaf->bt_child[1] == shape->body);
         ds_Assert(leaf->pool_flags == shape->pool_flags);
+        if (ds_ShapeDynamicCheck(shape))
+        {
+            const struct DBVH3Leaf *leaf_dbvh3 = pipeline->dbvh3.leaf.buf + shape->proxy_dbvh3;
+            ds_Assert(shape->proxy_dbvh3 < pipeline->dbvh3.leaf.count_max && ds_PoolSlotAllocated(leaf_dbvh3));
+            ds_Assert(leaf_dbvh3->shape == i);
+            ds_Assert(leaf_dbvh3->pool_flags == shape->body);
+            ds_Assert(leaf_dbvh3->category == shape->pool_flags);
+            dynamic_shape_count += 1;
+        }
+
         ds_Assert((ds_ShapeConcaveCheck(shape) != 0) == (shape->cshape_type == C_SHAPE_TRI_MESH));
         if (ds_ShapeSensorCheck(shape))
         {
@@ -468,6 +482,8 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
             ds_Assert(shape->sensor == POOL_NULL);
         }
     }
+    ds_Assert(pipeline->dbvh3.leaf.count == dynamic_shape_count);
+    DBVH3Validate(&pipeline->dbvh3);
     ds_Assert(sensor_shape_count == pipeline->sensor_pool.count);
     for (u32 i = 0; i < pipeline->sensor_pool.count_max; ++i)
     {
@@ -1905,6 +1921,96 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         }
     }
         
+    /* DBVH3 beside the dynamic tree: re-insert the shapes that left their leaf, sweep, and measure both trees */
+    {
+        const struct ds_SolverSet *awake = pipeline->solver_set_pool.buf + SOLVER_SET_ACTIVE;
+        struct ds_DynamicsProfile *profile = pipeline->runtime.profile;
+        struct DBVH3 *dbvh3 = &pipeline->dbvh3;
+
+        ArenaPushRecord(pipeline->runtime.mem_tick);
+        struct memArray arr = ArenaPushAlignedAll(pipeline->runtime.mem_tick, sizeof(struct ds_ProxyDirty), 8);
+        struct ds_ProxyDirty *dirty = arr.addr;
+        u32 dirty_count = 0;
+        const struct ds_Shape *shape = NULL;
+        for (u32 i = 0; i < awake->body_sim_pool.count; ++i)
+        {
+            const struct ds_Body *body = pipeline->body_pool.buf + awake->body_sim_pool.buf[i].body;
+            if (!ds_BodyDynamicCheck(body))
+            {
+                continue;
+            }
+
+            for (u32 j = body->shape_list.first; (i32) j != DLL_SENTINEL; j = shape->body_shape.next)
+            {
+                shape = pipeline->shape_pool.buf + j;
+                struct aabb bbox = ds_ShapeWorldBbox(pipeline, shape);
+                bbox.min = V3AddConstant(bbox.min, -g_solver_config->speculative_distance);
+                bbox.max = V3AddConstant(bbox.max, g_solver_config->speculative_distance);
+                if (AabbContains(&dbvh3->leaf.buf[shape->proxy_dbvh3].bbox, &bbox))
+                {
+                    continue;
+                }
+
+                if (dirty_count == arr.len)
+                {
+                    Log(T_SYSTEM, S_FATAL, "Out of memory in %s\n", __func__);
+                    FatalCleanupAndExit();
+                }
+
+                dirty[dirty_count] = (struct ds_ProxyDirty)
+                {
+                    .bbox =
+                    {
+                        .min = V3AddConstant(bbox.min, -shape->margin),
+                        .max = V3AddConstant(bbox.max, shape->margin),
+                    },
+                    .shape = j,
+                };
+                dirty_count += 1;
+            }
+        }
+
+        const u64 ns_reinsert_start = ds_TimeNs();
+        for (u32 i = 0; i < dirty_count; ++i)
+        {
+            DBVH3Reinsert(dbvh3, pipeline->shape_pool.buf[dirty[i].shape].proxy_dbvh3, &dirty[i].bbox);
+        }
+
+        const u64 ns_partial_start = ds_TimeNs();
+        const u32 rotations = dbvh3->node.count / 60 + 1;
+        DBVH3RebuildPartial1(dbvh3, rotations);
+        const u64 ns_partial_end = ds_TimeNs();
+        ArenaPopRecord(pipeline->runtime.mem_tick);
+
+        /* a tree's area: the boxes of its internal nodes, summed */
+        const struct BVH *dbvh = pipeline->bvh + DS_MOTION_DYNAMIC;
+        f32 dbvh_area = 0.0f;
+        for (u32 i = 0; i < dbvh->pool.count_max; ++i)
+        {
+            const struct BVHNode *node = dbvh->pool.buf + i;
+            if (ds_PoolSlotAllocated(node) && !BTLeafCheck(node))
+            {
+                const v3 hw = V3Scale(V3Sub(node->bbox.max, node->bbox.min), 0.5f);
+                dbvh_area += hw.x*(hw.y + hw.z) + hw.y*hw.z;
+            }
+        }
+
+        f32 dbvh3_area = 0.0f;
+        for (u32 i = 0; i < dbvh3->node.count; ++i)
+        {
+            const struct DBVH3Node *node = dbvh3->node.buf + i;
+            const v3 hw = V3Scale(V3Sub(node->bbox.max, node->bbox.min), 0.5f);
+            dbvh3_area += hw.x*(hw.y + hw.z) + hw.y*hw.z;
+        }
+
+        profile->ns_dbvh3_reinsert_duration = ns_partial_start - ns_reinsert_start;
+        profile->ns_dbvh3_partial_duration = ns_partial_end - ns_partial_start;
+        profile->dbvh3_reinsert_count = dirty_count;
+        profile->dbvh3_rotation_count = rotations;
+        profile->dbvh_area = dbvh_area;
+        profile->dbvh3_area = dbvh3_area;
+    }
+
     struct ds_SolverSet *active = pipeline->solver_set_pool.buf + SOLVER_SET_ACTIVE;
     ds_BitSetClear(&pipeline->island_high_energy_set, 0);
     pipeline->island_to_split = ds_IslandIdNull();
@@ -2127,6 +2233,10 @@ void ds_DynamicsProfilePrint(FILE *file, const struct ds_DynamicsProfile *p)
     fprintf(file, " Solverphase: %fms (%f%%)\n", ms_solverphase_duration, ms_solverphase_perc);
     fprintf(file, "Rebuildphase: %fms (%f%%)\n", ms_rebuildphase_duration, ms_rebuildphase_perc);
     fprintf(file, "Removalphase: %fms (%f%%)\n", ms_removalphase_duration, ms_removalphase_perc);
+    fprintf(file, "   DBVH area: %f\n", p->dbvh_area);
+    fprintf(file, "  DBVH3 area: %f\n", p->dbvh3_area);
+    fprintf(file, "DBVH3 insert: %fms (%u re-inserts)\n", (f32) p->ns_dbvh3_reinsert_duration / NSEC_PER_MSEC, p->dbvh3_reinsert_count);
+    fprintf(file, " DBVH3 sweep: %fms (%u rotation attempts)\n", (f32) p->ns_dbvh3_partial_duration / NSEC_PER_MSEC, p->dbvh3_rotation_count);
 }
 
 

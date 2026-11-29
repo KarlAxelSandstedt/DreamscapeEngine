@@ -2104,6 +2104,18 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		}
 	}
 
+	/* DBVH3 is not in the stream: fill it from the dynamic tree's leaves */
+	pipeline->dbvh3 = DBVH3Alloc(NULL, pipeline->shape_pool.length, 1, 1, GROWABLE);
+	for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
+	{
+		struct ds_Shape *shape = pipeline->shape_pool.buf + i;
+		if (ds_PoolSlotAllocated(shape) && ds_ShapeDynamicCheck(shape))
+		{
+			const struct BVHNode *leaf = pipeline->bvh[DS_MOTION_DYNAMIC].pool.buf + shape->proxy;
+			shape->proxy_dbvh3 = DBVH3Insert(&pipeline->dbvh3, shape->body, i, shape->pool_flags, 0, &leaf->bbox);
+		}
+	}
+
 	return 1;
 
 failure:
