@@ -944,6 +944,177 @@ struct test_Output DBVH3QueryTest(struct test_Environment *env)
     return output;
 }
 
+/* the summed box measure of the tree's nodes: a sweep's refits and rotations never raise it */
+static f32 DBVH3TestCost(const struct DBVH3 *bvh)
+{
+    f32 cost = 0.0f;
+    for (u32 i = 0; i < bvh->node.count; ++i)
+    {
+        const v3 hw = V3Scale(V3Sub(bvh->node.buf[i].bbox.max, bvh->node.buf[i].bbox.min), 0.5f);
+        cost += hw.x*(hw.y + hw.z) + hw.y*hw.z;
+    }
+
+    return cost;
+}
+
+/* the most nodes above any leaf in the tree (leaf[i].node as in DBVH3TestTreeHolds) */
+static u32 DBVH3TestDepth(const struct DBVH3 *bvh, const struct BVHTestLeaf *leaf, const u32 count)
+{
+    u32 depth_max = 0;
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (leaf[i].node == U32_MAX)
+        {
+            continue;
+        }
+
+        u32 depth = 0;
+        for (u32 p = bvh->leaf.buf[leaf[i].node].parent; p != U32_MAX && depth < count; p = bvh->node.buf[p].parent)
+        {
+            depth += 1;
+        }
+
+        if (depth > depth_max)
+        {
+            depth_max = depth;
+        }
+    }
+
+    return depth_max;
+}
+
+/*
+DBVH3RebuildPartial1, the tree valid (DBVH3Validate) after every call and the queries against brute force
+(DBVH3TestQueryPass) after every phase:
+    1. called on the empty tree and after every insert, the one- and two-leaf trees included;
+    2. every leaf re-inserted into a small region, then two sweeps' worth of attempts in calls of 7 with nothing
+       in between: the summed box measure never rises, and the root's box ends as the hull of the leaf boxes;
+    3. calls of 5 with leaves re-inserted, removed and inserted between them;
+    4. every leaf re-inserted with one and the same box, which makes the tree deeper than the 64 levels the stored
+       path holds: calls of 3 still end with a stored path of at most 64 levels.
+*/
+struct test_Output DBVH3RebuildPartial1Test(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    const u32 category_set[4] = { 0, DBVH3_TEST_CATEGORY_A, DBVH3_TEST_CATEGORY_B, DBVH3_TEST_CATEGORY_A | DBVH3_TEST_CATEGORY_B };
+    struct DBVH3 bvh = DBVH3Alloc(NULL, 16, 1, 1, GROWABLE);
+    struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
+    u32 category[BVH_TEST_LEAF_MAX];
+    const u32 count = BVH_TEST_LEAF_MAX;
+    struct ds_BitSet dirty = ds_BitSetAlloc(NULL, count, 0, NOT_GROWABLE);
+
+    /* 1 */
+    DBVH3RebuildPartial1(&bvh, 8);
+    DBVH3Validate(&bvh);
+    for (u32 i = 0; i < count; ++i)
+    {
+        f32 size_max = 0.5f;
+        if (i % 8 == 0)
+        {
+            size_max = 4.0f;
+        }
+
+        leaf[i].box = BVHTestRandomBox(10.0f, size_max);
+        leaf[i].body = (u32) RngU64Range(0, 63);
+        category[i] = category_set[i % 4];
+        leaf[i].node = DBVH3Insert(&bvh, leaf[i].body, i, category[i], DBVH3TestGroup(i), &leaf[i].box);
+        const u32 bit = (u32) RngU64Range(0, 1);
+        ds_BitSetSet(&dirty, i, bit);
+        DBVH3RebuildPartial1(&bvh, 3);
+        DBVH3Validate(&bvh);
+    }
+    u32 ok = DBVH3TestQueryPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+
+    /* 2 */
+    struct aabb hull = { 0 };
+    for (u32 k = 0; k < count; ++k)
+    {
+        const u32 i = (k * 37) % count;
+        leaf[i].box = BVHTestRandomBox(2.0f, 0.5f);
+        DBVH3Reinsert(&bvh, leaf[i].node, &leaf[i].box);
+        hull = (k == 0) ? leaf[i].box : BboxUnion(hull, leaf[i].box);
+    }
+    DBVH3Validate(&bvh);
+    f32 cost = DBVH3TestCost(&bvh);
+    for (u32 attempts = 0; attempts < 2*bvh.node.count; attempts += 7)
+    {
+        DBVH3RebuildPartial1(&bvh, 7);
+        DBVH3Validate(&bvh);
+        const f32 cost_now = DBVH3TestCost(&bvh);
+        ok = ok && cost_now <= cost;
+        cost = cost_now;
+    }
+    const struct aabb *root_box = &bvh.node.buf[bvh.root].bbox;
+    ok = ok && AabbContains(&hull, root_box) && AabbContains(root_box, &hull);
+    ok = ok && DBVH3TestQueryPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+
+    /* 3 */
+    for (u32 round = 0; round < 64; ++round)
+    {
+        for (u32 j = 0; j < 8; ++j)
+        {
+            const u32 i = ((round*8 + j) * 37) % count;
+            if (leaf[i].node != U32_MAX)
+            {
+                leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
+                DBVH3Reinsert(&bvh, leaf[i].node, &leaf[i].box);
+            }
+        }
+
+        const u32 t = (round * 101) % count;
+        if (leaf[t].node != U32_MAX)
+        {
+            DBVH3Remove(&bvh, leaf[t].node);
+            leaf[t].node = U32_MAX;
+        }
+        else
+        {
+            leaf[t].box = BVHTestRandomBox(10.0f, 1.0f);
+            leaf[t].node = DBVH3Insert(&bvh, leaf[t].body, t, category[t], DBVH3TestGroup(t), &leaf[t].box);
+        }
+
+        DBVH3RebuildPartial1(&bvh, 5);
+        DBVH3Validate(&bvh);
+        if (round % 16 == 15)
+        {
+            ok = ok && DBVH3TestQueryPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+        }
+    }
+
+    /* 4 */
+    const struct aabb same = BVHTestRandomBox(10.0f, 1.0f);
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (leaf[i].node != U32_MAX)
+        {
+            leaf[i].box = same;
+            DBVH3Reinsert(&bvh, leaf[i].node, &leaf[i].box);
+        }
+    }
+    DBVH3Validate(&bvh);
+    const u32 depth = DBVH3TestDepth(&bvh, leaf, count);
+    if (depth <= 64)
+    {
+        fprintf(stderr, "the tree is %u deep, expected more than 64\n", depth);
+        ok = 0;
+    }
+
+    for (u32 call = 0; call < 400; ++call)
+    {
+        DBVH3RebuildPartial1(&bvh, 3);
+        DBVH3Validate(&bvh);
+        ok = ok && bvh.rebuild_depth <= 64;
+    }
+    ok = ok && DBVH3TestQueryPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+
+    DBVH3Free(&bvh);
+    ds_BitSetDealloc(&dirty);
+    TEST_TRUE(ok);
+
+    return output;
+}
+
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
 {
     DBVHQueryTest,
@@ -951,6 +1122,7 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVHSerializeTest,
     DBVH3InsertRemoveTest,
     DBVH3QueryTest,
+    DBVH3RebuildPartial1Test,
     MeshTest,
     MeshQueryTest,
 };

@@ -1089,7 +1089,93 @@ void DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox)
 
 void DBVH3RebuildPartial1(struct DBVH3 *bvh, const u32 rotations)
 {
-    //TODO
+    if (bvh->root == U32_MAX || (bvh->root & DBVH3_LEAF))
+    {
+        return;
+    }
+
+    const struct DBVH3Leaf *leaves = bvh->leaf.buf;
+    const struct DBVH3Node *nodes = bvh->node.buf;
+
+    /* (1) find the old point: follow the path from the root as far as it still exists */
+    u64 path = bvh->rebuild_path;
+    enum DBVH3Move next = bvh->rebuild_next;
+    u32 at = bvh->root;
+    u32 depth = 0;
+    while (depth < bvh->rebuild_depth && !(at & DBVH3_LEAF))
+    {
+        at = nodes[at].child[(path >> depth) & 1];
+        depth += 1;
+    }
+
+    if (depth < bvh->rebuild_depth)
+    {
+        next = DBVH3_LEFT;
+    }
+
+    /* (2) sweep on; a point deeper than the path can hold is walked out of, past the count */
+    u32 attempts = 0;
+    while (attempts < rotations || depth > 64)
+    {
+        switch (next)
+        {
+            case DBVH3_LEFT:
+            {
+                if (at & DBVH3_LEAF)
+                {
+                    const u32 parent = leaves[at & ~DBVH3_LEAF].parent;
+                    next = (nodes[parent].child[0] == at)
+                        ? DBVH3_RIGHT
+                        : DBVH3_UP;
+                }
+                else
+                {
+                    if (depth < 64)
+                    {
+                        path &= ~((u64) 1 << depth);
+                    }
+
+                    at = nodes[at].child[0];
+                    depth += 1;
+                }
+            } break;
+
+            case DBVH3_RIGHT:
+            {
+                const u32 parent = (at & DBVH3_LEAF)
+                    ? leaves[at & ~DBVH3_LEAF].parent
+                    : nodes[at].parent;
+                if (depth <= 64)
+                {
+                    path |= (u64) 1 << (depth - 1);
+                }
+
+                at = nodes[parent].child[1];
+                next = DBVH3_LEFT;
+            } break;
+
+            case DBVH3_UP:
+            {
+                at = (at & DBVH3_LEAF)
+                    ? leaves[at & ~DBVH3_LEAF].parent
+                    : nodes[at].parent;
+                depth -= 1;
+                DBVH3BalanceNode(bvh, at);
+                attempts += 1;
+                next = DBVH3_LEFT;
+                if (depth > 0)
+                {
+                    next = (nodes[nodes[at].parent].child[0] == at)
+                        ? DBVH3_RIGHT
+                        : DBVH3_UP;
+                }
+            } break;
+        }
+    }
+
+    bvh->rebuild_path = path;
+    bvh->rebuild_depth = depth;
+    bvh->rebuild_next = next;
 }
 
 ds_Array(u32) DBVH3Query(struct arena *mem, const struct DBVH3 *bvh, const struct aabb *bbox, const u32 filter, const i32 group)
