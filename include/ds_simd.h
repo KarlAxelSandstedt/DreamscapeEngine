@@ -47,28 +47,58 @@ extern "C" {
     #error "ds_simd.h: f32w128 and f32w have no types on this CPU architecture"
 #endif
 
-static ds_ForceInline f32w128 F32W128Load(const f32 src[4]);
-static ds_ForceInline f32w F32WLoad(const f32 src[F32W_LANES]);
+/* Unaligned Load */
+static ds_ForceInline f32w128   F32W128Load(const f32 src[4]);
+static ds_ForceInline f32w      F32WLoad(const f32 src[F32W_LANES]);
+/* Unaligned Store */
+static ds_ForceInline void      F32W128Store(f32 dst[4], const f32w128 src);
+static ds_ForceInline void      F32WStore(f32 dst[F32W_LANES], const f32w src);
+
+
+
+#if defined(__DS_X64__)
 
 static ds_ForceInline f32w128 F32W128Load(const f32 src[4])
 {
-#if defined(__DS_X64__)
     return _mm_loadu_ps(src);
-#else
-    #error "F32W128Load: no body for this CPU architecture"
-#endif
 }
+
+static ds_ForceInline void F32W128Store(f32 dst[4], const f32w128 src)
+{
+    _mm_storeu_ps(dst, src);
+}
+
+#else
+    #error "ds_simd.h: the F32W128 functions have no bodies on this CPU architecture"
+#endif
+
+#if defined(__DS_X64__) && defined(DS_AVX)
 
 static ds_ForceInline f32w F32WLoad(const f32 src[F32W_LANES])
 {
-#if defined(__DS_X64__) && defined(DS_AVX)
     return _mm256_loadu_ps(src);
-#elif defined(__DS_X64__)
-    return _mm_loadu_ps(src);
-#else
-    #error "F32WLoad: no body for this CPU architecture"
-#endif
 }
+
+static ds_ForceInline void F32WStore(f32 dst[F32W_LANES], const f32w src)
+{
+    _mm256_storeu_ps(dst, src);
+}
+
+#elif defined(__DS_X64__)
+
+static ds_ForceInline f32w F32WLoad(const f32 src[F32W_LANES])
+{
+    return _mm_loadu_ps(src);
+}
+
+static ds_ForceInline void F32WStore(f32 dst[F32W_LANES], const f32w src)
+{
+    _mm_storeu_ps(dst, src);
+}
+
+#else
+    #error "ds_simd.h: the F32W functions have no bodies on this CPU architecture"
+#endif
 
 #ifdef __cplusplus
 }

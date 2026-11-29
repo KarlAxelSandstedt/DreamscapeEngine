@@ -501,6 +501,7 @@ static struct test_Output FloatTest(struct test_Environment *env)
  * ds_simd.h, bit for bit against memory (memcpy reads the lanes; no float is copied as a value):
  *   F32W128Load, F32WLoad: lane i holds src[i] for every bit pattern (zeros, infinities, quiet and signalling NaNs
  *   with payloads, subnormals, the extremes, random bits), from addresses that are not multiples of the type's size.
+ *   F32W128Store, F32WStore: dst[i] receives lane i, to such addresses too; the floats around dst keep their bits.
  */
 static struct test_Output SimdTest(struct test_Environment *env)
 {
@@ -554,6 +555,46 @@ static struct test_Output SimdTest(struct test_Environment *env)
         for (u32 i = 0; i < F32W_LANES; ++i)
         {
             ok = ok && lane[i] == bits[offset + i];
+        }
+
+        /* 3 floats of slack on both sides of the stored lanes, each with its own bits */
+        const u32 store_offset = (k / 4) % 4;
+        u32 dst_bits[3 + 8 + 3];
+        f32 dst[3 + 8 + 3];
+        for (u32 i = 0; i < 3 + 8 + 3; ++i)
+        {
+            dst_bits[i] = 0xa5a50000 + i;
+        }
+        memcpy(dst, dst_bits, sizeof(dst));
+        F32W128Store(dst + store_offset, w128);
+        memcpy(dst_bits, dst, sizeof(dst));
+        for (u32 i = 0; i < 3 + 8 + 3; ++i)
+        {
+            u32 expected = 0xa5a50000 + i;
+            if (store_offset <= i && i < store_offset + 4)
+            {
+                expected = bits[offset + i - store_offset];
+            }
+
+            ok = ok && dst_bits[i] == expected;
+        }
+
+        for (u32 i = 0; i < 3 + 8 + 3; ++i)
+        {
+            dst_bits[i] = 0x5a5a0000 + i;
+        }
+        memcpy(dst, dst_bits, sizeof(dst));
+        F32WStore(dst + store_offset, w);
+        memcpy(dst_bits, dst, sizeof(dst));
+        for (u32 i = 0; i < 3 + 8 + 3; ++i)
+        {
+            u32 expected = 0x5a5a0000 + i;
+            if (store_offset <= i && i < store_offset + F32W_LANES)
+            {
+                expected = bits[offset + i - store_offset];
+            }
+
+            ok = ok && dst_bits[i] == expected;
         }
     }
     TEST_TRUE(ok);
