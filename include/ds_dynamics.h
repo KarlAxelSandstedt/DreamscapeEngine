@@ -169,9 +169,12 @@ struct ds_DynamicsProfile
     u64 ns_dbvh3_reinsert_duration;
     u64 ns_dbvh3_partial_duration;
     u32 dbvh3_reinsert_count;
-    u32 dbvh3_rotation_count;
     f32 dbvh_area;
     f32 dbvh3_area;
+
+    u64 ns_dbvh_wide_reinsert_duration;
+    u64 ns_dbvh_wide_partial_duration;
+    f32 dbvh_wide_area;
 };
 
 /* print the frame's duration and each phase's duration and share of it, in ms, to file */
@@ -327,6 +330,7 @@ struct ds_Shape
 	u32 			body;		        /* ds_Body owner of node 			                */
 	u32			    proxy;		        /* BVH index 					                    */
     u32             proxy_dbvh3;
+    u32             proxy_dbvh_wide;
     struct DLL   contact_list;       /* list of the shape's contacts                     */
 
 	enum c_ShapeType cshape_type;	    /* collisionShape type 				                */
@@ -2336,8 +2340,9 @@ struct ds_Dynamics
     struct ds_BitSet                shape_dynamic_usage_set;/* Shapes in use */
 	struct BVH 		                bvh[3];                 /* [motion]: the bvh of the static, dynamic and kinematic shapes */
     struct DBVH3                    dbvh3;
-    u32                             dbvh3_step_debt;
     u32                             dbvh3_sweep_debt;
+    struct DBVHWide                 dbvh_wide;
+    u32                             dbvh_wide_sweep_debt;
 
     struct ds_BitSet                shape_dirty_set;        /* the shapes whose proxy box changed since the last broadphase: they query for pairs, then the set is cleared */
     ds_CPool(ds_ProxyQuery)         dirty_shape_query;      /* per shape index: the broadphase's new pairs of the frame */

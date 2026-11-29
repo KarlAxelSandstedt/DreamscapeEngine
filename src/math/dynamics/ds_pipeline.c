@@ -256,6 +256,7 @@ struct ds_Dynamics ds_DynamicsAlloc(const struct ds_DynamicsConfig *config, cons
 	pipeline.bvh[DS_MOTION_STATIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
 	pipeline.bvh[DS_MOTION_KINEMATIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
     pipeline.dbvh3 = DBVH3Alloc(NULL, initial_size, 512, 1, GROWABLE);
+    pipeline.dbvh_wide = DBVHWideAlloc(NULL, initial_size, 1024, GROWABLE);
     pipeline.shape_dirty_set = ds_BitSetAlloc(NULL, initial_size, 0, GROWABLE);
     ds_CPoolAlloc(NULL, pipeline.dirty_shape_query, initial_size, GROWABLE);
 
@@ -310,6 +311,7 @@ void ds_DynamicsDealloc(struct ds_Dynamics *pipeline)
 	BVHFree(&pipeline->bvh[DS_MOTION_STATIC]);
 	BVHFree(&pipeline->bvh[DS_MOTION_KINEMATIC]);
     DBVH3Free(&pipeline->dbvh3);
+    DBVHWideFree(&pipeline->dbvh_wide);
     ds_PoolDealloc(pipeline->contact_pool);
     ds_CPoolDealloc(pipeline->contact_narrow_pool);
     ds_HashMapDealloc(&pipeline->contact_map);
@@ -409,8 +411,9 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
 	DBVHFlush(&pipeline->bvh[DS_MOTION_STATIC]);
 	DBVHFlush(&pipeline->bvh[DS_MOTION_KINEMATIC]);
     DBVH3Flush(&pipeline->dbvh3);
-    pipeline->dbvh3_step_debt = 0;
     pipeline->dbvh3_sweep_debt = 0;
+    DBVHWideFlush(&pipeline->dbvh_wide);
+    pipeline->dbvh_wide_sweep_debt = 0;
 	ds_PoolFlush(pipeline->shape_pool);
 	ds_CPoolFlush(pipeline->shape_auxilliary_pool);
 	ds_PoolFlush(pipeline->sensor_pool);
@@ -466,6 +469,12 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
             ds_Assert(leaf_dbvh3->shape == i);
             ds_Assert(leaf_dbvh3->pool_flags == shape->body);
             ds_Assert(leaf_dbvh3->category == shape->pool_flags);
+            const struct DBVH3Leaf *leaf_wide = pipeline->dbvh_wide.leaf.buf + shape->proxy_dbvh_wide;
+            ds_Assert(shape->proxy_dbvh_wide < pipeline->dbvh_wide.leaf.count_max && ds_PoolSlotAllocated(leaf_wide));
+            ds_Assert(leaf_wide->shape == i);
+            ds_Assert(leaf_wide->pool_flags == shape->body);
+            ds_Assert(leaf_wide->category == shape->pool_flags);
+            ds_Assert(AabbContains(&leaf_wide->bbox, &leaf_dbvh3->bbox) && AabbContains(&leaf_dbvh3->bbox, &leaf_wide->bbox));
             dynamic_shape_count += 1;
         }
 
@@ -486,6 +495,8 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
     }
     ds_Assert(pipeline->dbvh3.leaf.count == dynamic_shape_count);
     DBVH3Validate(&pipeline->dbvh3);
+    ds_Assert(pipeline->dbvh_wide.leaf.count == dynamic_shape_count);
+    DBVHWideValidate(&pipeline->dbvh_wide);
     ds_Assert(sensor_shape_count == pipeline->sensor_pool.count);
     for (u32 i = 0; i < pipeline->sensor_pool.count_max; ++i)
     {
@@ -1923,7 +1934,7 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         }
     }
         
-    /* DBVH3 beside the dynamic tree: re-insert the shapes that left their leaf, sweep, and measure both trees */
+    /* DBVH3 and DBVHWide beside the dynamic tree: re-insert the shapes that left their leaf, sweep, and measure the trees */
     {
         const struct ds_SolverSet *awake = pipeline->solver_set_pool.buf + SOLVER_SET_ACTIVE;
         struct ds_DynamicsProfile *profile = pipeline->runtime.profile;
@@ -1983,8 +1994,8 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         }
 
         const u64 ns_partial_start = ds_TimeNs();
-        /* a re-insert buys 16 nodes of the rebuild sweep, paid 1024 at a time; unpaid nodes carry over, up to about one sweep */
-        pipeline->dbvh3_sweep_debt = U32Min(pipeline->dbvh3_sweep_debt + 16*dirty_count, 8*dbvh3->node.count);
+        /* a re-insert buys 4 nodes of the rebuild sweep, paid 1024 at a time; unpaid nodes carry over, up to about one sweep */
+        pipeline->dbvh3_sweep_debt = U32Min(pipeline->dbvh3_sweep_debt + 4*dirty_count, 8*dbvh3->node.count);
         if (pipeline->dbvh3_sweep_debt >= 1024)
         {
             ProfZoneNamed("DBVH3 Partial3");
@@ -1992,17 +2003,29 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
             DBVH3RebuildPartial3(dbvh3, dbvh3->rebuild_window_size, 1024);
             ProfZoneEnd;
         }
+        const u64 ns_partial_end = ds_TimeNs();
 
-        /* a re-insert buys one step; unpaid steps carry over, up to four passes over the nodes' children */
-        pipeline->dbvh3_step_debt = U32Min(pipeline->dbvh3_step_debt + dirty_count, 8*dbvh3->node.count);
-        const u32 rotations = U32Min(pipeline->dbvh3_step_debt, dbvh3->node.count / 60 + 1);
-        pipeline->dbvh3_step_debt -= rotations;
+        /* the wide tree: the same leaves with the same boxes, the same budget */
+        struct DBVHWide *dbvh_wide = &pipeline->dbvh_wide;
         {
-            ProfZoneNamed("DBVH3 Partial2");
-            DBVH3RebuildPartial2(dbvh3, rotations);
+            ProfZoneNamed("DBVHWide Reinsert");
+            for (u32 i = 0; i < dirty_count; ++i)
+            {
+                DBVHWideReinsert(dbvh_wide, pipeline->shape_pool.buf[dirty[i].shape].proxy_dbvh_wide, &dirty[i].bbox);
+            }
             ProfZoneEnd;
         }
-        const u64 ns_partial_end = ds_TimeNs();
+
+        const u64 ns_wide_partial_start = ds_TimeNs();
+        pipeline->dbvh_wide_sweep_debt = U32Min(pipeline->dbvh_wide_sweep_debt + 4*dirty_count, 8*dbvh_wide->leaf.count);
+        if (pipeline->dbvh_wide_sweep_debt >= 1024)
+        {
+            ProfZoneNamed("DBVHWide Partial");
+            pipeline->dbvh_wide_sweep_debt -= 1024;
+            DBVHWideRebuildPartial(dbvh_wide, 1024);
+            ProfZoneEnd;
+        }
+        const u64 ns_wide_partial_end = ds_TimeNs();
         ArenaPopRecord(pipeline->runtime.mem_tick);
 
         /* a tree's area: the boxes of its internal nodes, summed */
@@ -2026,10 +2049,32 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
             dbvh3_area += hw.x*(hw.y + hw.z) + hw.y*hw.z;
         }
 
+        /* the wide tree's area: a node's box is the union of its slots' */
+        f32 dbvh_wide_area = 0.0f;
+        for (u32 i = 0; i < dbvh_wide->node.count; ++i)
+        {
+            const struct DBVHWideNode *node = dbvh_wide->node.buf + i;
+            v3 min = V3(F32_INFINITY, F32_INFINITY, F32_INFINITY);
+            v3 max = V3(-F32_INFINITY, -F32_INFINITY, -F32_INFINITY);
+            for (u32 s = 0; s < 4; ++s)
+            {
+                if (node->child[s] != U32_MAX)
+                {
+                    min = V3Min(min, V3(node->min_x[s], node->min_y[s], node->min_z[s]));
+                    max = V3Max(max, V3(node->max_x[s], node->max_y[s], node->max_z[s]));
+                }
+            }
+
+            const v3 hw = V3Scale(V3Sub(max, min), 0.5f);
+            dbvh_wide_area += hw.x*(hw.y + hw.z) + hw.y*hw.z;
+        }
+
+        profile->ns_dbvh_wide_reinsert_duration = ns_wide_partial_start - ns_partial_end;
+        profile->ns_dbvh_wide_partial_duration = ns_wide_partial_end - ns_wide_partial_start;
+        profile->dbvh_wide_area = dbvh_wide_area;
         profile->ns_dbvh3_reinsert_duration = ns_partial_start - ns_reinsert_start;
         profile->ns_dbvh3_partial_duration = ns_partial_end - ns_partial_start;
         profile->dbvh3_reinsert_count = dirty_count;
-        profile->dbvh3_rotation_count = rotations;
         profile->dbvh_area = dbvh_area;
         profile->dbvh3_area = dbvh3_area;
 
@@ -2261,7 +2306,10 @@ void ds_DynamicsProfilePrint(FILE *file, const struct ds_DynamicsProfile *p)
     fprintf(file, "   DBVH area: %f\n", p->dbvh_area);
     fprintf(file, "  DBVH3 area: %f\n", p->dbvh3_area);
     fprintf(file, "DBVH3 insert: %fms (%u re-inserts)\n", (f32) p->ns_dbvh3_reinsert_duration / NSEC_PER_MSEC, p->dbvh3_reinsert_count);
-    fprintf(file, " DBVH3 sweep: %fms (%u node updates)\n", (f32) p->ns_dbvh3_partial_duration / NSEC_PER_MSEC, p->dbvh3_rotation_count);
+    fprintf(file, " DBVH3 sweep: %fms\n", (f32) p->ns_dbvh3_partial_duration / NSEC_PER_MSEC);
+    fprintf(file, "DBVHWide area: %f\n", p->dbvh_wide_area);
+    fprintf(file, "DBVHWide insert: %fms\n", (f32) p->ns_dbvh_wide_reinsert_duration / NSEC_PER_MSEC);
+    fprintf(file, "DBVHWide sweep: %fms\n", (f32) p->ns_dbvh_wide_partial_duration / NSEC_PER_MSEC);
 }
 
 
