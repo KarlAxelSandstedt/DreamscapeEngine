@@ -151,6 +151,8 @@ struct DBVH3
     u32                 rebuild_depth;
     enum DBVH3Move      rebuild_next;
     u32                 rebuild_cursor;
+    u32                 rebuild_order;
+    u32                 rebuild_step;
     struct MQA          cost_queue;
 };
 
@@ -163,6 +165,7 @@ void                DBVH3Remove(struct DBVH3 *bvh, const u32 leaf);
 void                DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox);
 void                DBVH3RebuildPartial1(struct DBVH3 *bvh, const u32 rotations);
 void                DBVH3RebuildPartial2(struct DBVH3 *bvh, const u32 count);
+void                DBVH3RebuildPartial3(struct DBVH3 *bvh, const u32 leaf_limit, const u32 node_budget);
 ds_Array(u32)       DBVH3Query(struct arena *mem, const struct DBVH3 *bvh, const struct aabb *bbox, const u32 filter, const i32 group);
 ds_Array(u32)       DBVH3QueryOnGreaterBody(struct arena *mem, const struct DBVH3 *bvh, const struct DBVH3Leaf *leaf, const struct ds_BitSet *dirty, const u32 filter);
 

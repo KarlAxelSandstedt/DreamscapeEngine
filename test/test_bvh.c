@@ -1214,7 +1214,7 @@ struct test_Output DBVH3RebuildPartial2Test(struct test_Environment *env)
         }
     }
 
-    /* the small trees again: everything removed but three, two, one leaf */
+    /* the small trees again: everything removed but three, two, one leaf; calls of 1 cover a call of one kind of step */
     u32 present = 0;
     for (u32 i = 0; i < count; ++i)
     {
@@ -1232,10 +1232,155 @@ struct test_Output DBVH3RebuildPartial2Test(struct test_Environment *env)
             {
                 DBVH3RebuildPartial2(&bvh, 8);
                 DBVH3Validate(&bvh);
+                for (u32 call = 0; call < 4; ++call)
+                {
+                    DBVH3RebuildPartial2(&bvh, 1);
+                    DBVH3Validate(&bvh);
+                }
                 ok = ok && DBVH3TestQueryPass(env->mem_1, &bvh, leaf, category, count, &dirty);
             }
         }
     }
+
+    DBVH3Free(&bvh);
+    ds_BitSetDealloc(&dirty);
+    TEST_TRUE(ok);
+
+    return output;
+}
+
+/*
+DBVH3RebuildPartial3, the tree valid (DBVH3Validate) after every call and the queries against brute force
+(DBVH3TestQueryPass) after every phase:
+    1. called on the empty tree and after every insert, with subtrees of under 8 leaves rebuilt;
+    2. every leaf re-inserted with a moved box, then calls with subtrees of under 32 leaves, three sweeps' worth:
+       the summed box measure never rises and ends lower than it started;
+    3. the same with a limit above the leaf count, so that the whole tree is one subtree;
+    4. calls with leaves re-inserted, removed and inserted between them;
+    5. the leaves re-inserted along a line, which makes the tree deeper than the 64 levels the stored path holds:
+       calls with a small budget still end with a stored path of at most 64 levels.
+*/
+struct test_Output DBVH3RebuildPartial3Test(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    const u32 category_set[4] = { 0, DBVH3_TEST_CATEGORY_A, DBVH3_TEST_CATEGORY_B, DBVH3_TEST_CATEGORY_A | DBVH3_TEST_CATEGORY_B };
+    struct DBVH3 bvh = DBVH3Alloc(NULL, 16, 1, 1, GROWABLE);
+    struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
+    u32 category[BVH_TEST_LEAF_MAX];
+    const u32 count = BVH_TEST_LEAF_MAX;
+    struct ds_BitSet dirty = ds_BitSetAlloc(NULL, count, 0, NOT_GROWABLE);
+
+    /* 1 */
+    DBVH3RebuildPartial3(&bvh, 8, 16);
+    DBVH3Validate(&bvh);
+    for (u32 i = 0; i < count; ++i)
+    {
+        f32 size_max = 0.5f;
+        if (i % 8 == 0)
+        {
+            size_max = 4.0f;
+        }
+
+        leaf[i].box = BVHTestRandomBox(10.0f, size_max);
+        leaf[i].body = (u32) RngU64Range(0, 63);
+        category[i] = category_set[i % 4];
+        leaf[i].node = DBVH3Insert(&bvh, leaf[i].body, i, category[i], DBVH3TestGroup(i), &leaf[i].box);
+        const u32 bit = (u32) RngU64Range(0, 1);
+        ds_BitSetSet(&dirty, i, bit);
+        DBVH3RebuildPartial3(&bvh, 8, 16);
+        DBVH3Validate(&bvh);
+    }
+    u32 ok = DBVH3TestQueryPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+
+    /* 2 and 3 */
+    const u32 limit[2] = { 32, 2*BVH_TEST_LEAF_MAX };
+    for (u32 pass = 0; pass < 2; ++pass)
+    {
+        for (u32 k = 0; k < count; ++k)
+        {
+            const u32 i = (k * 37) % count;
+            leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
+            DBVH3Reinsert(&bvh, leaf[i].node, &leaf[i].box);
+        }
+        DBVH3Validate(&bvh);
+        const f32 cost_start = DBVH3TestCost(&bvh);
+        f32 cost_end = cost_start;
+        for (u32 work = 0; work < 18*count; work += 64)
+        {
+            DBVH3RebuildPartial3(&bvh, limit[pass], 64);
+            DBVH3Validate(&bvh);
+            const f32 cost_now = DBVH3TestCost(&bvh);
+            ok = ok && cost_now <= cost_end * 1.00001f;
+            cost_end = cost_now;
+        }
+
+        if (!(cost_end < cost_start))
+        {
+            fprintf(stderr, "limit %u: the box measure went from %f to %f, expected lower\n", limit[pass], cost_start, cost_end);
+            ok = 0;
+        }
+        ok = ok && DBVH3TestQueryPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+    }
+
+    /* 4 */
+    for (u32 round = 0; round < 64; ++round)
+    {
+        for (u32 j = 0; j < 8; ++j)
+        {
+            const u32 i = ((round*8 + j) * 37) % count;
+            if (leaf[i].node != U32_MAX)
+            {
+                leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
+                DBVH3Reinsert(&bvh, leaf[i].node, &leaf[i].box);
+            }
+        }
+
+        const u32 t = (round * 101) % count;
+        if (leaf[t].node != U32_MAX)
+        {
+            DBVH3Remove(&bvh, leaf[t].node);
+            leaf[t].node = U32_MAX;
+        }
+        else
+        {
+            leaf[t].box = BVHTestRandomBox(10.0f, 1.0f);
+            leaf[t].node = DBVH3Insert(&bvh, leaf[t].body, t, category[t], DBVH3TestGroup(t), &leaf[t].box);
+        }
+
+        DBVH3RebuildPartial3(&bvh, 16, 40);
+        DBVH3Validate(&bvh);
+        if (round % 16 == 15)
+        {
+            ok = ok && DBVH3TestQueryPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+        }
+    }
+
+    /* 5 */
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (leaf[i].node != U32_MAX)
+        {
+            const f32 x = 100.0f + 2.0f * (f32) i;
+            leaf[i].box = (struct aabb) { .min = V3(x, 0.0f, 0.0f), .max = V3(x + 1.0f, 1.0f, 1.0f) };
+            DBVH3Reinsert(&bvh, leaf[i].node, &leaf[i].box);
+        }
+    }
+    DBVH3Validate(&bvh);
+    const u32 depth = DBVH3TestDepth(&bvh, leaf, count);
+    if (depth <= 64)
+    {
+        fprintf(stderr, "the tree is %u deep, expected more than 64\n", depth);
+        ok = 0;
+    }
+
+    for (u32 call = 0; call < 400; ++call)
+    {
+        DBVH3RebuildPartial3(&bvh, 8, 3);
+        DBVH3Validate(&bvh);
+        ok = ok && bvh.rebuild_depth <= 64;
+    }
+    ok = ok && DBVH3TestQueryPass(env->mem_1, &bvh, leaf, category, count, &dirty);
 
     DBVH3Free(&bvh);
     ds_BitSetDealloc(&dirty);
@@ -1253,6 +1398,7 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVH3QueryTest,
     DBVH3RebuildPartial1Test,
     DBVH3RebuildPartial2Test,
+    DBVH3RebuildPartial3Test,
     MeshTest,
     MeshQueryTest,
 };

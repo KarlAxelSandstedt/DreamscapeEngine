@@ -1982,6 +1982,12 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         }
 
         const u64 ns_partial_start = ds_TimeNs();
+        {
+            ProfZoneNamed("DBVH3 Partial3");
+            DBVH3RebuildPartial3(dbvh3, 512, 1024);
+            ProfZoneEnd;
+        }
+
         /* a re-insert buys one step; unpaid steps carry over, up to four passes over the nodes' children */
         pipeline->dbvh3_step_debt = U32Min(pipeline->dbvh3_step_debt + dirty_count, 8*dbvh3->node.count);
         const u32 rotations = U32Min(pipeline->dbvh3_step_debt, dbvh3->node.count / 60 + 1);
