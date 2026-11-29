@@ -94,7 +94,10 @@ void 	ds_Cpuid(u32 *eax, u32 *ebx, u32 *ecx, u32 *edx, const u32 function);
 /* ds_Cpuid with a subleaf (subfunction) */
 void 	ds_CpuidEx(u32 *eax, u32 *ebx, u32 *ecx, u32 *edx, const u32 function, const u32 subfunction);
 
-/* 1 if the CPU meets the baseline, else 0. CPUID only: no memory, no log, safe before any init. */
+/*
+ * 1 if the CPU meets the baseline, else 0. CPUID only: no memory, no log, safe before any init. DS_AVX builds:
+ * also AVX, and the OS saving the AVX state (XGETBV).
+ */
 u32	ds_ArchBaselineCheck(void);
 /*
  * sets up g_arch_config (strings on mem) and logs it. returns 1 on intrinsics requirements fullfilled, 0 otherwise

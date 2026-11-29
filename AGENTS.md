@@ -11,6 +11,9 @@ Architectures: 64-bit x86
 CPU baseline (2013: Intel Haswell, AMD Piledriver): SSE2, POPCNT, LZCNT, BMI1.
 CMakeLists.txt passes -mpopcnt -mlzcnt -mbmi (Linux, clang-cl; MSVC needs no
 flag); ds_ArchConfigInit refuses to start without them.
+DS_AVX=ON (CMake, default OFF) adds AVX to the baseline (-mavx -mxsave; MSVC
+/arch:AVX) and makes f32W (ds_simd.h) 256 bits wide; the engine then refuses
+to start on a CPU or operating system without AVX.
 Synchronization: use ds_atomic.h with explicit orderings; never rely on x86's
 strong memory ordering (other architectures may be added).
 Platforms: Linux and Windows.
@@ -106,8 +109,17 @@ produce bit-identical results. Hence:
 - no code whose float results depend on compiler choices (FMA contraction,
   fast-math, intrinsics with differing precision). CMakeLists.txt enforces
   no contraction (-ffp-contract=off, MSVC /fp:precise); never add -march,
-  -mfma, -ffast-math, /fp:fast or /fp:contract. The baseline's integer-only
-  flags (-mpopcnt -mlzcnt -mbmi) are the exception.
+  -mfma, -ffast-math, /fp:fast or /fp:contract. The exceptions: the
+  baseline's integer-only flags (-mpopcnt -mlzcnt -mbmi), and DS_AVX's
+  -mavx -mxsave (/arch:AVX), which change how float code is encoded, not its
+  results.
+- no output dependence on DS_AVX: a build with it and a build without it
+  produce the same bits. f32W (ds_simd.h) is 8 lanes wide with DS_AVX and 4
+  without, so use it only where the lane count cannot change a result;
+  f32W128 is 4 lanes on every build. Test a change to SIMD code or to the
+  build's CPU flags both ways: record the determinism scene with one build
+  (record=... hash=...) and replay it with the other (replay=... hash=...);
+  every hash must match.
 - no absolute value by (x < 0) ? -x : x, which MSVC compiles to a sign-bit
   clear under every /fp mode while GCC and Clang return -0 for -0. Use F32Abs
   (f64: clear bit 63).

@@ -44,6 +44,7 @@ extern "C" {
 
 #include "ds_allocator.h"
 #include "ds_math.h"
+#include "ds_simd.h"
 #include "ds_voronoi.h"
 
 /****************** GEOMETRIC PRIMITIVES ******************/

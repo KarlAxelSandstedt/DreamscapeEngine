@@ -473,7 +473,11 @@ void ds_Init(const int argc, char *argv[])
     /* first: config parsing and arenas already run lzcnt/tzcnt (a missing LZCNT runs as bsr: wrong, no fault) */
     if (!ds_ArchBaselineCheck())
     {
+#ifdef DS_AVX
+        LogString(T_SYSTEM, S_FATAL, "ds_Init: the CPU or the OS lacks the baseline (SSE2, POPCNT, LZCNT, BMI1, AVX)");
+#else
         LogString(T_SYSTEM, S_FATAL, "ds_Init: the CPU lacks the baseline (SSE2, POPCNT, LZCNT, BMI1)");
+#endif
         FatalCleanupAndExit();
     }
 

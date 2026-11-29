@@ -39,6 +39,10 @@ option(DS_LOG "DS_LOG enabled the logging API and internal logging points in the
 
 option(DS_PERFORMANCE_MEASUREMENT_API "DS_PERFORMANCE_MEASUREMENT_API enables the Perf block timers (ds_time.h) and their per-thread setup." OFF)
 
+option(DS_AVX "DS_AVX compiles the library for CPUs with AVX: f32W (ds_simd.h) is 256 bits wide, and the engine
+		refuses to start on a CPU or operating system without AVX. Defaults to OFF: f32W is 128 bits wide."
+		OFF)
+
 option(DS_ASAN "DS_ASAN builds the library with Asan address sanitizing. If the user wishes to
 		use Asan, the user should compile his or her code with Asan, AND set DS_ASAN;
 		this is important as it enabled custom address poisoning code for both public
@@ -102,6 +106,11 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	# CPU baseline (AGENTS.md): lzcnt, tzcnt, popcnt for ds_atomic.h's bit ops; integer only, float results unchanged
 	add_compile_options(-mpopcnt -mlzcnt -mbmi)
 
+	# DS_AVX: 256-bit float lanes (ds_simd.h); -mxsave for the baseline check's _xgetbv. Never -mfma.
+	if (DS_AVX)
+		add_compile_options(-mavx -mxsave)
+	endif ()
+
 	# determinism: never fuse a*b + c into an FMA (GCC's default in GNU C mode is -ffp-contract=fast)
 	add_compile_options(-ffp-contract=off)
 
@@ -149,7 +158,15 @@ elseif (CMAKE_SYSTEM_NAME STREQUAL "Windows")
 	string(REGEX REPLACE "/W[0-4]" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 
 	# avoids x87 fp-instructions entirely (extended precision bad for consistency)
-	add_compile_options(/arch:SSE2)
+	# DS_AVX: 256-bit float lanes (ds_simd.h); clang-cl needs -mxsave for the baseline check's _xgetbv
+	if (DS_AVX)
+		add_compile_options(/arch:AVX)
+		if (CMAKE_C_COMPILER_ID STREQUAL "Clang")
+			add_compile_options(/clang:-mxsave)
+		endif ()
+	else ()
+		add_compile_options(/arch:SSE2)
+	endif ()
 
 	# CPU baseline (AGENTS.md): MSVC's _lzcnt/_tzcnt/__popcnt intrinsics need no flag, clang-cl's builtins do
 	if (CMAKE_C_COMPILER_ID STREQUAL "Clang")

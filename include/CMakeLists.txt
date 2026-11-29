@@ -45,6 +45,10 @@ if (DS_LOG)
 	target_compile_definitions(DreamscapeDefine INTERFACE DS_LOG)
 endif ()
 
+if (DS_AVX)
+	target_compile_definitions(DreamscapeDefine INTERFACE DS_AVX)
+endif ()
+
 if (DS_ASAN)
 	target_compile_definitions(DreamscapeDefine INTERFACE DS_ASAN)
 endif ()

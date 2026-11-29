@@ -501,12 +501,26 @@ u32 ds_ArchBaselineCheck(void)
 	ds_Cpuid(&eax, &ebx, &ecx, &edx, 1);
 	const u32 sse2 = (edx >> 26) & 0x1;
 	const u32 popcnt = (ecx >> 23) & 0x1;
+	u32 avx = 1;
+#ifdef DS_AVX
+	/* AVX, and the OS saving the SSE and AVX state: XCR0 bits 1 and 2 (XGETBV faults without OSXSAVE) */
+	const u32 osxsave = (ecx >> 27) & 0x1;
+	avx = (ecx >> 28) & 0x1;
+	if (osxsave && avx)
+	{
+		avx = ((u32) _xgetbv(0) & 0x6) == 0x6;
+	}
+	else
+	{
+		avx = 0;
+	}
+#endif
 	ds_CpuidEx(&eax, &ebx, &ecx, &edx, 7, 0);
 	const u32 bmi1 = (ebx >> 3) & 0x1;
 	ds_Cpuid(&eax, &ebx, &ecx, &edx, (1u << 31) + 1);
 	const u32 lzcnt = (ecx >> 5) & 0x1;
 
-	return sse2 & popcnt & bmi1 & lzcnt;
+	return sse2 & popcnt & bmi1 & lzcnt & avx;
 }
 
 u32 ds_ArchConfigInit(struct arena *mem)
