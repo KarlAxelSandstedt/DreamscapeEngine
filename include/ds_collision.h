@@ -172,45 +172,6 @@ void                DBVH3RebuildPartial3(struct DBVH3 *bvh, const u32 leaf_limit
 ds_Array(u32)       DBVH3Query(struct arena *mem, const struct DBVH3 *bvh, const struct aabb *bbox, const u32 filter, const i32 group);
 ds_Array(u32)       DBVH3QueryOnGreaterBody(struct arena *mem, const struct DBVH3 *bvh, const struct DBVH3Leaf *leaf, const struct ds_BitSet *dirty, const u32 filter);
 
-/********************************** DBVHWide **********************************/
-
-struct DBVHWideNode
-{
-    f32 min_x[4];
-    f32 min_y[4];
-    f32 min_z[4];
-    f32 max_x[4];
-    f32 max_y[4];
-    f32 max_z[4];
-    u32 child[4];
-    u32 parent;
-    u32 count;
-    u32 dirty;
-    u32 pad;
-};
-DEFINE_CPOOL_STRUCT(DBVHWideNode);
-
-struct DBVHWide
-{
-    ds_Pool(DBVH3Leaf)      leaf;
-    ds_CPool(DBVHWideNode)  node;
-    u32                     root;
-    u32                     rebuild_window_size;
-    u32                     rebuild_cursor;
-    u32                     rebuild_sweep;
-    struct MQ               cost_queue;
-};
-
-struct DBVHWide     DBVHWideAlloc(struct arena *mem, const u32 initial_length, const u32 rebuild_window_size, const u32 growable);
-void                DBVHWideFree(struct DBVHWide *bvh);
-void                DBVHWideFlush(struct DBVHWide *bvh);
-void                DBVHWideValidate(const struct DBVHWide *bvh);
-u32                 DBVHWideInsert(struct DBVHWide *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox);
-void                DBVHWideRemove(struct DBVHWide *bvh, const u32 leaf);
-void                DBVHWideReinsert(struct DBVHWide *bvh, const u32 leaf, const struct aabb *bbox);
-void                DBVHWideRebuildPartial(struct DBVHWide *bvh, const u32 node_budget);
-ds_Array(u32)       DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const struct aabb *bbox, const u32 filter, const i32 group);
-
 /*
  * triangle mesh: tri_count triangles, each three indices into the v_count vertices v; no adjacency. Precondition:
  * every triangle has nonzero area (asserted by the mesh contacts). A sphere or capsule gets no contact while its
