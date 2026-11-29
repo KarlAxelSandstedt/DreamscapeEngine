@@ -527,6 +527,7 @@ static u32 SimdTestSame(const f32 *out, const f32 *expected, const u32 count)
  *   F32W128Load, F32WLoad: lane i holds src[i] for every bit pattern (zeros, infinities, quiet and signalling NaNs
  *   with payloads, subnormals, the extremes, random bits), from addresses that are not multiples of the type's size.
  *   F32W128Store, F32WStore: dst[i] receives lane i, to such addresses too; the floats around dst keep their bits.
+ *   F32W128Broadcast, F32WBroadcast: every lane holds the value's bits.
  * and against the scalar operators, lane by lane (a NaN result only has to be a NaN):
  *   F32W128Add / Sub / Mul, F32WAdd / Sub / Mul: a[i] + b[i], a[i] - b[i], a[i] * b[i].
  */
@@ -622,6 +623,24 @@ static struct test_Output SimdTest(struct test_Environment *env)
             }
 
             ok = ok && dst_bits[i] == expected;
+        }
+
+        f32 value;
+        f32 lanes[8];
+        u32 lane_bits[8];
+        memcpy(&value, bits, sizeof(value));
+        F32W128Store(lanes, F32W128Broadcast(value));
+        memcpy(lane_bits, lanes, 4*sizeof(f32));
+        for (u32 i = 0; i < 4; ++i)
+        {
+            ok = ok && lane_bits[i] == bits[0];
+        }
+
+        F32WStore(lanes, F32WBroadcast(value));
+        memcpy(lane_bits, lanes, F32W_LANES*sizeof(f32));
+        for (u32 i = 0; i < F32W_LANES; ++i)
+        {
+            ok = ok && lane_bits[i] == bits[0];
         }
 
         /* operands: special values against each other, then values near 1 (the rounding cases), then random bits */

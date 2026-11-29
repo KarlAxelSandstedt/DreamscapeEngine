@@ -53,6 +53,9 @@ static ds_ForceInline f32w      F32WLoad(const f32 src[F32W_LANES]);
 /* Unaligned Store */
 static ds_ForceInline void      F32W128Store(f32 dst[4], const f32w128 src);
 static ds_ForceInline void      F32WStore(f32 dst[F32W_LANES], const f32w src);
+/* Set every lane to value */
+static ds_ForceInline f32w128   F32W128Broadcast(const f32 value);
+static ds_ForceInline f32w      F32WBroadcast(const f32 value);
 /* Add */
 static ds_ForceInline f32w128   F32W128Add(const f32w128 a, const f32w128 b);
 static ds_ForceInline f32w      F32WAdd(const f32w a, const f32w b);
@@ -75,6 +78,11 @@ static ds_ForceInline f32w128 F32W128Load(const f32 src[4])
 static ds_ForceInline void F32W128Store(f32 dst[4], const f32w128 src)
 {
     _mm_storeu_ps(dst, src);
+}
+
+static ds_ForceInline f32w128 F32W128Broadcast(const f32 value)
+{
+    return _mm_set1_ps(value);
 }
 
 static ds_ForceInline f32w128 F32W128Add(const f32w128 a, const f32w128 b)
@@ -108,6 +116,11 @@ static ds_ForceInline void F32WStore(f32 dst[F32W_LANES], const f32w src)
     _mm256_storeu_ps(dst, src);
 }
 
+static ds_ForceInline f32w F32WBroadcast(const f32 value)
+{
+    return _mm256_set1_ps(value);
+}
+
 static ds_ForceInline f32w F32WAdd(const f32w a, const f32w b)
 {
     return _mm256_add_ps(a, b);
@@ -133,6 +146,11 @@ static ds_ForceInline f32w F32WLoad(const f32 src[F32W_LANES])
 static ds_ForceInline void F32WStore(f32 dst[F32W_LANES], const f32w src)
 {
     _mm_storeu_ps(dst, src);
+}
+
+static ds_ForceInline f32w F32WBroadcast(const f32 value)
+{
+    return _mm_set1_ps(value);
 }
 
 static ds_ForceInline f32w F32WAdd(const f32w a, const f32w b)
