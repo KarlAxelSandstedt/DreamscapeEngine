@@ -2216,6 +2216,143 @@ struct test_Output TriNormalTest(struct test_Environment *env)
 	return output;
 }
 
+/* the surface area of box, in AABBWideArea's order of operations */
+static f32 AABBWideTestArea(const struct aabb *box)
+{
+    const v3 size = V3Sub(box->max, box->min);
+    const f32 half = size.x*(size.y + size.z) + size.y*size.z;
+    return half + half;
+}
+
+/* 1 if the two boxes have the same bits */
+static u32 AABBWideTestSame(const struct aabb *a, const struct aabb *b)
+{
+    for (u32 i = 0; i < 3; ++i)
+    {
+        if ((b32) { .f = a->min.buf[i] }.u != (b32) { .f = b->min.buf[i] }.u)
+        {
+            return 0;
+        }
+
+        if ((b32) { .f = a->max.buf[i] }.u != (b32) { .f = b->max.buf[i] }.u)
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+/*
+ * AABBWide against struct aabb, bit for bit. Random boxes (two scales; some flat, some with a bound at +0 or -0)
+ * in a random subset of the four lanes, the other lanes cleared; a random query box that at times touches lane 0's:
+ *   AABBWideGet returns what AABBWideSet wrote, and (+inf, -inf) for a cleared lane;
+ *   AABBWideTest's bit of a lane is AabbTest, 0 for a cleared lane;
+ *   AABBWideArea is the surface area 2 (x (y + z) + y z) of the lane's side lengths, +inf for a cleared lane;
+ *   AABBWideUnionArea is that of BboxUnion(lane, box), for a cleared lane the box's own;
+ *   AABBWideUnion is V3Min / V3Max over the lanes paired (0, 2) and (1, 3), then over the two results.
+ */
+struct test_Output AABBWideScalarTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    const f32 scale_set[2] = { 1.0f, 1e3f };
+    const f32 zero_set[2] = { 0.0f, -0.0f };
+    const struct aabb empty =
+    {
+        .min = V3(F32_INFINITY, F32_INFINITY, F32_INFINITY),
+        .max = V3(-F32_INFINITY, -F32_INFINITY, -F32_INFINITY),
+    };
+    u32 ok = 1;
+    u32 hit_count = 0;
+    u32 miss_count = 0;
+    for (u32 k = 0; k < 100000; ++k)
+    {
+        const f32 scale = scale_set[k % 2];
+        struct aabb box[5];
+        for (u32 i = 0; i < 5; ++i)
+        {
+            const v3 c = V3RandomRange(-2.0f*scale, 2.0f*scale);
+            v3 h = V3RandomRange(0.0f, 1.5f*scale);
+            if ((k + i) % 5 == 0)
+            {
+                h.buf[(k + i) % 3] = 0.0f;
+            }
+
+            box[i].min = V3Sub(c, h);
+            box[i].max = V3Add(c, h);
+            if ((k + i) % 3 == 0)
+            {
+                const u32 axis = (u32) RngU64Range(0, 2);
+                const u32 sign = (u32) RngU64Range(0, 1);
+                box[i].min.buf[axis] = zero_set[sign];
+                box[i].max.buf[axis] = F32Abs(box[i].max.buf[axis]);
+            }
+        }
+
+        struct aabb query = box[4];
+        if (k % 13 == 0)
+        {
+            query = box[0];
+            query.min.x = box[0].max.x;
+            query.max.x = box[0].max.x + scale;
+        }
+
+        const u32 lanes = (u32) RngU64Range(0, 15);
+        struct AABBWide wide;
+        for (u32 i = 0; i < 4; ++i)
+        {
+            if ((lanes >> i) & 1)
+            {
+                AABBWideSet(&wide, i, box + i);
+            }
+            else
+            {
+                AABBWideClear(&wide, i);
+            }
+        }
+
+        f32 area[4];
+        f32 union_area[4];
+        struct aabb lane[4];
+        AABBWideArea(area, &wide);
+        AABBWideUnionArea(union_area, &wide, &query);
+        const u32 mask = AABBWideTest(&wide, &query);
+        for (u32 i = 0; i < 4; ++i)
+        {
+            const u32 set = (lanes >> i) & 1;
+            const struct aabb *expected = &empty;
+            if (set)
+            {
+                expected = box + i;
+            }
+
+            lane[i] = AABBWideGet(&wide, i);
+            const struct aabb joined = BboxUnion(*expected, query);
+            const u32 hit = set && AabbTest(expected, &query);
+            hit_count += hit;
+            miss_count += set && !hit;
+            ok = ok && AABBWideTestSame(lane + i, expected);
+            ok = ok && ((mask >> i) & 1) == hit;
+            ok = ok && (b32) { .f = area[i] }.u == (b32) { .f = AABBWideTestArea(expected) }.u;
+            ok = ok && (set || area[i] == F32_INFINITY);
+            ok = ok && (b32) { .f = union_area[i] }.u == (b32) { .f = AABBWideTestArea(&joined) }.u;
+        }
+
+        const struct aabb all = AABBWideUnion(&wide);
+        const struct aabb all_expected =
+        {
+            .min = V3Min(V3Min(lane[0].min, lane[2].min), V3Min(lane[1].min, lane[3].min)),
+            .max = V3Max(V3Max(lane[0].max, lane[2].max), V3Max(lane[1].max, lane[3].max)),
+        };
+        ok = ok && AABBWideTestSame(&all, &all_expected);
+    }
+    TEST_TRUE(ok);
+    fprintf(stdout, "\tAABBWideScalarTest: 100000 rounds; lane tests %u hit, %u missed\n", hit_count, miss_count);
+
+	return output;
+}
+
 static struct test_Output (*geometry_tests[])(struct test_Environment *) =
 {
 	TriNormalTest,
@@ -2223,6 +2360,7 @@ static struct test_Output (*geometry_tests[])(struct test_Environment *) =
 	SegmentLineClosestTest,
 	SegmentPointTest,
 	BboxRotateTest,
+	AABBWideScalarTest,
 	PlaneExactTest,
 	PlaneRandomTest,
 	SegmentShortTest,

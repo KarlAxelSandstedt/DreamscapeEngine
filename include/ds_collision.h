@@ -187,16 +187,11 @@ DEFINE_POOL(DBVHWideLeaf);
 
 struct DBVHWideNode
 {
-    f32 min_x[4];
-    f32 min_y[4];
-    f32 min_z[4];
-    f32 max_x[4];
-    f32 max_y[4];
-    f32 max_z[4];
-    u32 child[4];
-    u32 parent;
-    u32 count;
-    u32 pad[2];
+    struct AABBWide box;
+    u32             child[4];
+    u32             parent;
+    u32             count;
+    u32             pad[2];
 };
 DEFINE_CPOOL_STRUCT(DBVHWideNode);
 

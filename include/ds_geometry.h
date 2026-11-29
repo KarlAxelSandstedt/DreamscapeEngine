@@ -59,6 +59,16 @@ struct aabb
 	v3 max;
 };
 
+struct AABBWide
+{
+	f32 min_x[4];
+	f32 min_y[4];
+	f32 min_z[4];
+	f32 max_x[4];
+	f32 max_y[4];
+	f32 max_z[4];
+};
+
 /*
  * plane: the points x with dot(n, x) = signed_distance, where n is the stored normal (16 B).
  *
@@ -246,6 +256,14 @@ static ds_ForceInline u32 AabbContains(const struct aabb *a, const struct aabb *
 static ds_ForceInline u32 AabbContainsMargin(const struct aabb *a, const struct aabb *b, const f32 margin);
 /* Return the axis with the largest side length (ties: the lowest axis) */
 static ds_ForceInline u32 AabbMaxAxis(const struct aabb a);
+
+static ds_ForceInline void AABBWideSet(struct AABBWide *wide, const u32 lane, const struct aabb *box);
+static ds_ForceInline void AABBWideClear(struct AABBWide *wide, const u32 lane);
+static ds_ForceInline struct aabb AABBWideGet(const struct AABBWide *wide, const u32 lane);
+static ds_ForceInline struct aabb AABBWideUnion(const struct AABBWide *wide);
+static ds_ForceInline void AABBWideArea(f32 area[4], const struct AABBWide *wide);
+static ds_ForceInline void AABBWideUnionArea(f32 area[4], const struct AABBWide *wide, const struct aabb *box);
+static ds_ForceInline u32 AABBWideTest(const struct AABBWide *wide, const struct aabb *box);
 
 /********************************* triangle *********************************/
 
@@ -652,6 +670,102 @@ static ds_ForceInline u32 AabbMaxAxis(const struct aabb a)
 	}
 
 	return axis;
+}
+
+static ds_ForceInline void AABBWideSet(struct AABBWide *wide, const u32 lane, const struct aabb *box)
+{
+	wide->min_x[lane] = box->min.x;
+	wide->min_y[lane] = box->min.y;
+	wide->min_z[lane] = box->min.z;
+	wide->max_x[lane] = box->max.x;
+	wide->max_y[lane] = box->max.y;
+	wide->max_z[lane] = box->max.z;
+}
+
+static ds_ForceInline void AABBWideClear(struct AABBWide *wide, const u32 lane)
+{
+	wide->min_x[lane] = F32_INFINITY;
+	wide->min_y[lane] = F32_INFINITY;
+	wide->min_z[lane] = F32_INFINITY;
+	wide->max_x[lane] = -F32_INFINITY;
+	wide->max_y[lane] = -F32_INFINITY;
+	wide->max_z[lane] = -F32_INFINITY;
+}
+
+static ds_ForceInline struct aabb AABBWideGet(const struct AABBWide *wide, const u32 lane)
+{
+	const struct aabb box =
+	{
+		.min = V3(wide->min_x[lane], wide->min_y[lane], wide->min_z[lane]),
+		.max = V3(wide->max_x[lane], wide->max_y[lane], wide->max_z[lane]),
+	};
+	return box;
+}
+
+static ds_ForceInline struct aabb AABBWideUnion(const struct AABBWide *wide)
+{
+	/* F32Min and F32Max over the lanes paired (0, 2) and (1, 3), then over the two results */
+	__m128 min_x = _mm_loadu_ps(wide->min_x);
+	__m128 min_y = _mm_loadu_ps(wide->min_y);
+	__m128 min_z = _mm_loadu_ps(wide->min_z);
+	__m128 max_x = _mm_loadu_ps(wide->max_x);
+	__m128 max_y = _mm_loadu_ps(wide->max_y);
+	__m128 max_z = _mm_loadu_ps(wide->max_z);
+	min_x = _mm_min_ps(min_x, _mm_movehl_ps(min_x, min_x));
+	min_y = _mm_min_ps(min_y, _mm_movehl_ps(min_y, min_y));
+	min_z = _mm_min_ps(min_z, _mm_movehl_ps(min_z, min_z));
+	max_x = _mm_max_ps(max_x, _mm_movehl_ps(max_x, max_x));
+	max_y = _mm_max_ps(max_y, _mm_movehl_ps(max_y, max_y));
+	max_z = _mm_max_ps(max_z, _mm_movehl_ps(max_z, max_z));
+	min_x = _mm_min_ss(min_x, _mm_shuffle_ps(min_x, min_x, 1));
+	min_y = _mm_min_ss(min_y, _mm_shuffle_ps(min_y, min_y, 1));
+	min_z = _mm_min_ss(min_z, _mm_shuffle_ps(min_z, min_z, 1));
+	max_x = _mm_max_ss(max_x, _mm_shuffle_ps(max_x, max_x, 1));
+	max_y = _mm_max_ss(max_y, _mm_shuffle_ps(max_y, max_y, 1));
+	max_z = _mm_max_ss(max_z, _mm_shuffle_ps(max_z, max_z, 1));
+
+	const struct aabb box =
+	{
+		.min = V3(_mm_cvtss_f32(min_x), _mm_cvtss_f32(min_y), _mm_cvtss_f32(min_z)),
+		.max = V3(_mm_cvtss_f32(max_x), _mm_cvtss_f32(max_y), _mm_cvtss_f32(max_z)),
+	};
+	return box;
+}
+
+static ds_ForceInline void AABBWideArea(f32 area[4], const struct AABBWide *wide)
+{
+	const __m128 size_x = _mm_sub_ps(_mm_loadu_ps(wide->max_x), _mm_loadu_ps(wide->min_x));
+	const __m128 size_y = _mm_sub_ps(_mm_loadu_ps(wide->max_y), _mm_loadu_ps(wide->min_y));
+	const __m128 size_z = _mm_sub_ps(_mm_loadu_ps(wide->max_z), _mm_loadu_ps(wide->min_z));
+	const __m128 half = _mm_add_ps(_mm_mul_ps(size_x, _mm_add_ps(size_y, size_z)), _mm_mul_ps(size_y, size_z));
+	_mm_storeu_ps(area, _mm_add_ps(half, half));
+}
+
+static ds_ForceInline void AABBWideUnionArea(f32 area[4], const struct AABBWide *wide, const struct aabb *box)
+{
+	const __m128 min_x = _mm_min_ps(_mm_loadu_ps(wide->min_x), _mm_set1_ps(box->min.x));
+	const __m128 min_y = _mm_min_ps(_mm_loadu_ps(wide->min_y), _mm_set1_ps(box->min.y));
+	const __m128 min_z = _mm_min_ps(_mm_loadu_ps(wide->min_z), _mm_set1_ps(box->min.z));
+	const __m128 max_x = _mm_max_ps(_mm_loadu_ps(wide->max_x), _mm_set1_ps(box->max.x));
+	const __m128 max_y = _mm_max_ps(_mm_loadu_ps(wide->max_y), _mm_set1_ps(box->max.y));
+	const __m128 max_z = _mm_max_ps(_mm_loadu_ps(wide->max_z), _mm_set1_ps(box->max.z));
+	const __m128 size_x = _mm_sub_ps(max_x, min_x);
+	const __m128 size_y = _mm_sub_ps(max_y, min_y);
+	const __m128 size_z = _mm_sub_ps(max_z, min_z);
+	const __m128 half = _mm_add_ps(_mm_mul_ps(size_x, _mm_add_ps(size_y, size_z)), _mm_mul_ps(size_y, size_z));
+	_mm_storeu_ps(area, _mm_add_ps(half, half));
+}
+
+static ds_ForceInline u32 AABBWideTest(const struct AABBWide *wide, const struct aabb *box)
+{
+	__m128 hit = _mm_cmple_ps(_mm_loadu_ps(wide->min_x), _mm_set1_ps(box->max.x));
+	hit = _mm_and_ps(hit, _mm_cmple_ps(_mm_set1_ps(box->min.x), _mm_loadu_ps(wide->max_x)));
+	hit = _mm_and_ps(hit, _mm_cmple_ps(_mm_loadu_ps(wide->min_y), _mm_set1_ps(box->max.y)));
+	hit = _mm_and_ps(hit, _mm_cmple_ps(_mm_set1_ps(box->min.y), _mm_loadu_ps(wide->max_y)));
+	hit = _mm_and_ps(hit, _mm_cmple_ps(_mm_loadu_ps(wide->min_z), _mm_set1_ps(box->max.z)));
+	hit = _mm_and_ps(hit, _mm_cmple_ps(_mm_set1_ps(box->min.z), _mm_loadu_ps(wide->max_z)));
+
+	return (u32) _mm_movemask_ps(hit);
 }
 
 /****************************** tri_mesh: inline definitions *******************************/
