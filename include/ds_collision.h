@@ -130,6 +130,7 @@ struct DBVH3Node
     struct aabb bbox;
     u32         child[2];
     u32         parent;
+    u32         count;
 };
 DEFINE_CPOOL_STRUCT(DBVH3Node);
 
@@ -153,7 +154,8 @@ struct DBVH3
     u32                 rebuild_cursor;
     u32                 rebuild_order;
     u32                 rebuild_step;
-    struct MQA          cost_queue;
+    u32                 rebuild_sweep;
+    struct MQ           cost_queue;
 };
 
 struct DBVH3        DBVH3Alloc(struct arena *mem, const u32 initial_length, const u32 rebuild_window_size, const u32 rebuild_window_advance, const u32 growable);

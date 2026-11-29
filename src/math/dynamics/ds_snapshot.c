@@ -2105,7 +2105,7 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 	}
 
 	/* DBVH3 is not in the stream: fill it from the dynamic tree's leaves */
-	pipeline->dbvh3 = DBVH3Alloc(NULL, pipeline->shape_pool.length, 1, 1, GROWABLE);
+	pipeline->dbvh3 = DBVH3Alloc(NULL, pipeline->shape_pool.length, 512, 1, GROWABLE);
 	pipeline->dbvh3_step_debt = 0;
 	pipeline->dbvh3_sweep_debt = 0;
 	for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)

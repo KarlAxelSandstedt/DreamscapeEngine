@@ -255,7 +255,7 @@ struct ds_Dynamics ds_DynamicsAlloc(const struct ds_DynamicsConfig *config, cons
 	pipeline.bvh[DS_MOTION_DYNAMIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
 	pipeline.bvh[DS_MOTION_STATIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
 	pipeline.bvh[DS_MOTION_KINEMATIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
-    pipeline.dbvh3 = DBVH3Alloc(NULL, initial_size, 1, 1, GROWABLE);
+    pipeline.dbvh3 = DBVH3Alloc(NULL, initial_size, 512, 1, GROWABLE);
     pipeline.shape_dirty_set = ds_BitSetAlloc(NULL, initial_size, 0, GROWABLE);
     ds_CPoolAlloc(NULL, pipeline.dirty_shape_query, initial_size, GROWABLE);
 
@@ -1989,7 +1989,7 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         {
             ProfZoneNamed("DBVH3 Partial3");
             pipeline->dbvh3_sweep_debt -= 1024;
-            DBVH3RebuildPartial3(dbvh3, 512, 1024);
+            DBVH3RebuildPartial3(dbvh3, dbvh3->rebuild_window_size, 1024);
             ProfZoneEnd;
         }
 

@@ -660,14 +660,14 @@ struct DBVH3 DBVH3Alloc(struct arena *mem, const u32 initial_length, const u32 r
     };
     ds_PoolAlloc(mem, bvh.leaf, initial_length, growable);
     ds_CPoolAlloc(mem, bvh.node, initial_length, growable);
-    bvh.cost_queue = MQAAlloc(NULL, COST_QUEUE_INITIAL_COUNT, growable);
+    bvh.cost_queue = MQAlloc(NULL, COST_QUEUE_INITIAL_COUNT, growable);
 
     return bvh;
 }
 
 void DBVH3Free(struct DBVH3 *bvh)
 {
-    MQADealloc(&bvh->cost_queue);
+    MQDealloc(&bvh->cost_queue);
     ds_CPoolDealloc(bvh->node);
     ds_PoolDealloc(bvh->leaf);
 }
@@ -676,7 +676,7 @@ void DBVH3Flush(struct DBVH3 *bvh)
 {
     ds_PoolFlush(bvh->leaf);
     ds_CPoolFlush(bvh->node);
-    MQAFlush(&bvh->cost_queue);
+    MQFlush(&bvh->cost_queue);
     bvh->root = U32_MAX;
     bvh->rebuild_path = 0;
     bvh->rebuild_depth = 0;
@@ -684,6 +684,7 @@ void DBVH3Flush(struct DBVH3 *bvh)
     bvh->rebuild_cursor = 0;
     bvh->rebuild_order = 0;
     bvh->rebuild_step = 0;
+    bvh->rebuild_sweep = 0;
 }
 
 void DBVH3Validate(const struct DBVH3 *bvh)
@@ -730,16 +731,21 @@ void DBVH3Validate(const struct DBVH3 *bvh)
         {
             ds_Assert(node->parent == prev);
             const struct aabb *box[2];
+            u32 count = 0;
             for (u32 s = 0; s < 2; ++s)
             {
                 const u32 child = node->child[s];
                 box[s] = (child & DBVH3_LEAF)
                     ? &leaves[child & ~DBVH3_LEAF].bbox
                     : &nodes[child].bbox;
+                count += (child & DBVH3_LEAF)
+                    ? 1
+                    : nodes[child].count;
             }
 
             const struct aabb box_union = BboxUnion(*box[0], *box[1]);
             ds_Assert(AabbContains(&node->bbox, &box_union) && AabbContains(&box_union, &node->bbox));
+            ds_Assert(node->count == count);
 
             node_count += 1;
             prev = at;
@@ -822,9 +828,16 @@ static void DBVH3BalanceNode(struct DBVH3 *bvh, const u32 index)
             nodes[down].parent = child;
         }
 
+        const u32 up_count = (up & DBVH3_LEAF)
+            ? 1
+            : nodes[up].count;
+        const u32 down_count = (down & DBVH3_LEAF)
+            ? 1
+            : nodes[down].count;
         node->child[1 - side] = up;
         nodes[child].child[1 - stay] = down;
         nodes[child].bbox = box_best;
+        nodes[child].count = nodes[child].count - up_count + down_count;
     }
 
     /* (3) refit node's box */
@@ -835,43 +848,52 @@ static void DBVH3BalanceNode(struct DBVH3 *bvh, const u32 index)
  * The node (or leaf) to merge a box with so that the tree's area grows least: branch and bound from the root over
  * the minimum surface area heuristic, the queue ordered by the area the box adds to the nodes above a candidate.
  * Algorithm 1 of Bittner, Hapala, Havran, Fast Insertion-Based Optimization of Bounding Volume Hierarchies (2013).
+ * A node with fewer than leaf_limit leaves is not looked into (0: every node is): it stands for a place somewhere
+ * inside it, at the area the node grows by plus the box's own area, the least such a place can cost.
  */
-static u32 DBVH3FindNodeForReinsertion(struct DBVH3 *bvh, const struct aabb *bbox)
+static u32 DBVH3FindNodeForReinsertion(struct DBVH3 *bvh, const struct aabb *bbox, const u32 leaf_limit)
 {
     const struct DBVH3Leaf *leaves = bvh->leaf.buf;
     const struct DBVH3Node *nodes = bvh->node.buf;
     const f32 bbox_cost = BodySah(bbox);
     u32 best = bvh->root;
     f32 best_cost = F32_INFINITY;
-    MQAPush(&bvh->cost_queue, 0.0f, bvh->root);
-    while (bvh->cost_queue.object_pool.count > 0)
+    MQPush(&bvh->cost_queue, bvh->root, 0.0f);
+    while (bvh->cost_queue.count > 0)
     {
-        const f32 inherited_cost = bvh->cost_queue.elements[0].priority;
+        const f32 inherited_cost = MQPeek(&bvh->cost_queue).f;
         if (inherited_cost + bbox_cost >= best_cost)
         {
             break;
         }
 
-        const u32 at = MQAPop(&bvh->cost_queue);
+        const u32 at = MQPop(&bvh->cost_queue).u;
         const struct aabb *box = (at & DBVH3_LEAF)
             ? &leaves[at & ~DBVH3_LEAF].bbox
             : &nodes[at].bbox;
         const struct aabb box_union = BboxUnion(*bbox, *box);
+        const u32 inside = !(at & DBVH3_LEAF) && nodes[at].count < leaf_limit;
         f32 cost = inherited_cost + BodySah(&box_union);
-        if (cost < best_cost)
+        f32 place_cost = cost;
+        if (inside)
         {
-            best_cost = cost;
+            place_cost = cost - BodySah(box) + bbox_cost;
+        }
+
+        if (place_cost < best_cost)
+        {
+            best_cost = place_cost;
             best = at;
         }
 
         cost -= BodySah(box);
-        if (!(at & DBVH3_LEAF) && cost + bbox_cost < best_cost)
+        if (!(at & DBVH3_LEAF) && !inside && cost + bbox_cost < best_cost)
         {
-            MQAPush(&bvh->cost_queue, cost, nodes[at].child[0]);
-            MQAPush(&bvh->cost_queue, cost, nodes[at].child[1]);
+            MQPush(&bvh->cost_queue, nodes[at].child[0], cost);
+            MQPush(&bvh->cost_queue, nodes[at].child[1], cost);
         }
     }
-    MQAFlush(&bvh->cost_queue);
+    MQFlush(&bvh->cost_queue);
 
     return best;
 }
@@ -901,10 +923,13 @@ u32 DBVH3Insert(struct DBVH3 *bvh, const u32 body, const u32 shape, const u32 ca
     struct DBVH3Node *nodes = bvh->node.buf;
 
     /* (1) find best sibling */
-    const u32 best = DBVH3FindNodeForReinsertion(bvh, bbox);
+    const u32 best = DBVH3FindNodeForReinsertion(bvh, bbox, 0);
     const struct aabb *best_box = (best & DBVH3_LEAF)
         ? &leaves[best & ~DBVH3_LEAF].bbox
         : &nodes[best].bbox;
+    const u32 best_count = (best & DBVH3_LEAF)
+        ? 1
+        : nodes[best].count;
 
     /* (2) setup a new parent node for the new leaf and its sibling */
     u32 parent;
@@ -937,12 +962,14 @@ u32 DBVH3Insert(struct DBVH3 *bvh, const u32 body, const u32 shape, const u32 ca
         .bbox = BboxUnion(*bbox, *best_box),
         .child = { best, DBVH3_LEAF | leaf.index },
         .parent = parent,
+        .count = best_count + 1,
     };
     leaves[leaf.index].parent = internal.index;
 
-    /* (3) from the new node's parent up to the root: refit and rotate */
+    /* (3) from the new node's parent up to the root: one leaf more, refit and rotate */
     for (u32 at = parent; at != U32_MAX; at = nodes[at].parent)
     {
+        nodes[at].count += 1;
         DBVH3BalanceNode(bvh, at);
     }
 
@@ -961,7 +988,7 @@ void DBVH3Remove(struct DBVH3 *bvh, const u32 leaf)
         return;
     }
 
-    /* (1) unlink: the sibling takes the parent node's place */
+    /* (1) unlink: the sibling takes the parent node's place; every node above loses a leaf and is refitted */
     u32 sibling = nodes[internal].child[0];
     if (sibling == (DBVH3_LEAF | leaf))
     {
@@ -991,7 +1018,6 @@ void DBVH3Remove(struct DBVH3 *bvh, const u32 leaf)
         nodes[grandparent].child[1] = sibling;
     }
 
-    /* deflate: each box above becomes the union of its children's, up to the first one that does not change */
     for (u32 at = grandparent; at != U32_MAX; at = nodes[at].parent)
     {
         const struct aabb *box[2];
@@ -1003,13 +1029,8 @@ void DBVH3Remove(struct DBVH3 *bvh, const u32 leaf)
                 : &nodes[child].bbox;
         }
 
-        const struct aabb box_union = BboxUnion(*box[0], *box[1]);
-        if (AabbContains(&box_union, &nodes[at].bbox))
-        {
-            break;
-        }
-
-        nodes[at].bbox = box_union;
+        nodes[at].bbox = BboxUnion(*box[0], *box[1]);
+        nodes[at].count -= 1;
     }
 
     /* (2) free the parent node: the last node moves into its slot, and its links follow it */
@@ -1057,7 +1078,7 @@ void DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox)
         return;
     }
 
-    /* (1) unlink: the sibling takes the parent node's place */
+    /* (1) unlink: the sibling takes the parent node's place; every node above loses a leaf and is refitted */
     u32 sibling = nodes[internal].child[0];
     if (sibling == (DBVH3_LEAF | leaf))
     {
@@ -1087,7 +1108,6 @@ void DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox)
         nodes[grandparent].child[1] = sibling;
     }
 
-    /* deflate: each box above becomes the union of its children's, up to the first one that does not change */
     for (u32 at = grandparent; at != U32_MAX; at = nodes[at].parent)
     {
         const struct aabb *box[2];
@@ -1099,61 +1119,92 @@ void DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox)
                 : &nodes[child].bbox;
         }
 
-        const struct aabb box_union = BboxUnion(*box[0], *box[1]);
-        if (AabbContains(&box_union, &nodes[at].bbox))
-        {
-            break;
-        }
-
-        nodes[at].bbox = box_union;
+        nodes[at].bbox = BboxUnion(*box[0], *box[1]);
+        nodes[at].count -= 1;
     }
 
-    /* (2) down to a leaf through the child that grows least (child 0 on a tie), enlarging the boxes passed */
-    u32 parent = U32_MAX;
-    u32 at = bvh->root;
-    while (!(at & DBVH3_LEAF))
+    /*
+     * (2) the place: the search's best node; a subtree of fewer than rebuild_window_size leaves is not searched
+     * but walked down to a leaf, through the child that grows least (child 0 on a tie)
+     */
+    u32 place = DBVH3FindNodeForReinsertion(bvh, bbox, bvh->rebuild_window_size);
+    if (!(place & DBVH3_LEAF) && nodes[place].count < bvh->rebuild_window_size)
     {
-        struct DBVH3Node *node = nodes + at;
-        node->bbox = BboxUnion(node->bbox, *bbox);
-        f32 growth[2];
-        for (u32 s = 0; s < 2; ++s)
+        while (!(place & DBVH3_LEAF))
         {
-            const u32 child = node->child[s];
-            const struct aabb *box = (child & DBVH3_LEAF)
-                ? &leaves[child & ~DBVH3_LEAF].bbox
-                : &nodes[child].bbox;
-            const struct aabb box_union = BboxUnion(*box, *bbox);
-            growth[s] = BodySah(&box_union) - BodySah(box);
-        }
+            f32 growth[2];
+            for (u32 s = 0; s < 2; ++s)
+            {
+                const u32 child = nodes[place].child[s];
+                const struct aabb *box = (child & DBVH3_LEAF)
+                    ? &leaves[child & ~DBVH3_LEAF].bbox
+                    : &nodes[child].bbox;
+                const struct aabb box_union = BboxUnion(*box, *bbox);
+                growth[s] = BodySah(&box_union) - BodySah(box);
+            }
 
-        parent = at;
-        at = node->child[0];
-        if (growth[1] < growth[0])
-        {
-            at = node->child[1];
+            u32 side = 0;
+            if (growth[1] < growth[0])
+            {
+                side = 1;
+            }
+
+            place = nodes[place].child[side];
         }
     }
 
-    /* (3) the leaf's old parent node takes that leaf's place and holds both */
-    nodes[internal] = (struct DBVH3Node)
+    /* (3) the leaf's old parent node takes that place and holds both; every node above gains a leaf and is refitted */
+    u32 parent;
+    u32 place_count = 1;
+    const struct aabb *place_box;
+    if (place & DBVH3_LEAF)
     {
-        .bbox = BboxUnion(leaves[at & ~DBVH3_LEAF].bbox, *bbox),
-        .child = { at, DBVH3_LEAF | leaf },
-        .parent = parent,
-    };
-    leaves[at & ~DBVH3_LEAF].parent = internal;
-    leaves[leaf].parent = internal;
+        parent = leaves[place & ~DBVH3_LEAF].parent;
+        place_box = &leaves[place & ~DBVH3_LEAF].bbox;
+        leaves[place & ~DBVH3_LEAF].parent = internal;
+    }
+    else
+    {
+        parent = nodes[place].parent;
+        place_box = &nodes[place].bbox;
+        place_count = nodes[place].count;
+        nodes[place].parent = internal;
+    }
+
     if (parent == U32_MAX)
     {
         bvh->root = internal;
     }
-    else if (nodes[parent].child[0] == at)
+    else if (nodes[parent].child[0] == place)
     {
         nodes[parent].child[0] = internal;
     }
     else
     {
         nodes[parent].child[1] = internal;
+    }
+
+    nodes[internal] = (struct DBVH3Node)
+    {
+        .bbox = BboxUnion(*place_box, *bbox),
+        .child = { place, DBVH3_LEAF | leaf },
+        .parent = parent,
+        .count = place_count + 1,
+    };
+    leaves[leaf].parent = internal;
+    for (u32 at = parent; at != U32_MAX; at = nodes[at].parent)
+    {
+        const struct aabb *box[2];
+        for (u32 s = 0; s < 2; ++s)
+        {
+            const u32 child = nodes[at].child[s];
+            box[s] = (child & DBVH3_LEAF)
+                ? &leaves[child & ~DBVH3_LEAF].bbox
+                : &nodes[child].bbox;
+        }
+
+        nodes[at].bbox = BboxUnion(*box[0], *box[1]);
+        nodes[at].count += 1;
     }
 }
 
@@ -1390,6 +1441,9 @@ void DBVH3RebuildPartial2(struct DBVH3 *bvh, const u32 count)
             nodes[grandparent].child[1] = sibling;
         }
 
+        const u32 moved_count = (moved & DBVH3_LEAF)
+            ? 1
+            : nodes[moved].count;
         for (u32 at = grandparent; at != U32_MAX; at = nodes[at].parent)
         {
             const struct aabb *box[2];
@@ -1401,20 +1455,18 @@ void DBVH3RebuildPartial2(struct DBVH3 *bvh, const u32 count)
                     : &nodes[child].bbox;
             }
 
-            const struct aabb box_union = BboxUnion(*box[0], *box[1]);
-            if (AabbContains(&box_union, &nodes[at].bbox))
-            {
-                break;
-            }
-
-            nodes[at].bbox = box_union;
+            nodes[at].bbox = BboxUnion(*box[0], *box[1]);
+            nodes[at].count -= moved_count;
         }
 
         /* (2) reinsert: merged with the best node, the inner node their parent again; the boxes above are refitted */
-        const u32 best = DBVH3FindNodeForReinsertion(bvh, moved_box);
+        const u32 best = DBVH3FindNodeForReinsertion(bvh, moved_box, 0);
         const struct aabb *best_box = (best & DBVH3_LEAF)
             ? &leaves[best & ~DBVH3_LEAF].bbox
             : &nodes[best].bbox;
+        const u32 best_count = (best & DBVH3_LEAF)
+            ? 1
+            : nodes[best].count;
         u32 parent;
         if (best & DBVH3_LEAF)
         {
@@ -1445,6 +1497,7 @@ void DBVH3RebuildPartial2(struct DBVH3 *bvh, const u32 count)
             .bbox = BboxUnion(*moved_box, *best_box),
             .child = { best, moved },
             .parent = parent,
+            .count = best_count + moved_count,
         };
         for (u32 at = parent; at != U32_MAX; at = nodes[at].parent)
         {
@@ -1457,13 +1510,8 @@ void DBVH3RebuildPartial2(struct DBVH3 *bvh, const u32 count)
                     : &nodes[child].bbox;
             }
 
-            const struct aabb box_union = BboxUnion(*box[0], *box[1]);
-            if (AabbContains(&nodes[at].bbox, &box_union))
-            {
-                break;
-            }
-
-            nodes[at].bbox = box_union;
+            nodes[at].bbox = BboxUnion(*box[0], *box[1]);
+            nodes[at].count += moved_count;
         }
     }
 
@@ -1518,6 +1566,7 @@ static u32 DBVH3UnitRebuild(struct arena *mem, struct DBVH3 *bvh, struct DBVH3Un
     ArenaPushRecord(mem);
     struct DBVH3UnitRange *range = ArenaPush(mem, leaf_count*sizeof(struct DBVH3UnitRange));
     struct aabb *slot_box = ArenaPush(mem, node_count*sizeof(struct aabb));
+    u32 *slot_count = ArenaPush(mem, node_count*sizeof(u32));
     /* slot_child[2*slot + s]: a leaf (DBVH3_LEAF | index) or the slot of a node laid out later */
     u32 *slot_child = ArenaPush(mem, 2*node_count*sizeof(u32));
 
@@ -1611,12 +1660,16 @@ static u32 DBVH3UnitRebuild(struct arena *mem, struct DBVH3 *bvh, struct DBVH3Un
     for (u32 i = node_count; i > 0; --i)
     {
         const struct aabb *box[2];
+        slot_count[i - 1] = 0;
         for (u32 s = 0; s < 2; ++s)
         {
             const u32 child = slot_child[2*(i - 1) + s];
             box[s] = (child & DBVH3_LEAF)
                 ? &leaves[child & ~DBVH3_LEAF].bbox
                 : &slot_box[child];
+            slot_count[i - 1] += (child & DBVH3_LEAF)
+                ? 1
+                : slot_count[child];
         }
 
         slot_box[i - 1] = BboxUnion(*box[0], *box[1]);
@@ -1646,6 +1699,7 @@ static u32 DBVH3UnitRebuild(struct arena *mem, struct DBVH3 *bvh, struct DBVH3Un
             }
 
             nodes[index].bbox = slot_box[slot];
+            nodes[index].count = slot_count[slot];
         }
     }
     ArenaPopRecord(mem);
@@ -1655,10 +1709,12 @@ static u32 DBVH3UnitRebuild(struct arena *mem, struct DBVH3 *bvh, struct DBVH3Un
 
 /*
  * The sweep of DBVH3RebuildPartial1, same position and moves, with subtrees rebuilt on the way down: a node the
- * sweep enters is probed, its leaves counted by walking it, up to leaf_limit; with fewer, the subtree is rebuilt
- * (DBVH3UnitRebuild; one or two leaves: left alone) and counts as done, and the sweep does not go into it. The
- * nodes above, which it arrives at on the way up, are refitted and rotated (DBVH3BalanceNode). The call ends once
- * the nodes probed, the nodes of the rebuilt subtrees and the nodes arrived at add up to node_budget.
+ * sweep enters with fewer than leaf_limit leaves is rebuilt (DBVH3UnitRebuild; one or two leaves: left alone) and
+ * counts as done, and the sweep does not go into it. The nodes above, which it arrives at on the way up, are
+ * refitted and rotated (DBVH3BalanceNode). The call ends once the nodes of the rebuilt subtrees, counted twice
+ * (gathered, rebuilt), and the nodes and leaves arrived at add up to node_budget. The limit is
+ * leaf_limit on one sweep over the tree and 2*leaf_limit on the next, so that two neighbouring subtrees of one
+ * sweep are rebuilt as one on the other and leaves cross between them.
  */
 void DBVH3RebuildPartial3(struct DBVH3 *bvh, const u32 leaf_limit, const u32 node_budget)
 {
@@ -1667,12 +1723,13 @@ void DBVH3RebuildPartial3(struct DBVH3 *bvh, const u32 leaf_limit, const u32 nod
         return;
     }
 
+    ds_Assert(leaf_limit <= U32_MAX / 2);
     const struct DBVH3Leaf *leaves = bvh->leaf.buf;
     const struct DBVH3Node *nodes = bvh->node.buf;
     struct arena *tmp = ArenaPushScratch();
-    struct DBVH3UnitLeaf *unit_leaf = ArenaPush(tmp, leaf_limit*sizeof(struct DBVH3UnitLeaf));
-    u32 *unit_node = ArenaPush(tmp, leaf_limit*sizeof(u32));
-    u32 *stack = ArenaPush(tmp, (leaf_limit + 1)*sizeof(u32));
+    struct DBVH3UnitLeaf *unit_leaf = ArenaPush(tmp, 2*leaf_limit*sizeof(struct DBVH3UnitLeaf));
+    u32 *unit_node = ArenaPush(tmp, 2*leaf_limit*sizeof(u32));
+    u32 *stack = ArenaPush(tmp, (2*leaf_limit + 1)*sizeof(u32));
 
     /* (1) find the old point: follow the path from the root as far as it still exists */
     u64 path = bvh->rebuild_path;
@@ -1698,48 +1755,8 @@ void DBVH3RebuildPartial3(struct DBVH3 *bvh, const u32 leaf_limit, const u32 nod
         {
             case DBVH3_LEFT:
             {
-                /* probe: at's subtree is a unit if the walk ends with fewer than leaf_limit leaves */
-                v3 center_min = V3(F32_INFINITY, F32_INFINITY, F32_INFINITY);
-                v3 center_max = V3(-F32_INFINITY, -F32_INFINITY, -F32_INFINITY);
-                f32 area = 0.0f;
-                u32 leaf_count = 0;
-                u32 node_count = 0;
-                u32 sc = 0;
-                if (leaf_limit >= 3 && !(at & DBVH3_LEAF))
-                {
-                    stack[0] = at;
-                    sc = 1;
-                }
-
-                while (sc && leaf_count < leaf_limit && node_count + 1 < leaf_limit)
-                {
-                    sc -= 1;
-                    const u32 index = stack[sc];
-                    if (index & DBVH3_LEAF)
-                    {
-                        const struct aabb *box = &leaves[index & ~DBVH3_LEAF].bbox;
-                        unit_leaf[leaf_count] = (struct DBVH3UnitLeaf)
-                        {
-                            .center = V3Scale(V3Add(box->min, box->max), 0.5f),
-                            .leaf = index & ~DBVH3_LEAF,
-                        };
-                        center_min = V3Min(center_min, unit_leaf[leaf_count].center);
-                        center_max = V3Max(center_max, unit_leaf[leaf_count].center);
-                        leaf_count += 1;
-                    }
-                    else
-                    {
-                        unit_node[node_count] = index;
-                        node_count += 1;
-                        area += BodySah(&nodes[index].bbox);
-                        stack[sc] = nodes[index].child[1];
-                        stack[sc + 1] = nodes[index].child[0];
-                        sc += 2;
-                    }
-                }
-                work += leaf_count + node_count;
-
-                if (!(at & DBVH3_LEAF) && !(node_count && sc == 0 && leaf_count < leaf_limit))
+                const u32 limit = leaf_limit << (bvh->rebuild_sweep & 1);
+                if (!(at & DBVH3_LEAF) && nodes[at].count >= limit)
                 {
                     if (depth < 64)
                     {
@@ -1751,19 +1768,55 @@ void DBVH3RebuildPartial3(struct DBVH3 *bvh, const u32 leaf_limit, const u32 nod
                     break;
                 }
 
-                if (at & DBVH3_LEAF)
+                /* a leaf, or a subtree under the limit: gathered and rebuilt (one or two leaves: left alone) */
+                work += 1;
+                if (!(at & DBVH3_LEAF) && nodes[at].count >= 3)
                 {
-                    work += 1;
-                }
-                else if (leaf_count >= 3)
-                {
+                    v3 center_min = V3(F32_INFINITY, F32_INFINITY, F32_INFINITY);
+                    v3 center_max = V3(-F32_INFINITY, -F32_INFINITY, -F32_INFINITY);
+                    f32 area = 0.0f;
+                    u32 leaf_count = 0;
+                    u32 node_count = 0;
+                    u32 sc = 1;
+                    stack[0] = at;
+                    while (sc)
+                    {
+                        sc -= 1;
+                        const u32 index = stack[sc];
+                        if (index & DBVH3_LEAF)
+                        {
+                            const struct aabb *box = &leaves[index & ~DBVH3_LEAF].bbox;
+                            unit_leaf[leaf_count] = (struct DBVH3UnitLeaf)
+                            {
+                                .center = V3Scale(V3Add(box->min, box->max), 0.5f),
+                                .leaf = index & ~DBVH3_LEAF,
+                            };
+                            center_min = V3Min(center_min, unit_leaf[leaf_count].center);
+                            center_max = V3Max(center_max, unit_leaf[leaf_count].center);
+                            leaf_count += 1;
+                        }
+                        else
+                        {
+                            unit_node[node_count] = index;
+                            node_count += 1;
+                            area += BodySah(&nodes[index].bbox);
+                            stack[sc] = nodes[index].child[1];
+                            stack[sc + 1] = nodes[index].child[0];
+                            sc += 2;
+                        }
+                    }
+
                     DBVH3UnitRebuild(tmp, bvh, unit_leaf, unit_node, leaf_count, center_min, center_max, area);
-                    work += leaf_count + node_count;
+                    work += 2*(leaf_count + node_count);
                 }
 
-                /* at is done */
-                next = DBVH3_LEFT;
-                if (depth > 0)
+                /* at is done; the root: the sweep is complete */
+                if (depth == 0)
+                {
+                    bvh->rebuild_sweep += 1;
+                    next = DBVH3_LEFT;
+                }
+                else
                 {
                     const u32 parent = (at & DBVH3_LEAF)
                         ? leaves[at & ~DBVH3_LEAF].parent
@@ -1796,8 +1849,12 @@ void DBVH3RebuildPartial3(struct DBVH3 *bvh, const u32 leaf_limit, const u32 nod
                 depth -= 1;
                 DBVH3BalanceNode(bvh, at);
                 work += 1;
-                next = DBVH3_LEFT;
-                if (depth > 0)
+                if (depth == 0)
+                {
+                    bvh->rebuild_sweep += 1;
+                    next = DBVH3_LEFT;
+                }
+                else
                 {
                     next = (nodes[nodes[at].parent].child[0] == at)
                         ? DBVH3_RIGHT

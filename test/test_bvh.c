@@ -695,7 +695,7 @@ struct test_Output DBVH3InsertRemoveTest(struct test_Environment *env)
 {
     struct test_Output output = { .success = 1, .id = __func__ };
 
-    struct DBVH3 bvh = DBVH3Alloc(NULL, 16, 1, 1, GROWABLE);	/* small: both pools grow */
+    struct DBVH3 bvh = DBVH3Alloc(NULL, 16, 8, 1, GROWABLE);	/* small: both pools grow */
     struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
     const u32 count = BVH_TEST_LEAF_MAX;
     u32 ok = 1;
@@ -1083,6 +1083,8 @@ struct test_Output DBVH3RebuildPartial1Test(struct test_Environment *env)
     }
 
     /* 4 */
+    /* a limit above the leaf count: the re-insert is the quick descent from the root, which chains them */
+    bvh.rebuild_window_size = 2*count;
     for (u32 i = 0; i < count; ++i)
     {
         if (leaf[i].node != U32_MAX)
@@ -1128,7 +1130,7 @@ struct test_Output DBVH3RebuildPartial2Test(struct test_Environment *env)
     struct test_Output output = { .success = 1, .id = __func__ };
 
     const u32 category_set[4] = { 0, DBVH3_TEST_CATEGORY_A, DBVH3_TEST_CATEGORY_B, DBVH3_TEST_CATEGORY_A | DBVH3_TEST_CATEGORY_B };
-    struct DBVH3 bvh = DBVH3Alloc(NULL, 16, 1, 1, GROWABLE);
+    struct DBVH3 bvh = DBVH3Alloc(NULL, 16, 16, 1, GROWABLE);
     struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
     u32 category[BVH_TEST_LEAF_MAX];
     const u32 count = BVH_TEST_LEAF_MAX;
@@ -1252,8 +1254,8 @@ struct test_Output DBVH3RebuildPartial2Test(struct test_Environment *env)
 /*
 DBVH3RebuildPartial3, the tree valid (DBVH3Validate) after every call and the queries against brute force
 (DBVH3TestQueryPass) after every phase:
-    1. called on the empty tree and after every insert, with subtrees of under 8 leaves rebuilt;
-    2. every leaf re-inserted with a moved box, then calls with subtrees of under 32 leaves, three sweeps' worth:
+    1. called on the empty tree and after every insert, with a limit of 8 leaves (16 on every other sweep);
+    2. every leaf re-inserted with a moved box, then calls with a limit of 32 leaves, three sweeps' worth:
        the summed box measure never rises and ends lower than it started;
     3. the same with a limit above the leaf count, so that the whole tree is one subtree;
     4. calls with leaves re-inserted, removed and inserted between them;
@@ -1265,7 +1267,7 @@ struct test_Output DBVH3RebuildPartial3Test(struct test_Environment *env)
     struct test_Output output = { .success = 1, .id = __func__ };
 
     const u32 category_set[4] = { 0, DBVH3_TEST_CATEGORY_A, DBVH3_TEST_CATEGORY_B, DBVH3_TEST_CATEGORY_A | DBVH3_TEST_CATEGORY_B };
-    struct DBVH3 bvh = DBVH3Alloc(NULL, 16, 1, 1, GROWABLE);
+    struct DBVH3 bvh = DBVH3Alloc(NULL, 16, 32, 1, GROWABLE);
     struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
     u32 category[BVH_TEST_LEAF_MAX];
     const u32 count = BVH_TEST_LEAF_MAX;
@@ -1357,6 +1359,8 @@ struct test_Output DBVH3RebuildPartial3Test(struct test_Environment *env)
     }
 
     /* 5 */
+    /* a limit above the leaf count: the re-insert is the quick descent from the root, which chains them */
+    bvh.rebuild_window_size = 2*count;
     for (u32 i = 0; i < count; ++i)
     {
         if (leaf[i].node != U32_MAX)
