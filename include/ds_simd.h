@@ -53,6 +53,15 @@ static ds_ForceInline f32w      F32WLoad(const f32 src[F32W_LANES]);
 /* Unaligned Store */
 static ds_ForceInline void      F32W128Store(f32 dst[4], const f32w128 src);
 static ds_ForceInline void      F32WStore(f32 dst[F32W_LANES], const f32w src);
+/* Add */
+static ds_ForceInline f32w128   F32W128Add(const f32w128 a, const f32w128 b);
+static ds_ForceInline f32w      F32WAdd(const f32w a, const f32w b);
+/* Sub */
+static ds_ForceInline f32w128   F32W128Sub(const f32w128 a, const f32w128 b);
+static ds_ForceInline f32w      F32WSub(const f32w a, const f32w b);
+/* Mul */
+static ds_ForceInline f32w128   F32W128Mul(const f32w128 a, const f32w128 b);
+static ds_ForceInline f32w      F32WMul(const f32w a, const f32w b);
 
 
 
@@ -66,6 +75,21 @@ static ds_ForceInline f32w128 F32W128Load(const f32 src[4])
 static ds_ForceInline void F32W128Store(f32 dst[4], const f32w128 src)
 {
     _mm_storeu_ps(dst, src);
+}
+
+static ds_ForceInline f32w128 F32W128Add(const f32w128 a, const f32w128 b)
+{
+    return _mm_add_ps(a, b);
+}
+
+static ds_ForceInline f32w128 F32W128Sub(const f32w128 a, const f32w128 b)
+{
+    return _mm_sub_ps(a, b);
+}
+
+static ds_ForceInline f32w128 F32W128Mul(const f32w128 a, const f32w128 b)
+{
+    return _mm_mul_ps(a, b);
 }
 
 #else
@@ -84,6 +108,21 @@ static ds_ForceInline void F32WStore(f32 dst[F32W_LANES], const f32w src)
     _mm256_storeu_ps(dst, src);
 }
 
+static ds_ForceInline f32w F32WAdd(const f32w a, const f32w b)
+{
+    return _mm256_add_ps(a, b);
+}
+
+static ds_ForceInline f32w F32WSub(const f32w a, const f32w b)
+{
+    return _mm256_sub_ps(a, b);
+}
+
+static ds_ForceInline f32w F32WMul(const f32w a, const f32w b)
+{
+    return _mm256_mul_ps(a, b);
+}
+
 #elif defined(__DS_X64__)
 
 static ds_ForceInline f32w F32WLoad(const f32 src[F32W_LANES])
@@ -94,6 +133,21 @@ static ds_ForceInline f32w F32WLoad(const f32 src[F32W_LANES])
 static ds_ForceInline void F32WStore(f32 dst[F32W_LANES], const f32w src)
 {
     _mm_storeu_ps(dst, src);
+}
+
+static ds_ForceInline f32w F32WAdd(const f32w a, const f32w b)
+{
+    return _mm_add_ps(a, b);
+}
+
+static ds_ForceInline f32w F32WSub(const f32w a, const f32w b)
+{
+    return _mm_sub_ps(a, b);
+}
+
+static ds_ForceInline f32w F32WMul(const f32w a, const f32w b)
+{
+    return _mm_mul_ps(a, b);
 }
 
 #else

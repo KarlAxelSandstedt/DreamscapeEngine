@@ -497,11 +497,38 @@ static struct test_Output FloatTest(struct test_Environment *env)
 	return output;
 }
 
+/* 1 if out[i] has expected[i]'s bits for every i < count (count <= 8); where expected[i] is a NaN, any NaN will do */
+static u32 SimdTestSame(const f32 *out, const f32 *expected, const u32 count)
+{
+    u32 out_bits[8];
+    u32 expected_bits[8];
+    memcpy(out_bits, out, count*sizeof(f32));
+    memcpy(expected_bits, expected, count*sizeof(f32));
+    for (u32 i = 0; i < count; ++i)
+    {
+        const u32 out_nan = (out_bits[i] & 0x7fffffff) > 0x7f800000;
+        const u32 expected_nan = (expected_bits[i] & 0x7fffffff) > 0x7f800000;
+        if (expected_nan && !out_nan)
+        {
+            return 0;
+        }
+
+        if (!expected_nan && out_bits[i] != expected_bits[i])
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
 /*
  * ds_simd.h, bit for bit against memory (memcpy reads the lanes; no float is copied as a value):
  *   F32W128Load, F32WLoad: lane i holds src[i] for every bit pattern (zeros, infinities, quiet and signalling NaNs
  *   with payloads, subnormals, the extremes, random bits), from addresses that are not multiples of the type's size.
  *   F32W128Store, F32WStore: dst[i] receives lane i, to such addresses too; the floats around dst keep their bits.
+ * and against the scalar operators, lane by lane (a NaN result only has to be a NaN):
+ *   F32W128Add / Sub / Mul, F32WAdd / Sub / Mul: a[i] + b[i], a[i] - b[i], a[i] * b[i].
  */
 static struct test_Output SimdTest(struct test_Environment *env)
 {
@@ -596,6 +623,58 @@ static struct test_Output SimdTest(struct test_Environment *env)
 
             ok = ok && dst_bits[i] == expected;
         }
+
+        /* operands: special values against each other, then values near 1 (the rounding cases), then random bits */
+        u32 a_bits[8];
+        u32 b_bits[8];
+        f32 a[8];
+        f32 b[8];
+        for (u32 i = 0; i < 8; ++i)
+        {
+            a_bits[i] = (u32) RngLocalU64(&rng);
+            b_bits[i] = (u32) RngLocalU64(&rng);
+            if (k < special_count*special_count)
+            {
+                a_bits[i] = special[(k + i) % special_count];
+                b_bits[i] = special[(k / special_count + 3*i) % special_count];
+            }
+            else if (k % 2)
+            {
+                a_bits[i] = (a_bits[i] & 0x807fffff) | ((120 + ((a_bits[i] >> 23) & 0xf)) << 23);
+                b_bits[i] = (b_bits[i] & 0x807fffff) | ((120 + ((b_bits[i] >> 23) & 0xf)) << 23);
+            }
+        }
+        memcpy(a, a_bits, sizeof(a));
+        memcpy(b, b_bits, sizeof(b));
+
+        f32 expected[8];
+        f32 out[8];
+        for (u32 i = 0; i < 8; ++i)
+        {
+            expected[i] = a[i] + b[i];
+        }
+        F32W128Store(out, F32W128Add(F32W128Load(a), F32W128Load(b)));
+        ok = ok && SimdTestSame(out, expected, 4);
+        F32WStore(out, F32WAdd(F32WLoad(a), F32WLoad(b)));
+        ok = ok && SimdTestSame(out, expected, F32W_LANES);
+
+        for (u32 i = 0; i < 8; ++i)
+        {
+            expected[i] = a[i] - b[i];
+        }
+        F32W128Store(out, F32W128Sub(F32W128Load(a), F32W128Load(b)));
+        ok = ok && SimdTestSame(out, expected, 4);
+        F32WStore(out, F32WSub(F32WLoad(a), F32WLoad(b)));
+        ok = ok && SimdTestSame(out, expected, F32W_LANES);
+
+        for (u32 i = 0; i < 8; ++i)
+        {
+            expected[i] = a[i] * b[i];
+        }
+        F32W128Store(out, F32W128Mul(F32W128Load(a), F32W128Load(b)));
+        ok = ok && SimdTestSame(out, expected, 4);
+        F32WStore(out, F32WMul(F32WLoad(a), F32WLoad(b)));
+        ok = ok && SimdTestSame(out, expected, F32W_LANES);
     }
     TEST_TRUE(ok);
     fprintf(stdout, "\tSimdTest: f32w has %u lanes\n", (u32) F32W_LANES);
