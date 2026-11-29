@@ -1247,27 +1247,94 @@ void DBVH3RebuildPartial1(struct DBVH3 *bvh, const u32 rotations)
 }
 
 /*
- * One step, after Bittner, Hapala, Havran (2013), sections 3.3 and 3.5, in the variant that takes out one child,
- * which never raises the tree's area: a child of an inner node leaves the tree with everything under it, the
- * node's other child takes the node's place, and the child is put back merged with the node
- * DBVH3FindNodeForReinsertion returns, under the same inner node. The inner nodes are taken in the order of the
- * node pool, their first child on one pass over the pool and their second child on the next.
+ * After Bittner, Hapala, Havran (2013). Selection (3.4): the next DBVH3_SCAN_FACTOR*count nodes of the node pool
+ * are measured by the paper's inefficiency (the node's area, times its area over its children's mean area,
+ * times its area over its smaller child's area; a child without area: the node's area alone), and the count
+ * worst of them get a step, the worst first. A step (3.3, in the variant of 3.5 that takes out one child, which
+ * never raises the tree's area): the node's smaller child leaves the tree with everything under it, the other
+ * child takes the node's place, and the child is put back merged with the node DBVH3FindNodeForReinsertion
+ * returns, under the same inner node.
  */
+#define DBVH3_SCAN_FACTOR   8
+
 void DBVH3RebuildPartial2(struct DBVH3 *bvh, const u32 count)
 {
     struct DBVH3Leaf *leaves = bvh->leaf.buf;
     struct DBVH3Node *nodes = bvh->node.buf;
-    if (bvh->node.count == 0)
+    if (bvh->node.count == 0 || count == 0)
     {
         return;
     }
 
-    for (u32 step = 0; step < count; ++step)
+    struct arena *tmp = ArenaPushScratch();
+    const u32 selected_max = U32Min(count, bvh->node.count);
+    u32 scan_count = bvh->node.count;
+    if (count < bvh->node.count / DBVH3_SCAN_FACTOR)
     {
-        const u32 cursor = bvh->rebuild_cursor % (2*bvh->node.count);
-        bvh->rebuild_cursor = cursor + 1;
-        const u32 internal = cursor % bvh->node.count;
-        const u32 side = cursor / bvh->node.count;
+        scan_count = DBVH3_SCAN_FACTOR*count;
+    }
+
+    struct MQ worst = MQAlloc(tmp, selected_max, NOT_GROWABLE);
+    for (u32 i = 0; i < scan_count; ++i)
+    {
+        const u32 index = bvh->rebuild_cursor % bvh->node.count;
+        bvh->rebuild_cursor = index + 1;
+        f32 child_area[2];
+        for (u32 s = 0; s < 2; ++s)
+        {
+            const u32 child = nodes[index].child[s];
+            child_area[s] = (child & DBVH3_LEAF)
+                ? BodySah(&leaves[child & ~DBVH3_LEAF].bbox)
+                : BodySah(&nodes[child].bbox);
+        }
+
+        const f32 area = BodySah(&nodes[index].bbox);
+        const f32 smaller = (child_area[1] < child_area[0])
+            ? child_area[1]
+            : child_area[0];
+        const f32 denominator = 0.5f*(child_area[0] + child_area[1])*smaller;
+        f32 measure = area;
+        if (denominator > 0.0f)
+        {
+            measure = area*area*area / denominator;
+        }
+
+        if (worst.count < selected_max)
+        {
+            MQPush(&worst, index, measure);
+        }
+        else if (measure > MQPeek(&worst).f)
+        {
+            MQPop(&worst);
+            MQPush(&worst, index, measure);
+        }
+    }
+
+    const u32 selected_count = worst.count;
+    u32 *selected = ArenaPush(tmp, selected_count*sizeof(u32));
+    for (u32 i = selected_count; i > 0; --i)
+    {
+        selected[i - 1] = MQPop(&worst).u;
+    }
+
+    for (u32 step = 0; step < selected_count; ++step)
+    {
+        const u32 internal = selected[step];
+        f32 child_area[2];
+        for (u32 s = 0; s < 2; ++s)
+        {
+            const u32 child = nodes[internal].child[s];
+            child_area[s] = (child & DBVH3_LEAF)
+                ? BodySah(&leaves[child & ~DBVH3_LEAF].bbox)
+                : BodySah(&nodes[child].bbox);
+        }
+
+        u32 side = 0;
+        if (child_area[1] < child_area[0])
+        {
+            side = 1;
+        }
+
         const u32 moved = nodes[internal].child[side];
         const u32 sibling = nodes[internal].child[1 - side];
         const struct aabb *moved_box = (moved & DBVH3_LEAF)
@@ -1374,6 +1441,8 @@ void DBVH3RebuildPartial2(struct DBVH3 *bvh, const u32 count)
             nodes[at].bbox = box_union;
         }
     }
+
+    ArenaPopScratch();
 }
 
 ds_Array(u32) DBVH3Query(struct arena *mem, const struct DBVH3 *bvh, const struct aabb *bbox, const u32 filter, const i32 group)
