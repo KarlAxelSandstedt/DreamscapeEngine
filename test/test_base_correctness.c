@@ -540,6 +540,38 @@ static u32 SimdTestSame(const f32 *out, const f32 *expected, const u32 count)
     return 1;
 }
 
+/* F32Min over count lanes (4 or 8), lane i against lane i + n/2 while n lanes are left */
+static f32 SimdTestScalarMin(const f32 *lanes, const u32 count)
+{
+    f32 m[8];
+    memcpy(m, lanes, count*sizeof(f32));
+    for (u32 n = count; n > 1; n /= 2)
+    {
+        for (u32 i = 0; i < n/2; ++i)
+        {
+            m[i] = F32Min(m[i], m[i + n/2]);
+        }
+    }
+
+    return m[0];
+}
+
+/* SimdTestScalarMin with F32Max */
+static f32 SimdTestScalarMax(const f32 *lanes, const u32 count)
+{
+    f32 m[8];
+    memcpy(m, lanes, count*sizeof(f32));
+    for (u32 n = count; n > 1; n /= 2)
+    {
+        for (u32 i = 0; i < n/2; ++i)
+        {
+            m[i] = F32Max(m[i], m[i + n/2]);
+        }
+    }
+
+    return m[0];
+}
+
 /*
  * ds_simd.h, bit for bit against memory (memcpy reads the lanes; no float is copied as a value):
  *   F32W128Load, F32WLoad: lane i holds src[i] for every bit pattern (zeros, infinities, quiet and signalling NaNs
@@ -556,6 +588,9 @@ static u32 SimdTestSame(const f32 *out, const f32 *expected, const u32 count)
  * and against the integer operations on the operands' bits:
  *   F32W128And, F32WAnd: a_bits[i] & b_bits[i].
  *   F32W128SignBitMask, F32WSignBitMask: bit i is bit 31 of lane i, the bits above the lanes are 0.
+ * and against F32Min / F32Max over the lanes, lane i with lane i + n/2 while n lanes are left, every bit; also for
+ * every assignment of +0, -0, 1, -1 and a NaN to the lanes (the zeros tie and the NaN lands in every pairing):
+ *   F32W128ScalarMin / Max, F32WScalarMin / Max.
  */
 static struct test_Output SimdTest(struct test_Environment *env)
 {
@@ -779,8 +814,54 @@ static struct test_Output SimdTest(struct test_Environment *env)
         ok = ok && SimdTestSameBits(out, expected, F32W_LANES);
         ok = ok && F32W128SignBitMask(F32W128Load(a)) == sign_128;
         ok = ok && F32WSignBitMask(F32WLoad(a)) == sign;
+
+        /* min and max across the lanes of a: one float with the bits of the scalar pairing */
+        expected[0] = SimdTestScalarMin(a, 4);
+        out[0] = F32W128ScalarMin(F32W128Load(a));
+        ok = ok && SimdTestSameBits(out, expected, 1);
+        expected[0] = SimdTestScalarMin(a, F32W_LANES);
+        out[0] = F32WScalarMin(F32WLoad(a));
+        ok = ok && SimdTestSameBits(out, expected, 1);
+        expected[0] = SimdTestScalarMax(a, 4);
+        out[0] = F32W128ScalarMax(F32W128Load(a));
+        ok = ok && SimdTestSameBits(out, expected, 1);
+        expected[0] = SimdTestScalarMax(a, F32W_LANES);
+        out[0] = F32WScalarMax(F32WLoad(a));
+        ok = ok && SimdTestSameBits(out, expected, 1);
     }
     TEST_TRUE(ok);
+
+    /* across the lanes: every assignment of the five values to 8 lanes, one base 5 digit of k per lane */
+    const u32 lane_special[] = { 0x00000000, 0x80000000, 0x3f800000, 0xbf800000, 0x7fc12345 };
+    u32 lanes_ok = 1;
+    for (u32 k = 0; k < 5*5*5*5*5*5*5*5; ++k)
+    {
+        u32 a_bits[8];
+        f32 a[8];
+        u32 digits = k;
+        for (u32 i = 0; i < 8; ++i)
+        {
+            a_bits[i] = lane_special[digits % 5];
+            digits /= 5;
+        }
+        memcpy(a, a_bits, sizeof(a));
+
+        f32 expected;
+        f32 out;
+        expected = SimdTestScalarMin(a, 4);
+        out = F32W128ScalarMin(F32W128Load(a));
+        lanes_ok = lanes_ok && SimdTestSameBits(&out, &expected, 1);
+        expected = SimdTestScalarMin(a, F32W_LANES);
+        out = F32WScalarMin(F32WLoad(a));
+        lanes_ok = lanes_ok && SimdTestSameBits(&out, &expected, 1);
+        expected = SimdTestScalarMax(a, 4);
+        out = F32W128ScalarMax(F32W128Load(a));
+        lanes_ok = lanes_ok && SimdTestSameBits(&out, &expected, 1);
+        expected = SimdTestScalarMax(a, F32W_LANES);
+        out = F32WScalarMax(F32WLoad(a));
+        lanes_ok = lanes_ok && SimdTestSameBits(&out, &expected, 1);
+    }
+    TEST_TRUE(lanes_ok);
     fprintf(stdout, "\tSimdTest: f32w has %u lanes\n", (u32) F32W_LANES);
 
 	return output;

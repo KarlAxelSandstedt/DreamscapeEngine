@@ -705,30 +705,16 @@ static ds_ForceInline struct aabb AABBWideGet(const struct AABBWide *wide, const
 
 static ds_ForceInline struct aabb AABBWideUnion(const struct AABBWide *wide)
 {
-	/* F32Min and F32Max over the lanes paired (0, 2) and (1, 3), then over the two results */
-	__m128 min_x = _mm_loadu_ps(wide->min_x);
-	__m128 min_y = _mm_loadu_ps(wide->min_y);
-	__m128 min_z = _mm_loadu_ps(wide->min_z);
-	__m128 max_x = _mm_loadu_ps(wide->max_x);
-	__m128 max_y = _mm_loadu_ps(wide->max_y);
-	__m128 max_z = _mm_loadu_ps(wide->max_z);
-	min_x = _mm_min_ps(min_x, _mm_movehl_ps(min_x, min_x));
-	min_y = _mm_min_ps(min_y, _mm_movehl_ps(min_y, min_y));
-	min_z = _mm_min_ps(min_z, _mm_movehl_ps(min_z, min_z));
-	max_x = _mm_max_ps(max_x, _mm_movehl_ps(max_x, max_x));
-	max_y = _mm_max_ps(max_y, _mm_movehl_ps(max_y, max_y));
-	max_z = _mm_max_ps(max_z, _mm_movehl_ps(max_z, max_z));
-	min_x = _mm_min_ss(min_x, _mm_shuffle_ps(min_x, min_x, 1));
-	min_y = _mm_min_ss(min_y, _mm_shuffle_ps(min_y, min_y, 1));
-	min_z = _mm_min_ss(min_z, _mm_shuffle_ps(min_z, min_z, 1));
-	max_x = _mm_max_ss(max_x, _mm_shuffle_ps(max_x, max_x, 1));
-	max_y = _mm_max_ss(max_y, _mm_shuffle_ps(max_y, max_y, 1));
-	max_z = _mm_max_ss(max_z, _mm_shuffle_ps(max_z, max_z, 1));
-
+	const f32 min_x = F32W128ScalarMin(F32W128Load(wide->min_x));
+	const f32 min_y = F32W128ScalarMin(F32W128Load(wide->min_y));
+	const f32 min_z = F32W128ScalarMin(F32W128Load(wide->min_z));
+	const f32 max_x = F32W128ScalarMax(F32W128Load(wide->max_x));
+	const f32 max_y = F32W128ScalarMax(F32W128Load(wide->max_y));
+	const f32 max_z = F32W128ScalarMax(F32W128Load(wide->max_z));
 	const struct aabb box =
 	{
-		.min = V3(_mm_cvtss_f32(min_x), _mm_cvtss_f32(min_y), _mm_cvtss_f32(min_z)),
-		.max = V3(_mm_cvtss_f32(max_x), _mm_cvtss_f32(max_y), _mm_cvtss_f32(max_z)),
+		.min = V3(min_x, min_y, min_z),
+		.max = V3(max_x, max_y, max_z),
 	};
 	return box;
 }

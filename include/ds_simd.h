@@ -80,6 +80,20 @@ static ds_ForceInline f32w      F32WAnd(const f32w a, const f32w b);
 /* Bit i of the result is the sign bit of lane i, the other bits are 0 */
 static ds_ForceInline u32       F32W128SignBitMask(const f32w128 a);
 static ds_ForceInline u32       F32WSignBitMask(const f32w a);
+/*
+Return, bit identically, the C expression
+    4 lanes: F32Min(F32Min(a[0], a[2]), F32Min(a[1], a[3]))
+    8 lanes: the 4 lane expression of m[i] = F32Min(a[i], a[i + 4])
+*/
+static ds_ForceInline f32       F32W128ScalarMin(const f32w128 a);
+static ds_ForceInline f32       F32WScalarMin(const f32w a);
+/*
+Return, bit identically, the C expression
+    4 lanes: F32Max(F32Max(a[0], a[2]), F32Max(a[1], a[3]))
+    8 lanes: the 4 lane expression of m[i] = F32Max(a[i], a[i + 4])
+*/
+static ds_ForceInline f32       F32W128ScalarMax(const f32w128 a);
+static ds_ForceInline f32       F32WScalarMax(const f32w a);
 
 
 
@@ -138,6 +152,27 @@ static ds_ForceInline f32w128 F32W128And(const f32w128 a, const f32w128 b)
 static ds_ForceInline u32 F32W128SignBitMask(const f32w128 a)
 {
     return (u32) _mm_movemask_ps(a);
+}
+
+static ds_ForceInline f32 F32W128ScalarMin(const f32w128 a)
+{
+    /*
+    pair = min [ 0 1 2 3 ]
+               [ 2 3 2 3 ]
+    */
+    const f32w128 pair = _mm_min_ps(a, _mm_movehl_ps(a, a));
+
+    /*
+    lane 0 = min [ pair0 ]
+                 [ pair1 ]
+    */
+    return _mm_cvtss_f32(_mm_min_ps(pair, _mm_shuffle_ps(pair, pair, 1)));
+}
+
+static ds_ForceInline f32 F32W128ScalarMax(const f32w128 a)
+{
+    const f32w128 pair = _mm_max_ps(a, _mm_movehl_ps(a, a));
+    return _mm_cvtss_f32(_mm_max_ps(pair, _mm_shuffle_ps(pair, pair, 1)));
 }
 
 #else
@@ -201,6 +236,17 @@ static ds_ForceInline u32 F32WSignBitMask(const f32w a)
     return (u32) _mm256_movemask_ps(a);
 }
 
+static ds_ForceInline f32 F32WScalarMin(const f32w a)
+{
+    /* lanes [ 0 1 2 3 ] against [ 4 5 6 7 ] */
+    return F32W128ScalarMin(_mm_min_ps(_mm256_castps256_ps128(a), _mm256_extractf128_ps(a, 1)));
+}
+
+static ds_ForceInline f32 F32WScalarMax(const f32w a)
+{
+    return F32W128ScalarMax(_mm_max_ps(_mm256_castps256_ps128(a), _mm256_extractf128_ps(a, 1)));
+}
+
 #elif defined(__DS_X64__)
 
 static ds_ForceInline f32w F32WLoad(const f32 src[F32W_LANES])
@@ -256,6 +302,16 @@ static ds_ForceInline f32w F32WAnd(const f32w a, const f32w b)
 static ds_ForceInline u32 F32WSignBitMask(const f32w a)
 {
     return (u32) _mm_movemask_ps(a);
+}
+
+static ds_ForceInline f32 F32WScalarMin(const f32w a)
+{
+    return F32W128ScalarMin(a);
+}
+
+static ds_ForceInline f32 F32WScalarMax(const f32w a)
+{
+    return F32W128ScalarMax(a);
 }
 
 #else
