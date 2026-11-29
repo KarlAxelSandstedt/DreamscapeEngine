@@ -1971,14 +1971,22 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         }
 
         const u64 ns_reinsert_start = ds_TimeNs();
-        for (u32 i = 0; i < dirty_count; ++i)
         {
-            DBVH3Reinsert(dbvh3, pipeline->shape_pool.buf[dirty[i].shape].proxy_dbvh3, &dirty[i].bbox);
+            ProfZoneNamed("DBVH3 Reinsert");
+            for (u32 i = 0; i < dirty_count; ++i)
+            {
+                DBVH3Reinsert(dbvh3, pipeline->shape_pool.buf[dirty[i].shape].proxy_dbvh3, &dirty[i].bbox);
+            }
+            ProfZoneEnd;
         }
 
         const u64 ns_partial_start = ds_TimeNs();
-        const u32 rotations = dbvh3->node.count / 60 + 1;
-        DBVH3RebuildPartial1(dbvh3, rotations);
+        const u32 rotations = dbvh3->node.count / 15 + 1;
+        {
+            ProfZoneNamed("DBVH3 Partial1");
+            DBVH3RebuildPartial1(dbvh3, rotations);
+            ProfZoneEnd;
+        }
         const u64 ns_partial_end = ds_TimeNs();
         ArenaPopRecord(pipeline->runtime.mem_tick);
 
@@ -2009,6 +2017,8 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         profile->dbvh3_rotation_count = rotations;
         profile->dbvh_area = dbvh_area;
         profile->dbvh3_area = dbvh3_area;
+
+        //fprintf(stderr, "dbvh: %f\t dbhv3: %f\t New/Old: %f\n", dbvh_area, dbvh3_area, dbvh3_area / dbvh_area);
     }
 
     struct ds_SolverSet *active = pipeline->solver_set_pool.buf + SOLVER_SET_ACTIVE;

@@ -2237,6 +2237,84 @@ void led_DungeonSetup(struct led *led)
     led->mover_spawn = led_ScenePosition(led, V3(0.0f, 1.0f, 12.0f));
 }
 
+/* a large field for the proxy trees: leaning box towers on one floor, which all collapse, and heavy spheres on a corner */
+void led_LargeSetup(struct led *led)
+{
+    ds_CPoolFlush(led->joint_pool);
+
+    const u32 tower_grid = 32;
+    const u32 tower_height = 4;
+    const u32 sphere_count = 8;
+    const f32 tower_spacing = 3.0f;
+    const f32 box_hw = 0.5f;
+    const f32 lean = 0.4f;
+    const f32 sphere_radius = 1.5f;
+    const f32 field_hw = 0.5f * tower_spacing * (f32) tower_grid;
+    const v4 floor_color = V4(0.8f, 0.6f, 0.6f, 0.5f);
+    const v4 box_color = V4(254.0f/256.0f, 181.0f/256.0f, 82.0f/256.0f, 0.5f);
+    const v4 sphere_color = V4(0.2f, 0.9f, 0.5f, 0.7f);
+
+    led_CollisionBoxAdd(led, Utf8Inline("c_floor"), V3(field_hw + 10.0f, 0.5f, field_hw + 10.0f));
+    led_CollisionBoxAdd(led, Utf8Inline("c_box"), V3(box_hw, box_hw, box_hw));
+    led_CollisionSphereAdd(led, Utf8Inline("c_sphere"), sphere_radius);
+
+    led_RigidBodyPrefabAdd(led, Utf8Inline("rb_floor"), 0);
+    led_RigidBodyPrefabAdd(led, Utf8Inline("rb_box"), 1);
+    led_RigidBodyPrefabAdd(led, Utf8Inline("rb_sphere"), 1);
+
+    led_RenderMeshAdd(led, Utf8Inline("rm_floor"), Utf8Inline("c_floor"));
+    led_RenderMeshAdd(led, Utf8Inline("rm_box"), Utf8Inline("c_box"));
+    led_RenderMeshAdd(led, Utf8Inline("rm_sphere"), Utf8Inline("c_sphere"));
+
+    led_ShapePrefabAdd(led, Utf8Inline("s_floor"), Utf8Inline("c_floor"), 1.0f, 0.0f, 0.8f);
+    led_ShapePrefabAdd(led, Utf8Inline("s_box"), Utf8Inline("c_box"), 1.0f, 0.0f, 0.8f);
+    led_ShapePrefabAdd(led, Utf8Inline("s_sphere"), Utf8Inline("c_sphere"), 20.0f, 0.0f, 0.3f);
+
+    led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_floor"), Utf8Inline("rm_floor"));
+    led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_box"), Utf8Inline("rm_box"));
+    led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_sphere"), Utf8Inline("rm_sphere"));
+
+    ds_Transform transform = ds_TransformIdentity();
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_box"), Utf8Inline("s_box"), Utf8Inline("l_s_box"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_sphere"), Utf8Inline("s_sphere"), Utf8Inline("l_s_sphere"), &transform);
+
+    led_JointSceneNodeAdd(led, "floor", 0, V3(0.0f, -0.5f, 0.0f), Utf8Inline("rb_floor"), floor_color);
+
+    /* every box sits lean off the one below, in one of four directions per tower: the top half tips over */
+    const v3 lean_direction[4] =
+    {
+        V3(1.0f, 0.0f, 0.0f),
+        V3(0.0f, 0.0f, 1.0f),
+        V3(-1.0f, 0.0f, 0.0f),
+        V3(0.0f, 0.0f, -1.0f),
+    };
+    u32 n = 0;
+    for (u32 z = 0; z < tower_grid; ++z)
+    {
+        for (u32 x = 0; x < tower_grid; ++x)
+        {
+            const f32 base_x = tower_spacing * ((f32) x + 0.5f) - field_hw;
+            const f32 base_z = tower_spacing * ((f32) z + 0.5f) - field_hw;
+            const v3 direction = lean_direction[(x + 2*z) % 4];
+            for (u32 level = 0; level < tower_height; ++level)
+            {
+                v3 position = V3AddScaled(V3(base_x, box_hw, base_z), direction, lean * (f32) level);
+                position.y += 2.0f * box_hw * (f32) level;
+                led_JointSceneNodeAdd(led, "tower_box", n, position, Utf8Inline("rb_box"), box_color);
+                n += 1;
+            }
+        }
+    }
+
+    for (u32 i = 0; i < sphere_count; ++i)
+    {
+        const f32 corner_x = 2.0f * sphere_radius * (f32) (i % 4) - field_hw;
+        const f32 corner_z = 2.0f * sphere_radius * (f32) (i / 4) - field_hw;
+        led_JointSceneNodeAdd(led, "sphere", i, V3(corner_x, 12.0f + 4.0f * (f32) i, corner_z), Utf8Inline("rb_sphere"), sphere_color);
+    }
+}
+
 void led_WallSmashSimulationSetup(struct led *led)
 {
 	struct ds_Window *sys_win = ds_WindowAddress(g_editor->window);
@@ -3386,7 +3464,8 @@ void led_Core(struct led *led)
 #else
 		//led_DungeonSetup(led);
 		//led_KinematicSetup(led);
-		led_SensorSetup(led);
+		//led_SensorSetup(led);
+		led_LargeSetup(led);
 		//led_JointSetup(led);
 		//led_MeshSetup(led);
 		//led_WallSmashSimulationSetup(led);
