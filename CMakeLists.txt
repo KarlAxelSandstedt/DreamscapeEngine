@@ -39,8 +39,8 @@ option(DS_LOG "DS_LOG enabled the logging API and internal logging points in the
 
 option(DS_PERFORMANCE_MEASUREMENT_API "DS_PERFORMANCE_MEASUREMENT_API enables the Perf block timers (ds_time.h) and their per-thread setup." OFF)
 
-option(DS_AVX "DS_AVX compiles the library for CPUs with AVX: f32W (ds_simd.h) is 256 bits wide, and the engine
-		refuses to start on a CPU or operating system without AVX. Defaults to OFF: f32W is 128 bits wide."
+option(DS_AVX "DS_AVX compiles the library for CPUs with AVX: f32w (ds_simd.h) is 256 bits wide, and the engine
+		refuses to start on a CPU or operating system without AVX. Defaults to OFF: f32w is 128 bits wide."
 		OFF)
 
 option(DS_ASAN "DS_ASAN builds the library with Asan address sanitizing. If the user wishes to

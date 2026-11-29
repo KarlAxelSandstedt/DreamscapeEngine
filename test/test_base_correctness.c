@@ -497,6 +497,71 @@ static struct test_Output FloatTest(struct test_Environment *env)
 	return output;
 }
 
+/*
+ * ds_simd.h, bit for bit against memory (memcpy reads the lanes; no float is copied as a value):
+ *   F32W128Load, F32WLoad: lane i holds src[i] for every bit pattern (zeros, infinities, quiet and signalling NaNs
+ *   with payloads, subnormals, the extremes, random bits), from addresses that are not multiples of the type's size.
+ */
+static struct test_Output SimdTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    struct rng rng;
+    RngLocalInit(&rng, env->seed);
+    ds_StaticAssert(sizeof(f32w128) == 4*sizeof(f32), "f32w128 holds four lanes");
+    ds_StaticAssert(sizeof(f32w) == F32W_LANES*sizeof(f32), "f32w holds F32W_LANES lanes");
+
+    const u32 special[] =
+    {
+        0x00000000, 0x80000000,     /* zeros */
+        0x7f800000, 0xff800000,     /* infinities */
+        0x7fc00000, 0xffc00000,     /* quiet NaNs */
+        0x7fc12345, 0x7fa00001,     /* a quiet and a signalling NaN with payloads */
+        0x00000001, 0x807fffff,     /* subnormals */
+        0x00800000, 0x7f7fffff,     /* smallest and largest normal */
+        0x3f800000, 0xbf800000,     /* 1, -1 */
+    };
+    const u32 special_count = sizeof(special) / sizeof(special[0]);
+
+    u32 ok = 1;
+    for (u32 k = 0; k < 20000; ++k)
+    {
+        /* 3 lanes of slack in front: the load starts 0 to 3 floats into the buffer */
+        u32 bits[3 + 8];
+        f32 src[3 + 8];
+        for (u32 i = 0; i < 3 + 8; ++i)
+        {
+            bits[i] = (u32) RngLocalU64(&rng);
+            if (k < 4*special_count)
+            {
+                bits[i] = special[(k/4 + i) % special_count];
+            }
+        }
+        memcpy(src, bits, sizeof(src));
+        const u32 offset = k % 4;
+
+        u32 lane_128[4];
+        const f32w128 w128 = F32W128Load(src + offset);
+        memcpy(lane_128, &w128, sizeof(lane_128));
+        for (u32 i = 0; i < 4; ++i)
+        {
+            ok = ok && lane_128[i] == bits[offset + i];
+        }
+
+        u32 lane[F32W_LANES];
+        const f32w w = F32WLoad(src + offset);
+        memcpy(lane, &w, sizeof(lane));
+        for (u32 i = 0; i < F32W_LANES; ++i)
+        {
+            ok = ok && lane[i] == bits[offset + i];
+        }
+    }
+    TEST_TRUE(ok);
+    fprintf(stdout, "\tSimdTest: f32w has %u lanes\n", (u32) F32W_LANES);
+
+	return output;
+}
+
 /* uniform in [min, max) from the top 24 bits: the same value on every compiler */
 static f32 VectorTestF32(struct rng *rng, const f32 min, const f32 max)
 {
@@ -1789,6 +1854,7 @@ static struct test_Output (*base_tests[])(struct test_Environment *) =
     TypesTest,
     IntegerMinMaxClampTest,
     FloatTest,
+    SimdTest,
     VectorTest,
     QuaternionTest,
     MatrixTest,

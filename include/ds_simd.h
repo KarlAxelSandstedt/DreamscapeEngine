@@ -25,26 +25,50 @@ extern "C" {
 #endif
 
 #include "ds_define.h"
+#include "ds_types.h"
 
 #if defined(__DS_X64__)
 
-    typedef __m128 f32W128;
+    typedef __m128 f32w128;
 
     #if defined(DS_AVX)
         #if !defined(__AVX__)
             #error "ds_simd.h: DS_AVX without the compiler targeting AVX; the CMake option DS_AVX sets both"
         #endif
 
-        typedef __m256 f32W;
+        typedef __m256 f32w;
         #define F32W_LANES 8
     #else
-        typedef __m128 f32W;
+        typedef __m128 f32w;
         #define F32W_LANES 4
     #endif
 
 #else
-    #error "ds_simd.h: f32W128 and f32W have no types on this CPU architecture"
+    #error "ds_simd.h: f32w128 and f32w have no types on this CPU architecture"
 #endif
+
+static ds_ForceInline f32w128 F32W128Load(const f32 src[4]);
+static ds_ForceInline f32w F32WLoad(const f32 src[F32W_LANES]);
+
+static ds_ForceInline f32w128 F32W128Load(const f32 src[4])
+{
+#if defined(__DS_X64__)
+    return _mm_loadu_ps(src);
+#else
+    #error "F32W128Load: no body for this CPU architecture"
+#endif
+}
+
+static ds_ForceInline f32w F32WLoad(const f32 src[F32W_LANES])
+{
+#if defined(__DS_X64__) && defined(DS_AVX)
+    return _mm256_loadu_ps(src);
+#elif defined(__DS_X64__)
+    return _mm_loadu_ps(src);
+#else
+    #error "F32WLoad: no body for this CPU architecture"
+#endif
+}
 
 #ifdef __cplusplus
 }
