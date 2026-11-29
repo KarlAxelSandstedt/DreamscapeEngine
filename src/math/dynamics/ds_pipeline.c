@@ -409,6 +409,7 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
 	DBVHFlush(&pipeline->bvh[DS_MOTION_STATIC]);
 	DBVHFlush(&pipeline->bvh[DS_MOTION_KINEMATIC]);
     DBVH3Flush(&pipeline->dbvh3);
+    pipeline->dbvh3_step_debt = 0;
 	ds_PoolFlush(pipeline->shape_pool);
 	ds_CPoolFlush(pipeline->shape_auxilliary_pool);
 	ds_PoolFlush(pipeline->sensor_pool);
@@ -1981,10 +1982,13 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         }
 
         const u64 ns_partial_start = ds_TimeNs();
-        const u32 rotations = dbvh3->node.count / 15 + 1;
+        /* a re-insert buys one step; unpaid steps carry over, up to four passes over the nodes' children */
+        pipeline->dbvh3_step_debt = U32Min(pipeline->dbvh3_step_debt + dirty_count, 8*dbvh3->node.count);
+        const u32 rotations = U32Min(pipeline->dbvh3_step_debt, dbvh3->node.count / 60 + 1);
+        pipeline->dbvh3_step_debt -= rotations;
         {
-            ProfZoneNamed("DBVH3 Partial1");
-            DBVH3RebuildPartial1(dbvh3, rotations);
+            ProfZoneNamed("DBVH3 Partial2");
+            DBVH3RebuildPartial2(dbvh3, rotations);
             ProfZoneEnd;
         }
         const u64 ns_partial_end = ds_TimeNs();
@@ -2018,7 +2022,7 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         profile->dbvh_area = dbvh_area;
         profile->dbvh3_area = dbvh3_area;
 
-        //fprintf(stderr, "dbvh: %f\t dbhv3: %f\t New/Old: %f\n", dbvh_area, dbvh3_area, dbvh3_area / dbvh_area);
+        fprintf(stderr, "dbvh: %f\t dbhv3: %f\t New/Old: %f\n", dbvh_area, dbvh3_area, dbvh3_area / dbvh_area);
     }
 
     struct ds_SolverSet *active = pipeline->solver_set_pool.buf + SOLVER_SET_ACTIVE;
@@ -2246,7 +2250,7 @@ void ds_DynamicsProfilePrint(FILE *file, const struct ds_DynamicsProfile *p)
     fprintf(file, "   DBVH area: %f\n", p->dbvh_area);
     fprintf(file, "  DBVH3 area: %f\n", p->dbvh3_area);
     fprintf(file, "DBVH3 insert: %fms (%u re-inserts)\n", (f32) p->ns_dbvh3_reinsert_duration / NSEC_PER_MSEC, p->dbvh3_reinsert_count);
-    fprintf(file, " DBVH3 sweep: %fms (%u rotation attempts)\n", (f32) p->ns_dbvh3_partial_duration / NSEC_PER_MSEC, p->dbvh3_rotation_count);
+    fprintf(file, " DBVH3 sweep: %fms (%u node updates)\n", (f32) p->ns_dbvh3_partial_duration / NSEC_PER_MSEC, p->dbvh3_rotation_count);
 }
 
 

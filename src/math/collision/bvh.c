@@ -681,6 +681,7 @@ void DBVH3Flush(struct DBVH3 *bvh)
     bvh->rebuild_path = 0;
     bvh->rebuild_depth = 0;
     bvh->rebuild_next = DBVH3_LEFT;
+    bvh->rebuild_cursor = 0;
 }
 
 void DBVH3Validate(const struct DBVH3 *bvh)
@@ -726,14 +727,17 @@ void DBVH3Validate(const struct DBVH3 *bvh)
         else
         {
             ds_Assert(node->parent == prev);
+            const struct aabb *box[2];
             for (u32 s = 0; s < 2; ++s)
             {
                 const u32 child = node->child[s];
-                const struct aabb *box = (child & DBVH3_LEAF)
+                box[s] = (child & DBVH3_LEAF)
                     ? &leaves[child & ~DBVH3_LEAF].bbox
                     : &nodes[child].bbox;
-                ds_Assert(AabbContains(&node->bbox, box));
             }
+
+            const struct aabb box_union = BboxUnion(*box[0], *box[1]);
+            ds_Assert(AabbContains(&node->bbox, &box_union) && AabbContains(&box_union, &node->bbox));
 
             node_count += 1;
             prev = at;
@@ -825,6 +829,51 @@ static void DBVH3BalanceNode(struct DBVH3 *bvh, const u32 index)
     node->bbox = BboxUnion(*box[0], *box[1]);
 }
 
+/*
+ * The node (or leaf) to merge a box with so that the tree's area grows least: branch and bound from the root over
+ * the minimum surface area heuristic, the queue ordered by the area the box adds to the nodes above a candidate.
+ * Algorithm 1 of Bittner, Hapala, Havran, Fast Insertion-Based Optimization of Bounding Volume Hierarchies (2013).
+ */
+static u32 DBVH3FindNodeForReinsertion(struct DBVH3 *bvh, const struct aabb *bbox)
+{
+    const struct DBVH3Leaf *leaves = bvh->leaf.buf;
+    const struct DBVH3Node *nodes = bvh->node.buf;
+    const f32 bbox_cost = BodySah(bbox);
+    u32 best = bvh->root;
+    f32 best_cost = F32_INFINITY;
+    MQAPush(&bvh->cost_queue, 0.0f, bvh->root);
+    while (bvh->cost_queue.object_pool.count > 0)
+    {
+        const f32 inherited_cost = bvh->cost_queue.elements[0].priority;
+        if (inherited_cost + bbox_cost >= best_cost)
+        {
+            break;
+        }
+
+        const u32 at = MQAPop(&bvh->cost_queue);
+        const struct aabb *box = (at & DBVH3_LEAF)
+            ? &leaves[at & ~DBVH3_LEAF].bbox
+            : &nodes[at].bbox;
+        const struct aabb box_union = BboxUnion(*bbox, *box);
+        f32 cost = inherited_cost + BodySah(&box_union);
+        if (cost < best_cost)
+        {
+            best_cost = cost;
+            best = at;
+        }
+
+        cost -= BodySah(box);
+        if (!(at & DBVH3_LEAF) && cost + bbox_cost < best_cost)
+        {
+            MQAPush(&bvh->cost_queue, cost, nodes[at].child[0]);
+            MQAPush(&bvh->cost_queue, cost, nodes[at].child[1]);
+        }
+    }
+    MQAFlush(&bvh->cost_queue);
+
+    return best;
+}
+
 u32 DBVH3Insert(struct DBVH3 *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox)
 {
     ds_Assert(!(body & DS_FREE));
@@ -849,34 +898,11 @@ u32 DBVH3Insert(struct DBVH3 *bvh, const u32 body, const u32 shape, const u32 ca
     const struct slot internal = ds_CPoolPush(bvh->node);
     struct DBVH3Node *nodes = bvh->node.buf;
 
-    /* (1) find best sibling: the minimum surface area heuristic + branch and bound, as DBVHInsert */
-    u32 best = bvh->root;
-    f32 best_cost = F32_INFINITY;
-    const struct aabb *best_box = NULL;
-    MQAPush(&bvh->cost_queue, 0.0f, bvh->root);
-    while (bvh->cost_queue.object_pool.count > 0)
-    {
-        const f32 inherited_cost = bvh->cost_queue.elements[0].priority;
-        const u32 at = MQAPop(&bvh->cost_queue);
-        const struct aabb *box = (at & DBVH3_LEAF)
-            ? &leaves[at & ~DBVH3_LEAF].bbox
-            : &nodes[at].bbox;
-        const struct aabb box_union = BboxUnion(*bbox, *box);
-        f32 cost = inherited_cost + BodySah(&box_union);
-        if (cost < best_cost)
-        {
-            best_cost = cost;
-            best = at;
-            best_box = box;
-        }
-
-        cost -= BodySah(box);
-        if (!(at & DBVH3_LEAF) && cost + BodySah(bbox) < best_cost)
-        {
-            MQAPush(&bvh->cost_queue, cost, nodes[at].child[0]);
-            MQAPush(&bvh->cost_queue, cost, nodes[at].child[1]);
-        }
-    }
+    /* (1) find best sibling */
+    const u32 best = DBVH3FindNodeForReinsertion(bvh, bbox);
+    const struct aabb *best_box = (best & DBVH3_LEAF)
+        ? &leaves[best & ~DBVH3_LEAF].bbox
+        : &nodes[best].bbox;
 
     /* (2) setup a new parent node for the new leaf and its sibling */
     u32 parent;
@@ -933,7 +959,7 @@ void DBVH3Remove(struct DBVH3 *bvh, const u32 leaf)
         return;
     }
 
-    /* (1) unlink: the sibling takes the parent node's place; the boxes above keep their size */
+    /* (1) unlink: the sibling takes the parent node's place */
     u32 sibling = nodes[internal].child[0];
     if (sibling == (DBVH3_LEAF | leaf))
     {
@@ -961,6 +987,27 @@ void DBVH3Remove(struct DBVH3 *bvh, const u32 leaf)
     else
     {
         nodes[grandparent].child[1] = sibling;
+    }
+
+    /* deflate: each box above becomes the union of its children's, up to the first one that does not change */
+    for (u32 at = grandparent; at != U32_MAX; at = nodes[at].parent)
+    {
+        const struct aabb *box[2];
+        for (u32 s = 0; s < 2; ++s)
+        {
+            const u32 child = nodes[at].child[s];
+            box[s] = (child & DBVH3_LEAF)
+                ? &leaves[child & ~DBVH3_LEAF].bbox
+                : &nodes[child].bbox;
+        }
+
+        const struct aabb box_union = BboxUnion(*box[0], *box[1]);
+        if (AabbContains(&box_union, &nodes[at].bbox))
+        {
+            break;
+        }
+
+        nodes[at].bbox = box_union;
     }
 
     /* (2) free the parent node: the last node moves into its slot, and its links follow it */
@@ -1008,7 +1055,7 @@ void DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox)
         return;
     }
 
-    /* (1) unlink: the sibling takes the parent node's place; the boxes above keep their size */
+    /* (1) unlink: the sibling takes the parent node's place */
     u32 sibling = nodes[internal].child[0];
     if (sibling == (DBVH3_LEAF | leaf))
     {
@@ -1036,6 +1083,27 @@ void DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox)
     else
     {
         nodes[grandparent].child[1] = sibling;
+    }
+
+    /* deflate: each box above becomes the union of its children's, up to the first one that does not change */
+    for (u32 at = grandparent; at != U32_MAX; at = nodes[at].parent)
+    {
+        const struct aabb *box[2];
+        for (u32 s = 0; s < 2; ++s)
+        {
+            const u32 child = nodes[at].child[s];
+            box[s] = (child & DBVH3_LEAF)
+                ? &leaves[child & ~DBVH3_LEAF].bbox
+                : &nodes[child].bbox;
+        }
+
+        const struct aabb box_union = BboxUnion(*box[0], *box[1]);
+        if (AabbContains(&box_union, &nodes[at].bbox))
+        {
+            break;
+        }
+
+        nodes[at].bbox = box_union;
     }
 
     /* (2) down to a leaf through the child that grows least (child 0 on a tie), enlarging the boxes passed */
@@ -1176,6 +1244,136 @@ void DBVH3RebuildPartial1(struct DBVH3 *bvh, const u32 rotations)
     bvh->rebuild_path = path;
     bvh->rebuild_depth = depth;
     bvh->rebuild_next = next;
+}
+
+/*
+ * One step, after Bittner, Hapala, Havran (2013), sections 3.3 and 3.5, in the variant that takes out one child,
+ * which never raises the tree's area: a child of an inner node leaves the tree with everything under it, the
+ * node's other child takes the node's place, and the child is put back merged with the node
+ * DBVH3FindNodeForReinsertion returns, under the same inner node. The inner nodes are taken in the order of the
+ * node pool, their first child on one pass over the pool and their second child on the next.
+ */
+void DBVH3RebuildPartial2(struct DBVH3 *bvh, const u32 count)
+{
+    struct DBVH3Leaf *leaves = bvh->leaf.buf;
+    struct DBVH3Node *nodes = bvh->node.buf;
+    if (bvh->node.count == 0)
+    {
+        return;
+    }
+
+    for (u32 step = 0; step < count; ++step)
+    {
+        const u32 cursor = bvh->rebuild_cursor % (2*bvh->node.count);
+        bvh->rebuild_cursor = cursor + 1;
+        const u32 internal = cursor % bvh->node.count;
+        const u32 side = cursor / bvh->node.count;
+        const u32 moved = nodes[internal].child[side];
+        const u32 sibling = nodes[internal].child[1 - side];
+        const struct aabb *moved_box = (moved & DBVH3_LEAF)
+            ? &leaves[moved & ~DBVH3_LEAF].bbox
+            : &nodes[moved].bbox;
+
+        /* (1) remove: the sibling takes the inner node's place, the boxes above are refitted */
+        const u32 grandparent = nodes[internal].parent;
+        if (sibling & DBVH3_LEAF)
+        {
+            leaves[sibling & ~DBVH3_LEAF].parent = grandparent;
+        }
+        else
+        {
+            nodes[sibling].parent = grandparent;
+        }
+
+        if (grandparent == U32_MAX)
+        {
+            bvh->root = sibling;
+        }
+        else if (nodes[grandparent].child[0] == internal)
+        {
+            nodes[grandparent].child[0] = sibling;
+        }
+        else
+        {
+            nodes[grandparent].child[1] = sibling;
+        }
+
+        for (u32 at = grandparent; at != U32_MAX; at = nodes[at].parent)
+        {
+            const struct aabb *box[2];
+            for (u32 s = 0; s < 2; ++s)
+            {
+                const u32 child = nodes[at].child[s];
+                box[s] = (child & DBVH3_LEAF)
+                    ? &leaves[child & ~DBVH3_LEAF].bbox
+                    : &nodes[child].bbox;
+            }
+
+            const struct aabb box_union = BboxUnion(*box[0], *box[1]);
+            if (AabbContains(&box_union, &nodes[at].bbox))
+            {
+                break;
+            }
+
+            nodes[at].bbox = box_union;
+        }
+
+        /* (2) reinsert: merged with the best node, the inner node their parent again; the boxes above are refitted */
+        const u32 best = DBVH3FindNodeForReinsertion(bvh, moved_box);
+        const struct aabb *best_box = (best & DBVH3_LEAF)
+            ? &leaves[best & ~DBVH3_LEAF].bbox
+            : &nodes[best].bbox;
+        u32 parent;
+        if (best & DBVH3_LEAF)
+        {
+            parent = leaves[best & ~DBVH3_LEAF].parent;
+            leaves[best & ~DBVH3_LEAF].parent = internal;
+        }
+        else
+        {
+            parent = nodes[best].parent;
+            nodes[best].parent = internal;
+        }
+
+        if (parent == U32_MAX)
+        {
+            bvh->root = internal;
+        }
+        else if (nodes[parent].child[0] == best)
+        {
+            nodes[parent].child[0] = internal;
+        }
+        else
+        {
+            nodes[parent].child[1] = internal;
+        }
+
+        nodes[internal] = (struct DBVH3Node)
+        {
+            .bbox = BboxUnion(*moved_box, *best_box),
+            .child = { best, moved },
+            .parent = parent,
+        };
+        for (u32 at = parent; at != U32_MAX; at = nodes[at].parent)
+        {
+            const struct aabb *box[2];
+            for (u32 s = 0; s < 2; ++s)
+            {
+                const u32 child = nodes[at].child[s];
+                box[s] = (child & DBVH3_LEAF)
+                    ? &leaves[child & ~DBVH3_LEAF].bbox
+                    : &nodes[child].bbox;
+            }
+
+            const struct aabb box_union = BboxUnion(*box[0], *box[1]);
+            if (AabbContains(&nodes[at].bbox, &box_union))
+            {
+                break;
+            }
+
+            nodes[at].bbox = box_union;
+        }
+    }
 }
 
 ds_Array(u32) DBVH3Query(struct arena *mem, const struct DBVH3 *bvh, const struct aabb *bbox, const u32 filter, const i32 group)
