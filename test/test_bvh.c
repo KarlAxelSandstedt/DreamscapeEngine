@@ -604,20 +604,32 @@ static i32 DBVH3TestGroup(const u32 i)
 }
 
 /*
-The first count entries of leaf are the tree's leaves (leaf[i].node: DBVH3Insert's index for shape i of body
-leaf[i].body). 1 if the pools hold count leaves and count - 1 nodes, every leaf holds what it was inserted with,
-and the nodes from a leaf's parent upwards all contain its box and end at the root (a lone leaf has no parent).
+leaf[i].node, i < count, is DBVH3Insert's index for shape i of body leaf[i].body, or U32_MAX while the shape is
+not in the tree. 1 if the pools hold as many leaves as are in the tree and one node less (an empty tree: no root),
+every leaf holds what it was inserted with, and the nodes from a leaf's parent upwards all contain its box and end
+at the root (a lone leaf has no parent).
 */
 static u32 DBVH3TestTreeHolds(const struct DBVH3 *bvh, const struct BVHTestLeaf *leaf, const u32 count)
 {
-    if (bvh->leaf.count != count || bvh->node.count + 1 != count)
+    u32 present = 0;
+    for (u32 i = 0; i < count; ++i)
     {
-        fprintf(stderr, "%u leaves, %u nodes, expected %u, %u\n", bvh->leaf.count, bvh->node.count, count, count - 1);
+        present += leaf[i].node != U32_MAX;
+    }
+
+    if (present == 0)
+    {
+        return bvh->root == U32_MAX && bvh->leaf.count == 0 && bvh->node.count == 0;
+    }
+
+    if (bvh->leaf.count != present || bvh->node.count + 1 != present)
+    {
+        fprintf(stderr, "%u leaves, %u nodes, expected %u, %u\n", bvh->leaf.count, bvh->node.count, present, present - 1);
         return 0;
     }
 
     u32 top = U32_MAX;
-    if (count > 1)
+    if (present > 1)
     {
         top = bvh->root;
     }
@@ -625,6 +637,11 @@ static u32 DBVH3TestTreeHolds(const struct DBVH3 *bvh, const struct BVHTestLeaf 
     u32 ok = 1;
     for (u32 i = 0; i < count; ++i)
     {
+        if (leaf[i].node == U32_MAX)
+        {
+            continue;
+        }
+
         if (leaf[i].node >= bvh->leaf.count_max)
         {
             fprintf(stderr, "leaf %u: index %u out of range\n", i, leaf[i].node);
@@ -645,12 +662,12 @@ static u32 DBVH3TestTreeHolds(const struct DBVH3 *bvh, const struct BVHTestLeaf 
 
         u32 last = U32_MAX;
         u32 steps = 0;
-        for (u32 p = l->parent; p != U32_MAX && steps <= count; p = bvh->node.buf[p].parent)
+        for (u32 p = l->parent; p != U32_MAX && steps <= present; p = bvh->node.buf[p].parent)
         {
             if (p >= bvh->node.count || !AabbContains(&bvh->node.buf[p].bbox, &leaf[i].box))
             {
                 fprintf(stderr, "leaf %u: node %u above it is out of range or does not contain its box\n", i, p);
-                steps = count + 1;
+                steps = present + 1;
                 break;
             }
 
@@ -658,7 +675,7 @@ static u32 DBVH3TestTreeHolds(const struct DBVH3 *bvh, const struct BVHTestLeaf 
             steps += 1;
         }
 
-        if (steps > count || last != top)
+        if (steps > present || last != top)
         {
             fprintf(stderr, "leaf %u: its parents do not end at the root\n", i);
             ok = 0;
@@ -669,11 +686,12 @@ static u32 DBVH3TestTreeHolds(const struct DBVH3 *bvh, const struct BVHTestLeaf 
 }
 
 /*
-DBVH3Insert and DBVH3Reinsert: random leaves are inserted, then every leaf is re-inserted with a moved box, in a
-scrambled order, its index unchanged; the tree is valid (DBVH3Validate) and DBVH3TestTreeHolds after every call.
-Then the small trees: a re-insert of the only leaf, and of both leaves of a two-leaf tree.
+DBVH3Insert, DBVH3Reinsert and DBVH3Remove: random leaves are inserted; every leaf is re-inserted with a moved
+box, its index unchanged; every other leaf is removed and inserted again, moved; then all are removed. Scrambled
+orders; the tree is valid (DBVH3Validate) and DBVH3TestTreeHolds after every call. Then the small trees: a
+re-insert of the only leaf and of both leaves of a two-leaf tree, and their removal down to the empty tree.
 */
-struct test_Output DBVH3InsertTest(struct test_Environment *env)
+struct test_Output DBVH3InsertRemoveTest(struct test_Environment *env)
 {
     struct test_Output output = { .success = 1, .id = __func__ };
 
@@ -705,9 +723,38 @@ struct test_Output DBVH3InsertTest(struct test_Environment *env)
         ok = ok && DBVH3TestTreeHolds(&bvh, leaf, count);
     }
 
+    for (u32 k = 0; k < count; k += 2)
+    {
+        const u32 i = (k * 37) % count;
+        DBVH3Remove(&bvh, leaf[i].node);
+        leaf[i].node = U32_MAX;
+        DBVH3Validate(&bvh);
+        ok = ok && DBVH3TestTreeHolds(&bvh, leaf, count);
+    }
+
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (leaf[i].node == U32_MAX)
+        {
+            leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
+            leaf[i].node = DBVH3Insert(&bvh, leaf[i].body, i, DBVH3TestCategory(i), DBVH3TestGroup(i), &leaf[i].box);
+            DBVH3Validate(&bvh);
+            ok = ok && DBVH3TestTreeHolds(&bvh, leaf, count);
+        }
+    }
+
+    for (u32 k = 0; k < count; ++k)
+    {
+        const u32 i = (k * 101) % count;
+        DBVH3Remove(&bvh, leaf[i].node);
+        leaf[i].node = U32_MAX;
+        DBVH3Validate(&bvh);
+        ok = ok && DBVH3TestTreeHolds(&bvh, leaf, count);
+    }
+
     DBVH3Flush(&bvh);
     DBVH3Validate(&bvh);
-    ok = ok && bvh.root == U32_MAX && bvh.leaf.count == 0 && bvh.node.count == 0;
+    ok = ok && DBVH3TestTreeHolds(&bvh, leaf, count);
     for (u32 i = 0; i < 2; ++i)
     {
         leaf[i].node = DBVH3Insert(&bvh, leaf[i].body, i, DBVH3TestCategory(i), DBVH3TestGroup(i), &leaf[i].box);
@@ -716,8 +763,16 @@ struct test_Output DBVH3InsertTest(struct test_Environment *env)
             leaf[j].box = BVHTestRandomBox(10.0f, 1.0f);
             DBVH3Reinsert(&bvh, leaf[j].node, &leaf[j].box);
             DBVH3Validate(&bvh);
-            ok = ok && DBVH3TestTreeHolds(&bvh, leaf, i + 1);
+            ok = ok && DBVH3TestTreeHolds(&bvh, leaf, count);
         }
+    }
+
+    for (u32 i = 0; i < 2; ++i)
+    {
+        DBVH3Remove(&bvh, leaf[i].node);
+        leaf[i].node = U32_MAX;
+        DBVH3Validate(&bvh);
+        ok = ok && DBVH3TestTreeHolds(&bvh, leaf, count);
     }
 
     DBVH3Free(&bvh);
@@ -731,7 +786,7 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVHQueryTest,
     DBVHFilterTest,
     DBVHSerializeTest,
-    DBVH3InsertTest,
+    DBVH3InsertRemoveTest,
     MeshTest,
     MeshQueryTest,
 };

@@ -923,7 +923,78 @@ u32 DBVH3Insert(struct DBVH3 *bvh, const u32 body, const u32 shape, const u32 ca
 
 void DBVH3Remove(struct DBVH3 *bvh, const u32 leaf)
 {
-    //TODO
+    struct DBVH3Leaf *leaves = bvh->leaf.buf;
+    struct DBVH3Node *nodes = bvh->node.buf;
+    const u32 internal = leaves[leaf].parent;
+    ds_PoolRemove(bvh->leaf, leaf);
+    if (internal == U32_MAX)
+    {
+        bvh->root = U32_MAX;
+        return;
+    }
+
+    /* (1) unlink: the sibling takes the parent node's place; the boxes above keep their size */
+    u32 sibling = nodes[internal].child[0];
+    if (sibling == (DBVH3_LEAF | leaf))
+    {
+        sibling = nodes[internal].child[1];
+    }
+
+    const u32 grandparent = nodes[internal].parent;
+    if (sibling & DBVH3_LEAF)
+    {
+        leaves[sibling & ~DBVH3_LEAF].parent = grandparent;
+    }
+    else
+    {
+        nodes[sibling].parent = grandparent;
+    }
+
+    if (grandparent == U32_MAX)
+    {
+        bvh->root = sibling;
+    }
+    else if (nodes[grandparent].child[0] == internal)
+    {
+        nodes[grandparent].child[0] = sibling;
+    }
+    else
+    {
+        nodes[grandparent].child[1] = sibling;
+    }
+
+    /* (2) free the parent node: the last node moves into its slot, and its links follow it */
+    const u32 last = bvh->node.count - 1;
+    ds_CPoolRemoveAndSwap(bvh->node, internal);
+    if (internal != last)
+    {
+        const struct DBVH3Node *moved = nodes + internal;
+        if (moved->parent == U32_MAX)
+        {
+            bvh->root = internal;
+        }
+        else if (nodes[moved->parent].child[0] == last)
+        {
+            nodes[moved->parent].child[0] = internal;
+        }
+        else
+        {
+            nodes[moved->parent].child[1] = internal;
+        }
+
+        for (u32 s = 0; s < 2; ++s)
+        {
+            const u32 child = moved->child[s];
+            if (child & DBVH3_LEAF)
+            {
+                leaves[child & ~DBVH3_LEAF].parent = internal;
+            }
+            else
+            {
+                nodes[child].parent = internal;
+            }
+        }
+    }
 }
 
 void DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox)
