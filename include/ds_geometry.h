@@ -759,14 +759,14 @@ static ds_ForceInline void AABBWideUnionArea(f32 area[4], const struct AABBWide 
 
 static ds_ForceInline u32 AABBWideTest(const struct AABBWide *wide, const struct aabb *box)
 {
-	__m128 hit = _mm_cmple_ps(_mm_loadu_ps(wide->min_x), _mm_set1_ps(box->max.x));
-	hit = _mm_and_ps(hit, _mm_cmple_ps(_mm_set1_ps(box->min.x), _mm_loadu_ps(wide->max_x)));
-	hit = _mm_and_ps(hit, _mm_cmple_ps(_mm_loadu_ps(wide->min_y), _mm_set1_ps(box->max.y)));
-	hit = _mm_and_ps(hit, _mm_cmple_ps(_mm_set1_ps(box->min.y), _mm_loadu_ps(wide->max_y)));
-	hit = _mm_and_ps(hit, _mm_cmple_ps(_mm_loadu_ps(wide->min_z), _mm_set1_ps(box->max.z)));
-	hit = _mm_and_ps(hit, _mm_cmple_ps(_mm_set1_ps(box->min.z), _mm_loadu_ps(wide->max_z)));
+	f32w128 hit = F32W128LessEqual(F32W128Load(wide->min_x), F32W128Broadcast(box->max.x));
+	hit = F32W128And(hit, F32W128LessEqual(F32W128Broadcast(box->min.x), F32W128Load(wide->max_x)));
+	hit = F32W128And(hit, F32W128LessEqual(F32W128Load(wide->min_y), F32W128Broadcast(box->max.y)));
+	hit = F32W128And(hit, F32W128LessEqual(F32W128Broadcast(box->min.y), F32W128Load(wide->max_y)));
+	hit = F32W128And(hit, F32W128LessEqual(F32W128Load(wide->min_z), F32W128Broadcast(box->max.z)));
+	hit = F32W128And(hit, F32W128LessEqual(F32W128Broadcast(box->min.z), F32W128Load(wide->max_z)));
 
-	return (u32) _mm_movemask_ps(hit);
+	return F32W128SignBitMask(hit);
 }
 
 /****************************** tri_mesh: inline definitions *******************************/

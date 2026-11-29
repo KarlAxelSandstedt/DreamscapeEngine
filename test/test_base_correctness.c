@@ -553,6 +553,9 @@ static u32 SimdTestSame(const f32 *out, const f32 *expected, const u32 count)
  *   F32W128Min / Max, F32WMin / Max.
  * and against the C comparison a[i] <= b[i]: every bit of the lane set or none (a NaN operand: none):
  *   F32W128LessEqual, F32WLessEqual.
+ * and against the integer operations on the operands' bits:
+ *   F32W128And, F32WAnd: a_bits[i] & b_bits[i].
+ *   F32W128SignBitMask, F32WSignBitMask: bit i is bit 31 of lane i, the bits above the lanes are 0.
  */
 static struct test_Output SimdTest(struct test_Environment *env)
 {
@@ -752,6 +755,30 @@ static struct test_Output SimdTest(struct test_Environment *env)
         ok = ok && SimdTestSameBits(out, expected, 4);
         F32WStore(out, F32WLessEqual(F32WLoad(a), F32WLoad(b)));
         ok = ok && SimdTestSameBits(out, expected, F32W_LANES);
+
+        /* the bitwise and of the operands' bits, and the sign bit of every lane of a */
+        u32 sign_128 = 0;
+        u32 sign = 0;
+        for (u32 i = 0; i < 8; ++i)
+        {
+            expected_bits[i] = a_bits[i] & b_bits[i];
+            if (i < 4)
+            {
+                sign_128 |= (a_bits[i] >> 31) << i;
+            }
+
+            if (i < F32W_LANES)
+            {
+                sign |= (a_bits[i] >> 31) << i;
+            }
+        }
+        memcpy(expected, expected_bits, sizeof(expected));
+        F32W128Store(out, F32W128And(F32W128Load(a), F32W128Load(b)));
+        ok = ok && SimdTestSameBits(out, expected, 4);
+        F32WStore(out, F32WAnd(F32WLoad(a), F32WLoad(b)));
+        ok = ok && SimdTestSameBits(out, expected, F32W_LANES);
+        ok = ok && F32W128SignBitMask(F32W128Load(a)) == sign_128;
+        ok = ok && F32WSignBitMask(F32WLoad(a)) == sign;
     }
     TEST_TRUE(ok);
     fprintf(stdout, "\tSimdTest: f32w has %u lanes\n", (u32) F32W_LANES);
