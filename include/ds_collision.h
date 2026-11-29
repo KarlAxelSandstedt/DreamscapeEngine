@@ -150,11 +150,13 @@ struct DBVH3
     u64                 rebuild_path;
     u32                 rebuild_depth;
     enum DBVH3Move      rebuild_next;
+    struct MQA          cost_queue;
 };
 
 struct DBVH3        DBVH3Alloc(struct arena *mem, const u32 initial_length, const u32 rebuild_window_size, const u32 rebuild_window_advance, const u32 growable);
 void                DBVH3Free(struct DBVH3 *bvh);
 void                DBVH3Flush(struct DBVH3 *bvh);
+void                DBVH3Validate(const struct DBVH3 *bvh);
 u32                 DBVH3Insert(struct DBVH3 *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox);
 void                DBVH3Remove(struct DBVH3 *bvh, const u32 leaf);
 void                DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox);

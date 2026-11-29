@@ -646,6 +646,8 @@ void BVHValidate(const struct BVH *bvh)
     while (it.at != it.root);
 }
 
+#define DBVH3_LEAF  ((u32) 1 << 31)
+
 struct DBVH3 DBVH3Alloc(struct arena *mem, const u32 initial_length, const u32 rebuild_window_size, const u32 rebuild_window_advance, const u32 growable)
 {
     ds_Assert(!mem || !growable);
@@ -658,12 +660,14 @@ struct DBVH3 DBVH3Alloc(struct arena *mem, const u32 initial_length, const u32 r
     };
     ds_PoolAlloc(mem, bvh.leaf, initial_length, growable);
     ds_CPoolAlloc(mem, bvh.node, initial_length, growable);
+    bvh.cost_queue = MQAAlloc(NULL, COST_QUEUE_INITIAL_COUNT, growable);
 
     return bvh;
 }
 
 void DBVH3Free(struct DBVH3 *bvh)
 {
+    MQADealloc(&bvh->cost_queue);
     ds_CPoolDealloc(bvh->node);
     ds_PoolDealloc(bvh->leaf);
 }
@@ -672,16 +676,249 @@ void DBVH3Flush(struct DBVH3 *bvh)
 {
     ds_PoolFlush(bvh->leaf);
     ds_CPoolFlush(bvh->node);
+    MQAFlush(&bvh->cost_queue);
     bvh->root = U32_MAX;
     bvh->rebuild_path = 0;
     bvh->rebuild_depth = 0;
     bvh->rebuild_next = DBVH3_LEFT;
 }
 
+void DBVH3Validate(const struct DBVH3 *bvh)
+{
+    const struct DBVH3Leaf *leaves = bvh->leaf.buf;
+    const struct DBVH3Node *nodes = bvh->node.buf;
+    if (bvh->root == U32_MAX)
+    {
+        ds_Assert(bvh->leaf.count == 0 && bvh->node.count == 0);
+        return;
+    }
+
+    /* depth first through the links: prev is at's parent on the way down, the child just left on the way up */
+    u32 leaf_count = 0;
+    u32 node_count = 0;
+    u32 prev = U32_MAX;
+    u32 at = bvh->root;
+    for (u32 step = 0; at != U32_MAX && step < 3*(bvh->leaf.count + bvh->node.count); ++step)
+    {
+        if (at & DBVH3_LEAF)
+        {
+            const struct DBVH3Leaf *leaf = leaves + (at & ~DBVH3_LEAF);
+            ds_Assert((at & ~DBVH3_LEAF) < bvh->leaf.count_max && ds_PoolSlotAllocated(leaf));
+            ds_Assert(leaf->parent == prev);
+            leaf_count += 1;
+            prev = at;
+            at = leaf->parent;
+            continue;
+        }
+
+        ds_Assert(at < bvh->node.count);
+        const struct DBVH3Node *node = nodes + at;
+        if (prev == node->child[0])
+        {
+            prev = at;
+            at = node->child[1];
+        }
+        else if (prev == node->child[1])
+        {
+            prev = at;
+            at = node->parent;
+        }
+        else
+        {
+            ds_Assert(node->parent == prev);
+            for (u32 s = 0; s < 2; ++s)
+            {
+                const u32 child = node->child[s];
+                const struct aabb *box = (child & DBVH3_LEAF)
+                    ? &leaves[child & ~DBVH3_LEAF].bbox
+                    : &nodes[child].bbox;
+                ds_Assert(AabbContains(&node->bbox, box));
+            }
+
+            node_count += 1;
+            prev = at;
+            at = node->child[0];
+        }
+    }
+
+    ds_Assert(at == U32_MAX && leaf_count == bvh->leaf.count && node_count == bvh->node.count);
+}
+
+static void DBVH3BalanceNode(struct DBVH3 *bvh, const u32 index)
+{
+    struct DBVH3Leaf *leaves = bvh->leaf.buf;
+    struct DBVH3Node *nodes = bvh->node.buf;
+    struct DBVH3Node *node = nodes + index;
+    const struct aabb *box[2];
+    for (u32 s = 0; s < 2; ++s)
+    {
+        const u32 child = node->child[s];
+        box[s] = (child & DBVH3_LEAF)
+            ? &leaves[child & ~DBVH3_LEAF].bbox
+            : &nodes[child].bbox;
+    }
+
+    /* (1) find best rotation: child[1 - side] trades places with child[side]'s child[1 - stay] */
+    u32 side = U32_MAX;
+    u32 stay = U32_MAX;
+    f32 cost_best = F32_INFINITY;
+    struct aabb box_best = { 0 };
+    for (u32 s = 0; s < 2; ++s)
+    {
+        const u32 child = node->child[s];
+        if (child & DBVH3_LEAF)
+        {
+            continue;
+        }
+
+        const f32 cost_original = BodySah(&nodes[child].bbox);
+        for (u32 k = 0; k < 2; ++k)
+        {
+            const u32 grandchild = nodes[child].child[k];
+            const struct aabb *box_grandchild = (grandchild & DBVH3_LEAF)
+                ? &leaves[grandchild & ~DBVH3_LEAF].bbox
+                : &nodes[grandchild].bbox;
+            const struct aabb box_union = BboxUnion(*box_grandchild, *box[1 - s]);
+            const f32 cost_rotation = BodySah(&box_union);
+            if (cost_rotation < cost_original && cost_rotation < cost_best)
+            {
+                side = s;
+                stay = k;
+                cost_best = cost_rotation;
+                box_best = box_union;
+            }
+        }
+    }
+
+    /* (2) apply rotation */
+    if (side != U32_MAX)
+    {
+        const u32 child = node->child[side];
+        const u32 up = nodes[child].child[1 - stay];
+        const u32 down = node->child[1 - side];
+        if (up & DBVH3_LEAF)
+        {
+            leaves[up & ~DBVH3_LEAF].parent = index;
+            box[1 - side] = &leaves[up & ~DBVH3_LEAF].bbox;
+        }
+        else
+        {
+            nodes[up].parent = index;
+            box[1 - side] = &nodes[up].bbox;
+        }
+
+        if (down & DBVH3_LEAF)
+        {
+            leaves[down & ~DBVH3_LEAF].parent = child;
+        }
+        else
+        {
+            nodes[down].parent = child;
+        }
+
+        node->child[1 - side] = up;
+        nodes[child].child[1 - stay] = down;
+        nodes[child].bbox = box_best;
+    }
+
+    /* (3) refit node's box */
+    node->bbox = BboxUnion(*box[0], *box[1]);
+}
+
 u32 DBVH3Insert(struct DBVH3 *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox)
 {
-    //TODO
-    return U32_MAX;
+    ds_Assert(!(body & DS_FREE));
+    const struct slot leaf = ds_PoolAdd(bvh->leaf);
+    struct DBVH3Leaf *leaves = bvh->leaf.buf;
+    leaves[leaf.index] = (struct DBVH3Leaf)
+    {
+        .pool_flags = body,
+        .bbox = *bbox,
+        .category = category,
+        .group = group,
+        .shape = shape,
+        .parent = U32_MAX,
+    };
+
+    if (bvh->root == U32_MAX)
+    {
+        bvh->root = DBVH3_LEAF | leaf.index;
+        return leaf.index;
+    }
+
+    const struct slot internal = ds_CPoolPush(bvh->node);
+    struct DBVH3Node *nodes = bvh->node.buf;
+
+    /* (1) find best sibling: the minimum surface area heuristic + branch and bound, as DBVHInsert */
+    u32 best = bvh->root;
+    f32 best_cost = F32_INFINITY;
+    const struct aabb *best_box = NULL;
+    MQAPush(&bvh->cost_queue, 0.0f, bvh->root);
+    while (bvh->cost_queue.object_pool.count > 0)
+    {
+        const f32 inherited_cost = bvh->cost_queue.elements[0].priority;
+        const u32 at = MQAPop(&bvh->cost_queue);
+        const struct aabb *box = (at & DBVH3_LEAF)
+            ? &leaves[at & ~DBVH3_LEAF].bbox
+            : &nodes[at].bbox;
+        const struct aabb box_union = BboxUnion(*bbox, *box);
+        f32 cost = inherited_cost + BodySah(&box_union);
+        if (cost < best_cost)
+        {
+            best_cost = cost;
+            best = at;
+            best_box = box;
+        }
+
+        cost -= BodySah(box);
+        if (!(at & DBVH3_LEAF) && cost + BodySah(bbox) < best_cost)
+        {
+            MQAPush(&bvh->cost_queue, cost, nodes[at].child[0]);
+            MQAPush(&bvh->cost_queue, cost, nodes[at].child[1]);
+        }
+    }
+
+    /* (2) setup a new parent node for the new leaf and its sibling */
+    u32 parent;
+    if (best & DBVH3_LEAF)
+    {
+        parent = leaves[best & ~DBVH3_LEAF].parent;
+        leaves[best & ~DBVH3_LEAF].parent = internal.index;
+    }
+    else
+    {
+        parent = nodes[best].parent;
+        nodes[best].parent = internal.index;
+    }
+
+    if (parent == U32_MAX)
+    {
+        bvh->root = internal.index;
+    }
+    else if (nodes[parent].child[0] == best)
+    {
+        nodes[parent].child[0] = internal.index;
+    }
+    else
+    {
+        nodes[parent].child[1] = internal.index;
+    }
+
+    nodes[internal.index] = (struct DBVH3Node)
+    {
+        .bbox = BboxUnion(*bbox, *best_box),
+        .child = { best, DBVH3_LEAF | leaf.index },
+        .parent = parent,
+    };
+    leaves[leaf.index].parent = internal.index;
+
+    /* (3) from the new node's parent up to the root: refit and rotate */
+    for (u32 at = parent; at != U32_MAX; at = nodes[at].parent)
+    {
+        DBVH3BalanceNode(bvh, at);
+    }
+
+    return leaf.index;
 }
 
 void DBVH3Remove(struct DBVH3 *bvh, const u32 leaf)
@@ -691,7 +928,92 @@ void DBVH3Remove(struct DBVH3 *bvh, const u32 leaf)
 
 void DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox)
 {
-    //TODO
+    struct DBVH3Leaf *leaves = bvh->leaf.buf;
+    struct DBVH3Node *nodes = bvh->node.buf;
+    leaves[leaf].bbox = *bbox;
+    const u32 internal = leaves[leaf].parent;
+    if (internal == U32_MAX)
+    {
+        return;
+    }
+
+    /* (1) unlink: the sibling takes the parent node's place; the boxes above keep their size */
+    u32 sibling = nodes[internal].child[0];
+    if (sibling == (DBVH3_LEAF | leaf))
+    {
+        sibling = nodes[internal].child[1];
+    }
+
+    const u32 grandparent = nodes[internal].parent;
+    if (sibling & DBVH3_LEAF)
+    {
+        leaves[sibling & ~DBVH3_LEAF].parent = grandparent;
+    }
+    else
+    {
+        nodes[sibling].parent = grandparent;
+    }
+
+    if (grandparent == U32_MAX)
+    {
+        bvh->root = sibling;
+    }
+    else if (nodes[grandparent].child[0] == internal)
+    {
+        nodes[grandparent].child[0] = sibling;
+    }
+    else
+    {
+        nodes[grandparent].child[1] = sibling;
+    }
+
+    /* (2) down to a leaf through the child that grows least (child 0 on a tie), enlarging the boxes passed */
+    u32 parent = U32_MAX;
+    u32 at = bvh->root;
+    while (!(at & DBVH3_LEAF))
+    {
+        struct DBVH3Node *node = nodes + at;
+        node->bbox = BboxUnion(node->bbox, *bbox);
+        f32 growth[2];
+        for (u32 s = 0; s < 2; ++s)
+        {
+            const u32 child = node->child[s];
+            const struct aabb *box = (child & DBVH3_LEAF)
+                ? &leaves[child & ~DBVH3_LEAF].bbox
+                : &nodes[child].bbox;
+            const struct aabb box_union = BboxUnion(*box, *bbox);
+            growth[s] = BodySah(&box_union) - BodySah(box);
+        }
+
+        parent = at;
+        at = node->child[0];
+        if (growth[1] < growth[0])
+        {
+            at = node->child[1];
+        }
+    }
+
+    /* (3) the leaf's old parent node takes that leaf's place and holds both */
+    nodes[internal] = (struct DBVH3Node)
+    {
+        .bbox = BboxUnion(leaves[at & ~DBVH3_LEAF].bbox, *bbox),
+        .child = { at, DBVH3_LEAF | leaf },
+        .parent = parent,
+    };
+    leaves[at & ~DBVH3_LEAF].parent = internal;
+    leaves[leaf].parent = internal;
+    if (parent == U32_MAX)
+    {
+        bvh->root = internal;
+    }
+    else if (nodes[parent].child[0] == at)
+    {
+        nodes[parent].child[0] = internal;
+    }
+    else
+    {
+        nodes[parent].child[1] = internal;
+    }
 }
 
 void DBVH3RebuildPartial1(struct DBVH3 *bvh, const u32 rotations)

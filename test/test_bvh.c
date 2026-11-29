@@ -592,11 +592,146 @@ struct test_Output MeshQueryTest(struct test_Environment *env)
     return output;
 }
 
+/* the category and the group shape i is inserted with */
+static u32 DBVH3TestCategory(const u32 i)
+{
+    return (u32) 1 << (i % 32);
+}
+
+static i32 DBVH3TestGroup(const u32 i)
+{
+    return (i32) (i % 5) - 2;
+}
+
+/*
+The first count entries of leaf are the tree's leaves (leaf[i].node: DBVH3Insert's index for shape i of body
+leaf[i].body). 1 if the pools hold count leaves and count - 1 nodes, every leaf holds what it was inserted with,
+and the nodes from a leaf's parent upwards all contain its box and end at the root (a lone leaf has no parent).
+*/
+static u32 DBVH3TestTreeHolds(const struct DBVH3 *bvh, const struct BVHTestLeaf *leaf, const u32 count)
+{
+    if (bvh->leaf.count != count || bvh->node.count + 1 != count)
+    {
+        fprintf(stderr, "%u leaves, %u nodes, expected %u, %u\n", bvh->leaf.count, bvh->node.count, count, count - 1);
+        return 0;
+    }
+
+    u32 top = U32_MAX;
+    if (count > 1)
+    {
+        top = bvh->root;
+    }
+
+    u32 ok = 1;
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (leaf[i].node >= bvh->leaf.count_max)
+        {
+            fprintf(stderr, "leaf %u: index %u out of range\n", i, leaf[i].node);
+            ok = 0;
+            continue;
+        }
+
+        const struct DBVH3Leaf *l = bvh->leaf.buf + leaf[i].node;
+        const u32 same_box = AabbContains(&l->bbox, &leaf[i].box) && AabbContains(&leaf[i].box, &l->bbox);
+        const u32 same_ids = l->pool_flags == leaf[i].body && l->shape == i;
+        const u32 same_filter = l->category == DBVH3TestCategory(i) && l->group == DBVH3TestGroup(i);
+        if (!same_box || !same_ids || !same_filter)
+        {
+            fprintf(stderr, "leaf %u does not hold what it was inserted with\n", i);
+            ok = 0;
+            continue;
+        }
+
+        u32 last = U32_MAX;
+        u32 steps = 0;
+        for (u32 p = l->parent; p != U32_MAX && steps <= count; p = bvh->node.buf[p].parent)
+        {
+            if (p >= bvh->node.count || !AabbContains(&bvh->node.buf[p].bbox, &leaf[i].box))
+            {
+                fprintf(stderr, "leaf %u: node %u above it is out of range or does not contain its box\n", i, p);
+                steps = count + 1;
+                break;
+            }
+
+            last = p;
+            steps += 1;
+        }
+
+        if (steps > count || last != top)
+        {
+            fprintf(stderr, "leaf %u: its parents do not end at the root\n", i);
+            ok = 0;
+        }
+    }
+
+    return ok;
+}
+
+/*
+DBVH3Insert and DBVH3Reinsert: random leaves are inserted, then every leaf is re-inserted with a moved box, in a
+scrambled order, its index unchanged; the tree is valid (DBVH3Validate) and DBVH3TestTreeHolds after every call.
+Then the small trees: a re-insert of the only leaf, and of both leaves of a two-leaf tree.
+*/
+struct test_Output DBVH3InsertTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    struct DBVH3 bvh = DBVH3Alloc(NULL, 16, 1, 1, GROWABLE);	/* small: both pools grow */
+    struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
+    const u32 count = BVH_TEST_LEAF_MAX;
+    u32 ok = 1;
+    for (u32 i = 0; i < count; ++i)
+    {
+        f32 size_max = 0.5f;
+        if (i % 8 == 0)
+        {
+            size_max = 4.0f;
+        }
+
+        leaf[i].box = BVHTestRandomBox(10.0f, size_max);
+        leaf[i].body = (u32) RngU64Range(0, 63);
+        leaf[i].node = DBVH3Insert(&bvh, leaf[i].body, i, DBVH3TestCategory(i), DBVH3TestGroup(i), &leaf[i].box);
+        DBVH3Validate(&bvh);
+        ok = ok && DBVH3TestTreeHolds(&bvh, leaf, i + 1);
+    }
+
+    for (u32 k = 0; k < count; ++k)
+    {
+        const u32 i = (k * 37) % count;
+        leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
+        DBVH3Reinsert(&bvh, leaf[i].node, &leaf[i].box);
+        DBVH3Validate(&bvh);
+        ok = ok && DBVH3TestTreeHolds(&bvh, leaf, count);
+    }
+
+    DBVH3Flush(&bvh);
+    DBVH3Validate(&bvh);
+    ok = ok && bvh.root == U32_MAX && bvh.leaf.count == 0 && bvh.node.count == 0;
+    for (u32 i = 0; i < 2; ++i)
+    {
+        leaf[i].node = DBVH3Insert(&bvh, leaf[i].body, i, DBVH3TestCategory(i), DBVH3TestGroup(i), &leaf[i].box);
+        for (u32 j = 0; j <= i; ++j)
+        {
+            leaf[j].box = BVHTestRandomBox(10.0f, 1.0f);
+            DBVH3Reinsert(&bvh, leaf[j].node, &leaf[j].box);
+            DBVH3Validate(&bvh);
+            ok = ok && DBVH3TestTreeHolds(&bvh, leaf, i + 1);
+        }
+    }
+
+    DBVH3Free(&bvh);
+    TEST_TRUE(ok);
+
+    return output;
+}
+
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
 {
     DBVHQueryTest,
     DBVHFilterTest,
     DBVHSerializeTest,
+    DBVH3InsertTest,
     MeshTest,
     MeshQueryTest,
 };
