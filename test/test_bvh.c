@@ -781,12 +781,176 @@ struct test_Output DBVH3InsertRemoveTest(struct test_Environment *env)
     return output;
 }
 
+#define DBVH3_TEST_CATEGORY_A   ((u32) 1 << 0)
+#define DBVH3_TEST_CATEGORY_B   ((u32) 1 << 31)     /* the highest bit of a category */
+
+/*
+One pass of DBVH3QueryTest. leaf[i].node as in DBVH3TestTreeHolds; shape i has category[i] and DBVH3TestGroup(i).
+For every leaf q in the tree and each of the four filters over the two categories, as a set against brute force
+over the leaves: DBVH3Query (mode 0) with q's box and group returns the leaves whose box overlaps q's and that
+pass the leaf rule (the same non-zero group: only a positive one; otherwise a category sharing no bit with the
+filter); DBVH3QueryOnGreaterBody (mode 1) returns those of them its body rule allows (q's dirty bit set for the
+query).
+*/
+static u32 DBVH3TestQueryPass(struct arena *mem, const struct DBVH3 *bvh, const struct BVHTestLeaf *leaf, const u32 *category, const u32 count, struct ds_BitSet *dirty)
+{
+    const u32 filter_set[4] = { 0, DBVH3_TEST_CATEGORY_A, DBVH3_TEST_CATEGORY_B, DBVH3_TEST_CATEGORY_A | DBVH3_TEST_CATEGORY_B };
+    u32 ok = 1;
+    for (u32 q = 0; q < count; ++q)
+    {
+        if (leaf[q].node == U32_MAX)
+        {
+            continue;
+        }
+
+        const struct DBVH3Leaf probe =
+        {
+            .pool_flags = leaf[q].body,
+            .bbox = leaf[q].box,
+            .group = DBVH3TestGroup(q),
+            .shape = q,
+        };
+        const u32 q_dirty = ds_BitSetGet(dirty, q);
+        ds_BitSetSet(dirty, q, 1);
+        for (u32 k = 0; k < 8; ++k)
+        {
+            const u32 filter = filter_set[k / 2];
+            const u32 mode = k % 2;
+            ArenaPushRecord(mem);
+            ds_Array(u32) set;
+            if (mode == 1)
+            {
+                set = DBVH3QueryOnGreaterBody(mem, bvh, &probe, dirty, filter);
+            }
+            else
+            {
+                set = DBVH3Query(mem, bvh, &probe.bbox, filter, probe.group);
+            }
+
+            u8 found[BVH_TEST_LEAF_MAX] = { 0 };
+            for (u32 i = 0; i < set.length; ++i)
+            {
+                if (set.buf[i] >= count || found[set.buf[i]])
+                {
+                    fprintf(stderr, "query %u (filter %08x, mode %u): shape %u out of range or returned twice\n", q, filter, mode, set.buf[i]);
+                    ok = 0;
+                    break;
+                }
+
+                found[set.buf[i]] = 1;
+            }
+
+            for (u32 i = 0; i < count; ++i)
+            {
+                u32 expected = (leaf[i].node != U32_MAX) && AabbTest(&leaf[q].box, &leaf[i].box);
+                const i32 group = DBVH3TestGroup(i);
+                if (group == probe.group && group != 0)
+                {
+                    if (group < 0)
+                    {
+                        expected = 0;
+                    }
+                }
+                else if (category[i] & filter)
+                {
+                    expected = 0;
+                }
+
+                if (mode == 1 && !(leaf[q].body < leaf[i].body || (leaf[q].body != leaf[i].body && !ds_BitSetGet(dirty, i))))
+                {
+                    expected = 0;
+                }
+
+                if (expected != found[i])
+                {
+                    fprintf(stderr, "query %u (filter %08x, mode %u): shape %u (category %08x, group %d) %s\n", q, filter, mode, i, category[i], group, found[i] ? "returned" : "missing");
+                    ok = 0;
+                }
+            }
+            ArenaPopRecord(mem);
+        }
+        ds_BitSetSet(dirty, q, q_dirty);
+    }
+
+    return ok;
+}
+
+/*
+DBVH3Query and DBVH3QueryOnGreaterBody against brute force: random leaves of no category, A, B or both and of
+groups -2 to 2, about half the shapes dirty. DBVH3TestQueryPass holds after the inserts, after every leaf is
+re-inserted with a moved box, after every other leaf is removed, and after those are inserted again, moved.
+*/
+struct test_Output DBVH3QueryTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    const u32 category_set[4] = { 0, DBVH3_TEST_CATEGORY_A, DBVH3_TEST_CATEGORY_B, DBVH3_TEST_CATEGORY_A | DBVH3_TEST_CATEGORY_B };
+    struct DBVH3 bvh = DBVH3Alloc(NULL, 16, 1, 1, GROWABLE);
+    struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
+    u32 category[BVH_TEST_LEAF_MAX];
+    const u32 count = BVH_TEST_LEAF_MAX;
+    struct ds_BitSet dirty = ds_BitSetAlloc(NULL, count, 0, NOT_GROWABLE);
+    for (u32 i = 0; i < count; ++i)
+    {
+        f32 size_max = 0.5f;
+        if (i % 8 == 0)
+        {
+            size_max = 4.0f;
+        }
+
+        leaf[i].box = BVHTestRandomBox(10.0f, size_max);
+        leaf[i].body = (u32) RngU64Range(0, 63);
+        category[i] = category_set[i % 4];
+        leaf[i].node = DBVH3Insert(&bvh, leaf[i].body, i, category[i], DBVH3TestGroup(i), &leaf[i].box);
+        const u32 bit = (u32) RngU64Range(0, 1);
+        ds_BitSetSet(&dirty, i, bit);
+    }
+    DBVH3Validate(&bvh);
+    u32 ok = DBVH3TestQueryPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+
+    for (u32 k = 0; k < count; ++k)
+    {
+        const u32 i = (k * 37) % count;
+        leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
+        DBVH3Reinsert(&bvh, leaf[i].node, &leaf[i].box);
+    }
+    DBVH3Validate(&bvh);
+    ok = ok && DBVH3TestQueryPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+
+    for (u32 k = 0; k < count; k += 2)
+    {
+        const u32 i = (k * 37) % count;
+        DBVH3Remove(&bvh, leaf[i].node);
+        leaf[i].node = U32_MAX;
+    }
+    DBVH3Validate(&bvh);
+    ok = ok && DBVH3TestQueryPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (leaf[i].node == U32_MAX)
+        {
+            leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
+            leaf[i].node = DBVH3Insert(&bvh, leaf[i].body, i, category[i], DBVH3TestGroup(i), &leaf[i].box);
+        }
+    }
+    DBVH3Validate(&bvh);
+    ok = ok && DBVH3TestQueryPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+
+    DBVH3Free(&bvh);
+    ds_BitSetDealloc(&dirty);
+    TEST_TRUE(ok);
+
+    return output;
+}
+
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
 {
     DBVHQueryTest,
     DBVHFilterTest,
     DBVHSerializeTest,
     DBVH3InsertRemoveTest,
+    DBVH3QueryTest,
     MeshTest,
     MeshQueryTest,
 };

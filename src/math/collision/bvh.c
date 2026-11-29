@@ -1094,14 +1094,167 @@ void DBVH3RebuildPartial1(struct DBVH3 *bvh, const u32 rotations)
 
 ds_Array(u32) DBVH3Query(struct arena *mem, const struct DBVH3 *bvh, const struct aabb *bbox, const u32 filter, const i32 group)
 {
-    //TODO
-    return (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX };
+    if (bvh->root == U32_MAX) { return (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX }; }
+    const struct DBVH3Leaf *leaves = bvh->leaf.buf;
+    const struct DBVH3Node *nodes = bvh->node.buf;
+
+    struct memArray mem_arr = ArenaPushAlignedAll(mem, sizeof(u32), sizeof(u32));
+    ds_Array(u32) query =
+    {
+        .buf = mem_arr.addr,
+        .length = 0,
+        .base = U32_MAX,
+    };
+
+    struct arena *tmp = ArenaPushScratch();
+    struct memArray stack_arr = ArenaPushAlignedAll(tmp, sizeof(u32), sizeof(u32));
+    u32 *stack = stack_arr.addr;
+    u32 sc = 0;
+
+    const struct aabb *root_box = (bvh->root & DBVH3_LEAF)
+        ? &leaves[bvh->root & ~DBVH3_LEAF].bbox
+        : &nodes[bvh->root].bbox;
+    if (AabbTest(bbox, root_box))
+    {
+        stack[sc] = bvh->root;
+        sc += 1;
+    }
+
+    while (sc--)
+    {
+        const u32 at = stack[sc];
+        if (at & DBVH3_LEAF)
+        {
+            const struct DBVH3Leaf *l = leaves + (at & ~DBVH3_LEAF);
+            const u32 accept = (l->group == group && group != 0)
+                ? group > 0
+                : !(l->category & filter);
+            if (!accept)
+            {
+                continue;
+            }
+
+            if (query.length == mem_arr.len)
+            {
+                LogString(T_PHYSICS, S_FATAL, "out-of-memory in query set, increase arena size!");
+                FatalCleanupAndExit();
+            }
+
+            query.buf[query.length] = l->shape;
+            query.length += 1;
+        }
+        else
+        {
+            /* room for both children before either is pushed */
+            if (sc + 2 > stack_arr.len)
+            {
+                LogString(T_PHYSICS, S_FATAL, "out-of-memory in query stack, increase arena size!");
+                FatalCleanupAndExit();
+            }
+
+            /* the right child first: the left one is visited first */
+            for (u32 k = 0; k < 2; ++k)
+            {
+                const u32 child = nodes[at].child[1 - k];
+                const struct aabb *box = (child & DBVH3_LEAF)
+                    ? &leaves[child & ~DBVH3_LEAF].bbox
+                    : &nodes[child].bbox;
+                if (AabbTest(bbox, box))
+                {
+                    stack[sc] = child;
+                    sc += 1;
+                }
+            }
+        }
+    }
+
+    ArenaPopScratch();
+
+    ArenaPopPacked(mem, (mem_arr.len - query.length)*sizeof(u32));
+
+    return query;
 }
 
 ds_Array(u32) DBVH3QueryOnGreaterBody(struct arena *mem, const struct DBVH3 *bvh, const struct DBVH3Leaf *leaf, const struct ds_BitSet *dirty, const u32 filter)
 {
-    //TODO
-    return (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX };
+    if (bvh->root == U32_MAX) { return (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX }; }
+    const struct DBVH3Leaf *leaves = bvh->leaf.buf;
+    const struct DBVH3Node *nodes = bvh->node.buf;
+
+    struct memArray mem_arr = ArenaPushAlignedAll(mem, sizeof(u32), sizeof(u32));
+    ds_Array(u32) query =
+    {
+        .buf = mem_arr.addr,
+        .length = 0,
+        .base = U32_MAX,
+    };
+
+    struct arena *tmp = ArenaPushScratch();
+    struct memArray stack_arr = ArenaPushAlignedAll(tmp, sizeof(u32), sizeof(u32));
+    u32 *stack = stack_arr.addr;
+    u32 sc = 0;
+
+    const struct aabb *root_box = (bvh->root & DBVH3_LEAF)
+        ? &leaves[bvh->root & ~DBVH3_LEAF].bbox
+        : &nodes[bvh->root].bbox;
+    if (AabbTest(&leaf->bbox, root_box))
+    {
+        stack[sc] = bvh->root;
+        sc += 1;
+    }
+
+    const u32 body = leaf->pool_flags;
+    while (sc--)
+    {
+        const u32 at = stack[sc];
+        if (at & DBVH3_LEAF)
+        {
+            const struct DBVH3Leaf *l = leaves + (at & ~DBVH3_LEAF);
+            const u32 accept = (l->group == leaf->group && leaf->group != 0)
+                ? leaf->group > 0
+                : !(l->category & filter);
+            if (accept && (body < l->pool_flags || (body != l->pool_flags && !ds_BitSetGet(dirty, l->shape))))
+            {
+                if (query.length == mem_arr.len)
+                {
+                    LogString(T_PHYSICS, S_FATAL, "out-of-memory in query set, increase arena size!");
+                    FatalCleanupAndExit();
+                }
+
+                query.buf[query.length] = l->shape;
+                query.length += 1;
+            }
+        }
+        else
+        {
+            /* room for both children before either is pushed */
+            if (sc + 2 > stack_arr.len)
+            {
+                LogString(T_PHYSICS, S_FATAL, "out-of-memory in query stack, increase arena size!");
+                FatalCleanupAndExit();
+            }
+
+            /* the right child first: the left one is visited first */
+            for (u32 k = 0; k < 2; ++k)
+            {
+                const u32 child = nodes[at].child[1 - k];
+                const struct aabb *box = (child & DBVH3_LEAF)
+                    ? &leaves[child & ~DBVH3_LEAF].bbox
+                    : &nodes[child].bbox;
+                if (AabbTest(&leaf->bbox, box))
+                {
+                    stack[sc] = child;
+                    sc += 1;
+                }
+            }
+        }
+    }
+
+    ArenaPopScratch();
+
+    ArenaPopPacked(mem, (mem_arr.len - query.length)*sizeof(u32));
+
+    return query;
 }
 
 void MeshConstruct(struct arena *mem, struct mesh *mesh, const u32 bin_count)
