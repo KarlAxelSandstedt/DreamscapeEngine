@@ -71,6 +71,9 @@ static ds_ForceInline f32w      F32WMin(const f32w a, const f32w b);
 /* Lane i is the C expression (a[i] > b[i]) ? a[i] : b[i], bit identically */
 static ds_ForceInline f32w128   F32W128Max(const f32w128 a, const f32w128 b);
 static ds_ForceInline f32w      F32WMax(const f32w a, const f32w b);
+/* Lane i has every bit set if a[i] <= b[i], no bit set otherwise */
+static ds_ForceInline f32w128   F32W128LessEqual(const f32w128 a, const f32w128 b);
+static ds_ForceInline f32w      F32WLessEqual(const f32w a, const f32w b);
 
 
 
@@ -114,6 +117,11 @@ static ds_ForceInline f32w128 F32W128Min(const f32w128 a, const f32w128 b)
 static ds_ForceInline f32w128 F32W128Max(const f32w128 a, const f32w128 b)
 {
     return _mm_max_ps(a, b);
+}
+
+static ds_ForceInline f32w128 F32W128LessEqual(const f32w128 a, const f32w128 b)
+{
+    return _mm_cmple_ps(a, b);
 }
 
 #else
@@ -162,6 +170,11 @@ static ds_ForceInline f32w F32WMax(const f32w a, const f32w b)
     return _mm256_max_ps(a, b);
 }
 
+static ds_ForceInline f32w F32WLessEqual(const f32w a, const f32w b)
+{
+    return _mm256_cmp_ps(a, b, _CMP_LE_OS);
+}
+
 #elif defined(__DS_X64__)
 
 static ds_ForceInline f32w F32WLoad(const f32 src[F32W_LANES])
@@ -202,6 +215,11 @@ static ds_ForceInline f32w F32WMin(const f32w a, const f32w b)
 static ds_ForceInline f32w F32WMax(const f32w a, const f32w b)
 {
     return _mm_max_ps(a, b);
+}
+
+static ds_ForceInline f32w F32WLessEqual(const f32w a, const f32w b)
+{
+    return _mm_cmple_ps(a, b);
 }
 
 #else
