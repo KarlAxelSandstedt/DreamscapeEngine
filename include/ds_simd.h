@@ -65,6 +65,12 @@ static ds_ForceInline f32w      F32WSub(const f32w a, const f32w b);
 /* Mul */
 static ds_ForceInline f32w128   F32W128Mul(const f32w128 a, const f32w128 b);
 static ds_ForceInline f32w      F32WMul(const f32w a, const f32w b);
+/* Lane i is the C expression (a[i] < b[i]) ? a[i] : b[i], bit identically */
+static ds_ForceInline f32w128   F32W128Min(const f32w128 a, const f32w128 b);
+static ds_ForceInline f32w      F32WMin(const f32w a, const f32w b);
+/* Lane i is the C expression (a[i] > b[i]) ? a[i] : b[i], bit identically */
+static ds_ForceInline f32w128   F32W128Max(const f32w128 a, const f32w128 b);
+static ds_ForceInline f32w      F32WMax(const f32w a, const f32w b);
 
 
 
@@ -98,6 +104,16 @@ static ds_ForceInline f32w128 F32W128Sub(const f32w128 a, const f32w128 b)
 static ds_ForceInline f32w128 F32W128Mul(const f32w128 a, const f32w128 b)
 {
     return _mm_mul_ps(a, b);
+}
+
+static ds_ForceInline f32w128 F32W128Min(const f32w128 a, const f32w128 b)
+{
+    return _mm_min_ps(a, b);
+}
+
+static ds_ForceInline f32w128 F32W128Max(const f32w128 a, const f32w128 b)
+{
+    return _mm_max_ps(a, b);
 }
 
 #else
@@ -136,6 +152,16 @@ static ds_ForceInline f32w F32WMul(const f32w a, const f32w b)
     return _mm256_mul_ps(a, b);
 }
 
+static ds_ForceInline f32w F32WMin(const f32w a, const f32w b)
+{
+    return _mm256_min_ps(a, b);
+}
+
+static ds_ForceInline f32w F32WMax(const f32w a, const f32w b)
+{
+    return _mm256_max_ps(a, b);
+}
+
 #elif defined(__DS_X64__)
 
 static ds_ForceInline f32w F32WLoad(const f32 src[F32W_LANES])
@@ -166,6 +192,16 @@ static ds_ForceInline f32w F32WSub(const f32w a, const f32w b)
 static ds_ForceInline f32w F32WMul(const f32w a, const f32w b)
 {
     return _mm_mul_ps(a, b);
+}
+
+static ds_ForceInline f32w F32WMin(const f32w a, const f32w b)
+{
+    return _mm_min_ps(a, b);
+}
+
+static ds_ForceInline f32w F32WMax(const f32w a, const f32w b)
+{
+    return _mm_max_ps(a, b);
 }
 
 #else

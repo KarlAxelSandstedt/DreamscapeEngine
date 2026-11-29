@@ -497,6 +497,24 @@ static struct test_Output FloatTest(struct test_Environment *env)
 	return output;
 }
 
+/* 1 if out[i] has expected[i]'s bits for every i < count (count <= 8), NaNs included */
+static u32 SimdTestSameBits(const f32 *out, const f32 *expected, const u32 count)
+{
+    u32 out_bits[8];
+    u32 expected_bits[8];
+    memcpy(out_bits, out, count*sizeof(f32));
+    memcpy(expected_bits, expected, count*sizeof(f32));
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (out_bits[i] != expected_bits[i])
+        {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
 /* 1 if out[i] has expected[i]'s bits for every i < count (count <= 8); where expected[i] is a NaN, any NaN will do */
 static u32 SimdTestSame(const f32 *out, const f32 *expected, const u32 count)
 {
@@ -530,6 +548,9 @@ static u32 SimdTestSame(const f32 *out, const f32 *expected, const u32 count)
  *   F32W128Broadcast, F32WBroadcast: every lane holds the value's bits.
  * and against the scalar operators, lane by lane (a NaN result only has to be a NaN):
  *   F32W128Add / Sub / Mul, F32WAdd / Sub / Mul: a[i] + b[i], a[i] - b[i], a[i] * b[i].
+ * and against the C expressions (a[i] < b[i]) ? a[i] : b[i] and (a[i] > b[i]) ? a[i] : b[i], every bit, NaN operands
+ * and zeros of both signs in both argument orders included:
+ *   F32W128Min / Max, F32WMin / Max.
  */
 static struct test_Output SimdTest(struct test_Environment *env)
 {
@@ -694,6 +715,25 @@ static struct test_Output SimdTest(struct test_Environment *env)
         ok = ok && SimdTestSame(out, expected, 4);
         F32WStore(out, F32WMul(F32WLoad(a), F32WLoad(b)));
         ok = ok && SimdTestSame(out, expected, F32W_LANES);
+
+        /* min and max pick an operand: the same bits as the C expression, NaNs and both zeros included */
+        for (u32 i = 0; i < 8; ++i)
+        {
+            expected[i] = (a[i] < b[i]) ? a[i] : b[i];
+        }
+        F32W128Store(out, F32W128Min(F32W128Load(a), F32W128Load(b)));
+        ok = ok && SimdTestSameBits(out, expected, 4);
+        F32WStore(out, F32WMin(F32WLoad(a), F32WLoad(b)));
+        ok = ok && SimdTestSameBits(out, expected, F32W_LANES);
+
+        for (u32 i = 0; i < 8; ++i)
+        {
+            expected[i] = (a[i] > b[i]) ? a[i] : b[i];
+        }
+        F32W128Store(out, F32W128Max(F32W128Load(a), F32W128Load(b)));
+        ok = ok && SimdTestSameBits(out, expected, 4);
+        F32WStore(out, F32WMax(F32WLoad(a), F32WLoad(b)));
+        ok = ok && SimdTestSameBits(out, expected, F32W_LANES);
     }
     TEST_TRUE(ok);
     fprintf(stdout, "\tSimdTest: f32w has %u lanes\n", (u32) F32W_LANES);
