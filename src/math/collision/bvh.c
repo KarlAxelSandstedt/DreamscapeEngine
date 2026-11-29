@@ -646,6 +646,68 @@ void BVHValidate(const struct BVH *bvh)
     while (it.at != it.root);
 }
 
+struct DBVH3 DBVH3Alloc(struct arena *mem, const u32 initial_length, const u32 rebuild_window_size, const u32 rebuild_window_advance, const u32 growable)
+{
+    ds_Assert(!mem || !growable);
+    ds_Assert(rebuild_window_size > 0 && rebuild_window_advance > 0);
+    struct DBVH3 bvh =
+    {
+        .root = U32_MAX,
+        .rebuild_window_size = rebuild_window_size,
+        .rebuild_window_advance = rebuild_window_advance,
+    };
+    ds_PoolAlloc(mem, bvh.leaf, initial_length, growable);
+    ds_CPoolAlloc(mem, bvh.node, initial_length, growable);
+
+    return bvh;
+}
+
+void DBVH3Free(struct DBVH3 *bvh)
+{
+    ds_CPoolDealloc(bvh->node);
+    ds_PoolDealloc(bvh->leaf);
+}
+
+void DBVH3Flush(struct DBVH3 *bvh)
+{
+    ds_PoolFlush(bvh->leaf);
+    ds_CPoolFlush(bvh->node);
+    bvh->root = U32_MAX;
+}
+
+u32 DBVH3Insert(struct DBVH3 *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox)
+{
+    //TODO
+    return U32_MAX;
+}
+
+void DBVH3Remove(struct DBVH3 *bvh, const u32 leaf)
+{
+    //TODO
+}
+
+void DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox)
+{
+    //TODO
+}
+
+void DBVH3RebuildPartial(struct DBVH3 *bvh)
+{
+    //TODO
+}
+
+ds_Array(u32) DBVH3Query(struct arena *mem, const struct DBVH3 *bvh, const struct aabb *bbox, const u32 filter, const i32 group)
+{
+    //TODO
+    return (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX };
+}
+
+ds_Array(u32) DBVH3QueryOnGreaterBody(struct arena *mem, const struct DBVH3 *bvh, const struct DBVH3Leaf *leaf, const struct ds_BitSet *dirty, const u32 filter)
+{
+    //TODO
+    return (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX };
+}
+
 void MeshConstruct(struct arena *mem, struct mesh *mesh, const u32 bin_count)
 {
 	ds_Assert(bin_count && bin_count <= 255);	/* bin indices are bytes */

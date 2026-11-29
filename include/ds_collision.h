@@ -112,6 +112,46 @@ u32 			    DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u3
 /* remove the leaf at node index index (DBVHInsert's return) */
 void 			    DBVHRemove(struct BVH *bvh, const u32 index);
 
+/********************************** DBVH3 **********************************/
+
+struct DBVH3Leaf
+{
+    u32         pool_flags;
+    struct aabb bbox;
+    u32         category;
+    i32         group;
+    u32         shape;
+    u32         parent;
+};
+DEFINE_POOL(DBVH3Leaf);
+
+struct DBVH3Node
+{
+    struct aabb bbox;
+    u32         child[2];
+    u32         parent;
+};
+DEFINE_CPOOL_STRUCT(DBVH3Node);
+
+struct DBVH3
+{
+    ds_Pool(DBVH3Leaf)  leaf;
+    ds_CPool(DBVH3Node) node;
+    u32                 root;
+    u32                 rebuild_window_size;
+    u32                 rebuild_window_advance;
+};
+
+struct DBVH3        DBVH3Alloc(struct arena *mem, const u32 initial_length, const u32 rebuild_window_size, const u32 rebuild_window_advance, const u32 growable);
+void                DBVH3Free(struct DBVH3 *bvh);
+void                DBVH3Flush(struct DBVH3 *bvh);
+u32                 DBVH3Insert(struct DBVH3 *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox);
+void                DBVH3Remove(struct DBVH3 *bvh, const u32 leaf);
+void                DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox);
+void                DBVH3RebuildPartial(struct DBVH3 *bvh);
+ds_Array(u32)       DBVH3Query(struct arena *mem, const struct DBVH3 *bvh, const struct aabb *bbox, const u32 filter, const i32 group);
+ds_Array(u32)       DBVH3QueryOnGreaterBody(struct arena *mem, const struct DBVH3 *bvh, const struct DBVH3Leaf *leaf, const struct ds_BitSet *dirty, const u32 filter);
+
 /*
  * triangle mesh: tri_count triangles, each three indices into the v_count vertices v; no adjacency. Precondition:
  * every triangle has nonzero area (asserted by the mesh contacts). A sphere or capsule gets no contact while its
