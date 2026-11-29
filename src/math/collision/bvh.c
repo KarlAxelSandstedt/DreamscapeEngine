@@ -673,6 +673,9 @@ void DBVH3Flush(struct DBVH3 *bvh)
     ds_PoolFlush(bvh->leaf);
     ds_CPoolFlush(bvh->node);
     bvh->root = U32_MAX;
+    bvh->rebuild_path = 0;
+    bvh->rebuild_depth = 0;
+    bvh->rebuild_next = DBVH3_LEFT;
 }
 
 u32 DBVH3Insert(struct DBVH3 *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox)
@@ -691,7 +694,7 @@ void DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox)
     //TODO
 }
 
-void DBVH3RebuildPartial(struct DBVH3 *bvh)
+void DBVH3RebuildPartial1(struct DBVH3 *bvh, const u32 rotations)
 {
     //TODO
 }

@@ -133,6 +133,13 @@ struct DBVH3Node
 };
 DEFINE_CPOOL_STRUCT(DBVH3Node);
 
+enum DBVH3Move
+{
+    DBVH3_LEFT,
+    DBVH3_RIGHT,
+    DBVH3_UP,
+};
+
 struct DBVH3
 {
     ds_Pool(DBVH3Leaf)  leaf;
@@ -140,6 +147,9 @@ struct DBVH3
     u32                 root;
     u32                 rebuild_window_size;
     u32                 rebuild_window_advance;
+    u64                 rebuild_path;
+    u32                 rebuild_depth;
+    enum DBVH3Move      rebuild_next;
 };
 
 struct DBVH3        DBVH3Alloc(struct arena *mem, const u32 initial_length, const u32 rebuild_window_size, const u32 rebuild_window_advance, const u32 growable);
@@ -148,7 +158,7 @@ void                DBVH3Flush(struct DBVH3 *bvh);
 u32                 DBVH3Insert(struct DBVH3 *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox);
 void                DBVH3Remove(struct DBVH3 *bvh, const u32 leaf);
 void                DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox);
-void                DBVH3RebuildPartial(struct DBVH3 *bvh);
+void                DBVH3RebuildPartial1(struct DBVH3 *bvh, const u32 rotations);
 ds_Array(u32)       DBVH3Query(struct arena *mem, const struct DBVH3 *bvh, const struct aabb *bbox, const u32 filter, const i32 group);
 ds_Array(u32)       DBVH3QueryOnGreaterBody(struct arena *mem, const struct DBVH3 *bvh, const struct DBVH3Leaf *leaf, const struct ds_BitSet *dirty, const u32 filter);
 
