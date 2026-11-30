@@ -1712,3 +1712,136 @@ struct suite_Correctness m_bvh_suite =
 };
 
 struct suite_Correctness *bvh_correctness_suite = &m_bvh_suite;
+
+/************************************ performance ************************************/
+
+/*
+The boxes of the editor's large scene: 32 x 32 towers 3 m apart, each 4 unit boxes high and leaning, every box
+with the 0.05 m proxy margin. Inserted in scene order (tower by tower, bottom to top) or in a shuffled order
+(fixed seed). One repetition flushes the tree and inserts all 4096 boxes; the pools
+are sized ahead, so nothing grows. The tester's size is the insert count: its cycles/B are cycles per insert.
+The checksum is over every node's child words, parent and count, and the root.
+*/
+#define DBVH_WIDE_PERF_COUNT    (32*32*4)
+
+typedef u32 (*DBVHWidePerfInsert)(struct DBVHWide *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox);
+
+struct DBVHWidePerfInput
+{
+    struct DBVHWide     bvh;
+    struct aabb         box[DBVH_WIDE_PERF_COUNT];
+    DBVHWidePerfInsert  insert;
+};
+
+static void *DBVHWidePerfInit(const u32 shuffled, const DBVHWidePerfInsert insert)
+{
+    struct DBVHWidePerfInput *in = ds_Alloc(sizeof(struct DBVHWidePerfInput), DS_CACHE_LINE);
+    in->bvh = DBVHWideAlloc(NULL, DBVH_WIDE_PERF_COUNT, 512, NOT_GROWABLE);
+    in->insert = insert;
+
+    const v3 lean_direction[4] =
+    {
+        V3(1.0f, 0.0f, 0.0f),
+        V3(0.0f, 0.0f, 1.0f),
+        V3(-1.0f, 0.0f, 0.0f),
+        V3(0.0f, 0.0f, -1.0f),
+    };
+    const f32 half = 0.5f + 0.05f;
+    u32 n = 0;
+    for (u32 z = 0; z < 32; ++z)
+    {
+        for (u32 x = 0; x < 32; ++x)
+        {
+            const v3 base = V3(3.0f*((f32) x + 0.5f) - 48.0f, 0.5f, 3.0f*((f32) z + 0.5f) - 48.0f);
+            for (u32 level = 0; level < 4; ++level)
+            {
+                v3 position = V3AddScaled(base, lean_direction[(x + 2*z) % 4], 0.4f*(f32) level);
+                position.y += (f32) level;
+                in->box[n].min = V3Sub(position, V3(half, half, half));
+                in->box[n].max = V3Add(position, V3(half, half, half));
+                n += 1;
+            }
+        }
+    }
+
+    if (shuffled)
+    {
+        struct rng rng;
+        RngLocalInit(&rng, 0x9e3779b97f4a7c15);
+        for (u32 i = DBVH_WIDE_PERF_COUNT - 1; i > 0; --i)
+        {
+            const u32 j = (u32) RngLocalU64Range(&rng, 0, i);
+            const struct aabb tmp = in->box[i];
+            in->box[i] = in->box[j];
+            in->box[j] = tmp;
+        }
+    }
+
+    return in;
+}
+
+static void DBVHWidePerfReset(void *args)
+{
+    struct DBVHWidePerfInput *in = args;
+    DBVHWideFlush(&in->bvh);
+}
+
+static void DBVHWidePerfRun(void *args)
+{
+    struct DBVHWidePerfInput *in = args;
+    for (u32 i = 0; i < DBVH_WIDE_PERF_COUNT; ++i)
+    {
+        in->insert(&in->bvh, i, i, 1, 0, in->box + i);
+    }
+}
+
+static void DBVHWidePerfFree(void *args)
+{
+    struct DBVHWidePerfInput *in = args;
+    const struct DBVHWideNode *nodes = in->bvh.node.buf;
+    u64 checksum = in->bvh.root;
+    for (u32 n = 0; n < in->bvh.node.count; ++n)
+    {
+        for (u32 s = 0; s < 4; ++s)
+        {
+            checksum = (checksum ^ nodes[n].child[s]) * 0x100000001b3;
+        }
+        checksum = (checksum ^ nodes[n].parent) * 0x100000001b3;
+        checksum = (checksum ^ nodes[n].count) * 0x100000001b3;
+    }
+
+    /* levels walked: the nodes from each leaf's node up to the root */
+    u64 levels = 0;
+    for (u32 i = 0; i < in->bvh.leaf.count_max; ++i)
+    {
+        for (u32 at = in->bvh.leaf.buf[i].parent; at != U32_MAX; at = nodes[at].parent)
+        {
+            levels += 1;
+        }
+    }
+    fprintf(stdout, "\t\tchecksum %016llx, %u leaves, %u nodes, %.2f levels per leaf\n", (unsigned long long) checksum,
+        in->bvh.leaf.count, in->bvh.node.count, (f64) levels / (f64) in->bvh.leaf.count);
+
+    DBVHWideFree(&in->bvh);
+    ds_Free(in);
+}
+
+static void *DBVHWidePerfInitScene(void)    { return DBVHWidePerfInit(0, &DBVHWideInsert); }
+static void *DBVHWidePerfInitShuffled(void) { return DBVHWidePerfInit(1, &DBVHWideInsert); }
+
+struct test_PerformanceSerial bvh_serial_test[] =
+{
+    { .id = "DBVHWideInsert, scene order", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfRun, .test_init = &DBVHWidePerfInitScene, .test_reset = &DBVHWidePerfReset, .test_free = &DBVHWidePerfFree },
+    { .id = "DBVHWideInsert, shuffled", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfRun, .test_init = &DBVHWidePerfInitShuffled, .test_reset = &DBVHWidePerfReset, .test_free = &DBVHWidePerfFree },
+};
+
+struct suite_Performance m_bvh_performance_suite =
+{
+    .id = "BVH Performance",
+    .serial_test = bvh_serial_test,
+    .serial_test_count = sizeof(bvh_serial_test) / sizeof(bvh_serial_test[0]),
+    .parallel_test = NULL,
+    .parallel_test_count = 0,
+};
+
+struct suite_Performance *bvh_performance_suite = &m_bvh_performance_suite;
