@@ -185,13 +185,12 @@ struct DBVHWideLeaf
 };
 DEFINE_POOL(DBVHWideLeaf);
 
-struct DBVHWideNode
+struct ds_Align(DS_CACHE_LINE) DBVHWideNode
 {
     struct AABBWide box;
     u32             child[4];
     u32             parent;
     u32             count;
-    u32             pad[2];
 };
 DEFINE_CPOOL_STRUCT(DBVHWideNode);
 
