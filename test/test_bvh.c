@@ -1393,9 +1393,28 @@ struct test_Output DBVH3RebuildPartial3Test(struct test_Environment *env)
     return output;
 }
 
+/* 1 if the tree's root is a node without a parent, without leaves below and with every slot empty */
+static u32 DBVHWideTestRootEmpty(const struct DBVHWide *bvh)
+{
+    if (bvh->root >= bvh->node.count)
+    {
+        return 0;
+    }
+
+    const struct DBVHWideNode *root = bvh->node.buf + bvh->root;
+    u32 ok = root->parent == U32_MAX && root->count == 0 && root->flags == 0;
+    for (u32 s = 0; s < 4; ++s)
+    {
+        const struct aabb box = AABBWideGet(&root->box, s);
+        ok = ok && root->child[s] == U32_MAX && box.min.x == F32_INFINITY && box.max.x == -F32_INFINITY;
+    }
+
+    return ok;
+}
+
 /*
-DBVHWideAlloc, DBVHWideFlush, DBVHWideFree, on the heap (the pools grow) and on an arena: a new tree is empty and
-holds its subtree limit, a flush empties the pools and the root again, a free leaves no buffer behind.
+DBVHWideAlloc, DBVHWideFlush, DBVHWideFree, on the heap (the pools grow) and on an arena: a new tree holds its
+subtree limit and an empty root, a flush leaves one empty root again, a free leaves no buffer behind.
 */
 struct test_Output DBVHWideAllocTest(struct test_Environment *env)
 {
@@ -1415,22 +1434,253 @@ struct test_Output DBVHWideAllocTest(struct test_Environment *env)
         {
             bvh = DBVHWideAlloc(env->mem_1, 16, 512, NOT_GROWABLE);
         }
-        ok = ok && bvh.root == U32_MAX && bvh.subtree_limit == 512 && bvh.leaf.count == 0 && bvh.node.count == 0;
+        ok = ok && bvh.subtree_limit == 512 && bvh.leaf.count == 0 && bvh.node.count == 1 && DBVHWideTestRootEmpty(&bvh);
 
         for (u32 i = 0; i < fill[pass]; ++i)
         {
             ds_PoolAdd(bvh.leaf);
             ds_CPoolPush(bvh.node);
         }
-        bvh.root = 0;
-        ok = ok && bvh.leaf.count == fill[pass] && bvh.node.count == fill[pass];
+        bvh.node.buf[bvh.root].count = fill[pass];
+        bvh.node.buf[bvh.root].flags = DBVH_WIDE_SLOTS_ALLOCATED;
+        ok = ok && bvh.leaf.count == fill[pass] && bvh.node.count == fill[pass] + 1;
 
         DBVHWideFlush(&bvh);
-        ok = ok && bvh.root == U32_MAX && bvh.subtree_limit == 512;
-        ok = ok && bvh.leaf.count == 0 && bvh.leaf.count_max == 0 && bvh.node.count == 0;
+        ok = ok && bvh.subtree_limit == 512 && DBVHWideTestRootEmpty(&bvh);
+        ok = ok && bvh.leaf.count == 0 && bvh.leaf.count_max == 0 && bvh.node.count == 1;
 
         DBVHWideFree(&bvh);
         ok = ok && bvh.leaf.buf == NULL && bvh.node.buf == NULL;
+        ArenaPopRecord(env->mem_1);
+    }
+    TEST_TRUE(ok);
+
+    return output;
+}
+
+/*
+leaf[i].node, i < count, is DBVHWideInsert's index for shape i of body leaf[i].body, or U32_MAX while the shape is
+not in the tree. 1 if every leaf holds what it was inserted with and the tree holds exactly those leaves:
+  - every node is linked from one slot of its parent and every leaf from one slot of its node;
+  - a node's count is the leaves below it, and at least two of its slots are used (the root: at least one);
+  - a slot's box is its leaf's box or the union of its node's slots; an empty slot's box is cleared;
+  - a node's flags hold bit s for exactly the used slots s.
+An empty tree is one empty root.
+*/
+static u32 DBVHWideTestTreeHolds(struct arena *mem, const struct DBVHWide *bvh, const struct BVHTestLeaf *leaf, const u32 count)
+{
+    u32 present = 0;
+    for (u32 i = 0; i < count; ++i)
+    {
+        present += leaf[i].node != U32_MAX;
+    }
+
+    if (present == 0)
+    {
+        return bvh->leaf.count == 0 && bvh->node.count == 1 && DBVHWideTestRootEmpty(bvh);
+    }
+
+    if (bvh->leaf.count != present || bvh->root >= bvh->node.count)
+    {
+        fprintf(stderr, "wide tree: %u leaves, expected %u; root %u of %u nodes\n", bvh->leaf.count, present, bvh->root, bvh->node.count);
+        return 0;
+    }
+
+    u32 ok = 1;
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (leaf[i].node == U32_MAX)
+        {
+            continue;
+        }
+
+        if (leaf[i].node >= bvh->leaf.count_max)
+        {
+            fprintf(stderr, "wide tree: leaf %u: index %u out of range\n", i, leaf[i].node);
+            ok = 0;
+            continue;
+        }
+
+        const struct DBVHWideLeaf *l = bvh->leaf.buf + leaf[i].node;
+        const u32 same_box = AabbContains(&l->bbox, &leaf[i].box) && AabbContains(&leaf[i].box, &l->bbox);
+        const u32 same_ids = l->pool_flags == leaf[i].body && l->shape == i;
+        const u32 same_filter = l->category == DBVH3TestCategory(i) && l->group == DBVH3TestGroup(i);
+        if (!same_box || !same_ids || !same_filter)
+        {
+            fprintf(stderr, "wide tree: leaf %u does not hold what it was inserted with\n", i);
+            ok = 0;
+        }
+    }
+
+    ArenaPushRecord(mem);
+    const struct DBVHWideNode *nodes = bvh->node.buf;
+    u8 *leaf_seen = ArenaPush(mem, bvh->leaf.count_max);
+    u8 *node_seen = ArenaPush(mem, bvh->node.count);
+    u32 *stack = ArenaPush(mem, bvh->node.count*sizeof(u32));
+    memset(leaf_seen, 0, bvh->leaf.count_max);
+    memset(node_seen, 0, bvh->node.count);
+
+    u32 leaves_reached = 0;
+    u32 nodes_reached = 0;
+    u32 stack_count = 1;
+    stack[0] = bvh->root;
+    node_seen[bvh->root] = 1;
+    if (nodes[bvh->root].parent != U32_MAX || nodes[bvh->root].count != present)
+    {
+        fprintf(stderr, "wide tree: root with parent %u and count %u, expected %u leaves\n", nodes[bvh->root].parent, nodes[bvh->root].count, present);
+        ok = 0;
+    }
+
+    while (ok && stack_count)
+    {
+        stack_count -= 1;
+        const u32 at = stack[stack_count];
+        const struct DBVHWideNode *node = nodes + at;
+        nodes_reached += 1;
+        u32 used = 0;
+        u32 used_mask = 0;
+        u32 below = 0;
+        for (u32 s = 0; s < 4 && ok; ++s)
+        {
+            const u32 child = node->child[s];
+            const struct aabb box = AABBWideGet(&node->box, s);
+            if (child == U32_MAX)
+            {
+                const u32 min_cleared = box.min.x == F32_INFINITY && box.min.y == F32_INFINITY && box.min.z == F32_INFINITY;
+                const u32 max_cleared = box.max.x == -F32_INFINITY && box.max.y == -F32_INFINITY && box.max.z == -F32_INFINITY;
+                if (!min_cleared || !max_cleared)
+                {
+                    fprintf(stderr, "wide tree: node %u slot %u is empty, its box is not cleared\n", at, s);
+                    ok = 0;
+                }
+
+                continue;
+            }
+
+            used += 1;
+            used_mask |= (u32) 1 << s;
+            if (child & DBVH_WIDE_LEAF)
+            {
+                const u32 index = child & ~DBVH_WIDE_LEAF;
+                if (index >= bvh->leaf.count_max || !ds_PoolSlotAllocated(bvh->leaf.buf + index) || leaf_seen[index])
+                {
+                    fprintf(stderr, "wide tree: node %u slot %u: leaf %u out of range, free or linked twice\n", at, s, index);
+                    ok = 0;
+                    continue;
+                }
+
+                const struct DBVHWideLeaf *l = bvh->leaf.buf + index;
+                leaf_seen[index] = 1;
+                leaves_reached += 1;
+                below += 1;
+                if (l->parent != at || !AabbContains(&l->bbox, &box) || !AabbContains(&box, &l->bbox))
+                {
+                    fprintf(stderr, "wide tree: node %u slot %u: leaf %u has parent %u or another box\n", at, s, index, l->parent);
+                    ok = 0;
+                }
+
+                continue;
+            }
+
+            const u32 index = child;
+            if (index >= bvh->node.count || node_seen[index])
+            {
+                fprintf(stderr, "wide tree: node %u slot %u: node %u out of range or linked twice\n", at, s, index);
+                ok = 0;
+                continue;
+            }
+
+            node_seen[index] = 1;
+            stack[stack_count] = index;
+            stack_count += 1;
+            below += nodes[index].count;
+            const struct aabb child_box = AABBWideUnion(&nodes[index].box);
+            if (nodes[index].parent != at || !AabbContains(&child_box, &box) || !AabbContains(&box, &child_box))
+            {
+                fprintf(stderr, "wide tree: node %u slot %u: node %u has parent %u or another box\n", at, s, index, nodes[index].parent);
+                ok = 0;
+            }
+        }
+
+        if (ok && (node->count != below || used < 1 + (at != bvh->root)))
+        {
+            fprintf(stderr, "wide tree: node %u: count %u with %u leaves below, %u slots used\n", at, node->count, below, used);
+            ok = 0;
+        }
+
+        if (ok && node->flags != used_mask)
+        {
+            fprintf(stderr, "wide tree: node %u: flags %x, used slots %x\n", at, node->flags, used_mask);
+            ok = 0;
+        }
+    }
+
+    if (ok && (leaves_reached != present || nodes_reached != bvh->node.count))
+    {
+        fprintf(stderr, "wide tree: reached %u of %u leaves and %u of %u nodes\n", leaves_reached, present, nodes_reached, bvh->node.count);
+        ok = 0;
+    }
+    ArenaPopRecord(mem);
+
+    return ok;
+}
+
+/*
+DBVHWideInsert of BVH_TEST_LEAF_MAX leaves, DBVHWideTestTreeHolds after every insert: boxes scattered, crowded,
+and all the same box (every growth ties: a deep chain); on the heap (the pools grow from 4 slots) and on an
+arena. The first four leaves take the root's slots in order.
+*/
+struct test_Output DBVHWideInsertTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    ds_StaticAssert(sizeof(struct DBVHWideNode) == 2*DS_CACHE_LINE, "a node is two cache lines");
+    const u32 count = BVH_TEST_LEAF_MAX;
+    struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
+    u32 ok = 1;
+    for (u32 pass = 0; pass < 3*2*4; ++pass)
+    {
+        const u32 boxes = pass % 3;
+        ArenaPushRecord(env->mem_1);
+        struct DBVHWide bvh;
+        if ((pass / 3) % 2 == 0)
+        {
+            bvh = DBVHWideAlloc(NULL, 4, 512, GROWABLE);
+        }
+        else
+        {
+            bvh = DBVHWideAlloc(env->mem_1, count, 512, NOT_GROWABLE);
+        }
+
+        for (u32 i = 0; i < count; ++i)
+        {
+            leaf[i].node = U32_MAX;
+        }
+        ok = ok && DBVHWideTestTreeHolds(env->mem_1, &bvh, leaf, count);
+
+        const struct aabb same = BVHTestRandomBox(10.0f, 1.0f);
+        for (u32 i = 0; i < count && ok; ++i)
+        {
+            leaf[i].box = same;
+            if (boxes == 0)
+            {
+                leaf[i].box = BVHTestRandomBox(50.0f, 1.0f);
+            }
+            else if (boxes == 1)
+            {
+                leaf[i].box = BVHTestRandomBox(2.0f, 2.0f);
+            }
+
+            leaf[i].body = (u32) RngU64Range(0, 63);
+            leaf[i].node = DBVHWideInsert(&bvh, leaf[i].body, i, DBVH3TestCategory(i), DBVH3TestGroup(i), &leaf[i].box);
+            ok = ok && DBVHWideTestTreeHolds(env->mem_1, &bvh, leaf, count);
+            if (i < 4)
+            {
+                ok = ok && bvh.node.count == 1 && bvh.node.buf[bvh.root].child[i] == (DBVH_WIDE_LEAF | leaf[i].node);
+            }
+        }
+
+        DBVHWideFree(&bvh);
         ArenaPopRecord(env->mem_1);
     }
     TEST_TRUE(ok);
@@ -1449,6 +1699,7 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVH3RebuildPartial2Test,
     DBVH3RebuildPartial3Test,
     DBVHWideAllocTest,
+    DBVHWideInsertTest,
     MeshTest,
     MeshQueryTest,
 };

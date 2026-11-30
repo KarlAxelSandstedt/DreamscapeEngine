@@ -185,12 +185,16 @@ struct DBVHWideLeaf
 };
 DEFINE_POOL(DBVHWideLeaf);
 
+#define DBVH_WIDE_LEAF              ((u32) 1 << 31)
+#define DBVH_WIDE_SLOTS_ALLOCATED   ((u32) 0xf)
+
 struct ds_Align(DS_CACHE_LINE) DBVHWideNode
 {
     struct AABBWide box;
     u32             child[4];
     u32             parent;
     u32             count;
+    u32             flags;
 };
 DEFINE_CPOOL_STRUCT(DBVHWideNode);
 
@@ -205,6 +209,7 @@ struct DBVHWide
 struct DBVHWide     DBVHWideAlloc(struct arena *mem, const u32 initial_length, const u32 subtree_limit, const u32 growable);
 void                DBVHWideFree(struct DBVHWide *bvh);
 void                DBVHWideFlush(struct DBVHWide *bvh);
+u32                 DBVHWideInsert(struct DBVHWide *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox);
 
 /*
  * triangle mesh: tri_count triangles, each three indices into the v_count vertices v; no adjacency. Precondition:
