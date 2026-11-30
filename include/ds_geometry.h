@@ -264,6 +264,7 @@ static ds_ForceInline struct aabb AABBWideGet(const struct AABBWide *wide, const
 static ds_ForceInline struct aabb AABBWideUnion(const struct AABBWide *wide);
 static ds_ForceInline void AABBWideArea(f32 area[4], const struct AABBWide *wide);
 static ds_ForceInline void AABBWideUnionArea(f32 area[4], const struct AABBWide *wide, const struct aabb *box);
+static ds_ForceInline void AABBWideGrowth(f32 growth[4], const struct AABBWide *wide, const struct aabb *box);
 static ds_ForceInline u32 AABBWideTest(const struct AABBWide *wide, const struct aabb *box);
 
 /********************************* triangle *********************************/
@@ -741,6 +742,25 @@ static ds_ForceInline void AABBWideUnionArea(f32 area[4], const struct AABBWide 
 	const f32w128 size_z = F32W128Sub(max_z, min_z);
 	const f32w128 half = F32W128Add(F32W128Mul(size_x, F32W128Add(size_y, size_z)), F32W128Mul(size_y, size_z));
 	F32W128Store(area, F32W128Add(half, half));
+}
+
+static ds_ForceInline void AABBWideGrowth(f32 growth[4], const struct AABBWide *wide, const struct aabb *box)
+{
+	const f32w128 min_x = F32W128Load(wide->min_x);
+	const f32w128 min_y = F32W128Load(wide->min_y);
+	const f32w128 min_z = F32W128Load(wide->min_z);
+	const f32w128 max_x = F32W128Load(wide->max_x);
+	const f32w128 max_y = F32W128Load(wide->max_y);
+	const f32w128 max_z = F32W128Load(wide->max_z);
+	const f32w128 size_x = F32W128Sub(max_x, min_x);
+	const f32w128 size_y = F32W128Sub(max_y, min_y);
+	const f32w128 size_z = F32W128Sub(max_z, min_z);
+	const f32w128 half = F32W128Add(F32W128Mul(size_x, F32W128Add(size_y, size_z)), F32W128Mul(size_y, size_z));
+	const f32w128 union_x = F32W128Sub(F32W128Max(max_x, F32W128Broadcast(box->max.x)), F32W128Min(min_x, F32W128Broadcast(box->min.x)));
+	const f32w128 union_y = F32W128Sub(F32W128Max(max_y, F32W128Broadcast(box->max.y)), F32W128Min(min_y, F32W128Broadcast(box->min.y)));
+	const f32w128 union_z = F32W128Sub(F32W128Max(max_z, F32W128Broadcast(box->max.z)), F32W128Min(min_z, F32W128Broadcast(box->min.z)));
+	const f32w128 union_half = F32W128Add(F32W128Mul(union_x, F32W128Add(union_y, union_z)), F32W128Mul(union_y, union_z));
+	F32W128Store(growth, F32W128Sub(F32W128Add(union_half, union_half), F32W128Add(half, half)));
 }
 
 static ds_ForceInline u32 AABBWideTest(const struct AABBWide *wide, const struct aabb *box)

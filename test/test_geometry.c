@@ -2250,6 +2250,7 @@ static u32 AABBWideTestSame(const struct aabb *a, const struct aabb *b)
  *   AABBWideTest's bit of a lane is AabbTest, 0 for a cleared lane;
  *   AABBWideArea is the surface area 2 (x (y + z) + y z) of the lane's side lengths, +inf for a cleared lane;
  *   AABBWideUnionArea is that of BboxUnion(lane, box), for a cleared lane the box's own;
+ *   AABBWideGrowth is AABBWideUnionArea - AABBWideArea, -inf for a cleared lane;
  *   AABBWideUnion is V3Min / V3Max over the lanes paired (0, 2) and (1, 3), then over the two results.
  */
 struct test_Output AABBWideScalarTest(struct test_Environment *env)
@@ -2317,6 +2318,8 @@ struct test_Output AABBWideScalarTest(struct test_Environment *env)
         struct aabb lane[4];
         AABBWideArea(area, &wide);
         AABBWideUnionArea(union_area, &wide, &query);
+        f32 growth[4];
+        AABBWideGrowth(growth, &wide, &query);
         const u32 mask = AABBWideTest(&wide, &query);
         for (u32 i = 0; i < 4; ++i)
         {
@@ -2337,6 +2340,8 @@ struct test_Output AABBWideScalarTest(struct test_Environment *env)
             ok = ok && (b32) { .f = area[i] }.u == (b32) { .f = AABBWideTestArea(expected) }.u;
             ok = ok && (set || area[i] == F32_INFINITY);
             ok = ok && (b32) { .f = union_area[i] }.u == (b32) { .f = AABBWideTestArea(&joined) }.u;
+            ok = ok && (b32) { .f = growth[i] }.u == (b32) { .f = union_area[i] - area[i] }.u;
+            ok = ok && (set || growth[i] == -F32_INFINITY);
         }
 
         const struct aabb all = AABBWideUnion(&wide);
