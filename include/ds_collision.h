@@ -209,6 +209,7 @@ struct DBVHWide
 struct DBVHWide     DBVHWideAlloc(struct arena *mem, const u32 initial_length, const u32 subtree_limit, const u32 growable);
 void                DBVHWideFree(struct DBVHWide *bvh);
 void                DBVHWideFlush(struct DBVHWide *bvh);
+void                DBVHWideValidate(const struct DBVHWide *bvh);
 u32                 DBVHWideInsert(struct DBVHWide *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox);
 
 /*

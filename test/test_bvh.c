@@ -1460,14 +1460,11 @@ struct test_Output DBVHWideAllocTest(struct test_Environment *env)
 
 /*
 leaf[i].node, i < count, is DBVHWideInsert's index for shape i of body leaf[i].body, or U32_MAX while the shape is
-not in the tree. 1 if every leaf holds what it was inserted with and the tree holds exactly those leaves:
-  - every node is linked from one slot of its parent and every leaf from one slot of its node;
-  - a node's count is the leaves below it, and at least two of its slots are used (the root: at least one);
-  - a slot's box is its leaf's box or the union of its node's slots; an empty slot's box is cleared;
-  - a node's flags hold bit s for exactly the used slots s.
-An empty tree is one empty root.
+not in the tree. 1 if the pool holds as many leaves as are in the tree, every leaf holds what it was inserted
+with, and from a leaf's node up to the root every node holds the leaf's box inside the slot the walk came
+through. An empty tree is one empty root. The structure itself is DBVHWideValidate's to check.
 */
-static u32 DBVHWideTestTreeHolds(struct arena *mem, const struct DBVHWide *bvh, const struct BVHTestLeaf *leaf, const u32 count)
+static u32 DBVHWideTestTreeHolds(const struct DBVHWide *bvh, const struct BVHTestLeaf *leaf, const u32 count)
 {
     u32 present = 0;
     for (u32 i = 0; i < count; ++i)
@@ -1486,6 +1483,7 @@ static u32 DBVHWideTestTreeHolds(struct arena *mem, const struct DBVHWide *bvh, 
         return 0;
     }
 
+    const struct DBVHWideNode *nodes = bvh->node.buf;
     u32 ok = 1;
     for (u32 i = 0; i < count; ++i)
     {
@@ -1509,126 +1507,48 @@ static u32 DBVHWideTestTreeHolds(struct arena *mem, const struct DBVHWide *bvh, 
         {
             fprintf(stderr, "wide tree: leaf %u does not hold what it was inserted with\n", i);
             ok = 0;
-        }
-    }
-
-    ArenaPushRecord(mem);
-    const struct DBVHWideNode *nodes = bvh->node.buf;
-    u8 *leaf_seen = ArenaPush(mem, bvh->leaf.count_max);
-    u8 *node_seen = ArenaPush(mem, bvh->node.count);
-    u32 *stack = ArenaPush(mem, bvh->node.count*sizeof(u32));
-    memset(leaf_seen, 0, bvh->leaf.count_max);
-    memset(node_seen, 0, bvh->node.count);
-
-    u32 leaves_reached = 0;
-    u32 nodes_reached = 0;
-    u32 stack_count = 1;
-    stack[0] = bvh->root;
-    node_seen[bvh->root] = 1;
-    if (nodes[bvh->root].parent != U32_MAX || nodes[bvh->root].count != present)
-    {
-        fprintf(stderr, "wide tree: root with parent %u and count %u, expected %u leaves\n", nodes[bvh->root].parent, nodes[bvh->root].count, present);
-        ok = 0;
-    }
-
-    while (ok && stack_count)
-    {
-        stack_count -= 1;
-        const u32 at = stack[stack_count];
-        const struct DBVHWideNode *node = nodes + at;
-        nodes_reached += 1;
-        u32 used = 0;
-        u32 used_mask = 0;
-        u32 below = 0;
-        for (u32 s = 0; s < 4 && ok; ++s)
-        {
-            const u32 child = node->child[s];
-            const struct aabb box = AABBWideGet(&node->box, s);
-            if (child == U32_MAX)
-            {
-                const u32 min_cleared = box.min.x == F32_INFINITY && box.min.y == F32_INFINITY && box.min.z == F32_INFINITY;
-                const u32 max_cleared = box.max.x == -F32_INFINITY && box.max.y == -F32_INFINITY && box.max.z == -F32_INFINITY;
-                if (!min_cleared || !max_cleared)
-                {
-                    fprintf(stderr, "wide tree: node %u slot %u is empty, its box is not cleared\n", at, s);
-                    ok = 0;
-                }
-
-                continue;
-            }
-
-            used += 1;
-            used_mask |= (u32) 1 << s;
-            if (child & DBVH_WIDE_LEAF)
-            {
-                const u32 index = child & ~DBVH_WIDE_LEAF;
-                if (index >= bvh->leaf.count_max || !ds_PoolSlotAllocated(bvh->leaf.buf + index) || leaf_seen[index])
-                {
-                    fprintf(stderr, "wide tree: node %u slot %u: leaf %u out of range, free or linked twice\n", at, s, index);
-                    ok = 0;
-                    continue;
-                }
-
-                const struct DBVHWideLeaf *l = bvh->leaf.buf + index;
-                leaf_seen[index] = 1;
-                leaves_reached += 1;
-                below += 1;
-                if (l->parent != at || !AabbContains(&l->bbox, &box) || !AabbContains(&box, &l->bbox))
-                {
-                    fprintf(stderr, "wide tree: node %u slot %u: leaf %u has parent %u or another box\n", at, s, index, l->parent);
-                    ok = 0;
-                }
-
-                continue;
-            }
-
-            const u32 index = child;
-            if (index >= bvh->node.count || node_seen[index])
-            {
-                fprintf(stderr, "wide tree: node %u slot %u: node %u out of range or linked twice\n", at, s, index);
-                ok = 0;
-                continue;
-            }
-
-            node_seen[index] = 1;
-            stack[stack_count] = index;
-            stack_count += 1;
-            below += nodes[index].count;
-            const struct aabb child_box = AABBWideUnion(&nodes[index].box);
-            if (nodes[index].parent != at || !AabbContains(&child_box, &box) || !AabbContains(&box, &child_box))
-            {
-                fprintf(stderr, "wide tree: node %u slot %u: node %u has parent %u or another box\n", at, s, index, nodes[index].parent);
-                ok = 0;
-            }
+            continue;
         }
 
-        if (ok && (node->count != below || used < 1 + (at != bvh->root)))
+        u32 below = DBVH_WIDE_LEAF | leaf[i].node;
+        u32 at = l->parent;
+        for (u32 step = 0; at < bvh->node.count && step < bvh->node.count; ++step)
         {
-            fprintf(stderr, "wide tree: node %u: count %u with %u leaves below, %u slots used\n", at, node->count, below, used);
-            ok = 0;
+            u32 slot = 0;
+            while (slot < 4 && nodes[at].child[slot] != below)
+            {
+                slot += 1;
+            }
+
+            if (slot == 4)
+            {
+                break;
+            }
+
+            const struct aabb box = AABBWideGet(&nodes[at].box, slot);
+            if (!AabbContains(&box, &leaf[i].box))
+            {
+                break;
+            }
+
+            below = at;
+            at = nodes[at].parent;
         }
 
-        if (ok && node->flags != used_mask)
+        if (at != U32_MAX || below != bvh->root)
         {
-            fprintf(stderr, "wide tree: node %u: flags %x, used slots %x\n", at, node->flags, used_mask);
+            fprintf(stderr, "wide tree: leaf %u: the walk to the root stops at node %u\n", i, below);
             ok = 0;
         }
     }
-
-    if (ok && (leaves_reached != present || nodes_reached != bvh->node.count))
-    {
-        fprintf(stderr, "wide tree: reached %u of %u leaves and %u of %u nodes\n", leaves_reached, present, nodes_reached, bvh->node.count);
-        ok = 0;
-    }
-    ArenaPopRecord(mem);
 
     return ok;
 }
 
 /*
-DBVHWideInsert of BVH_TEST_LEAF_MAX leaves, DBVHWideTestTreeHolds after every insert: boxes scattered, crowded,
-and all the same box (every growth ties: a deep chain); on the heap (the pools grow from 4 slots) and on an
-arena. The first four leaves take the root's slots in order.
+DBVHWideInsert of BVH_TEST_LEAF_MAX leaves, DBVHWideValidate and DBVHWideTestTreeHolds after every insert: boxes
+scattered, crowded, and all the same box (every growth ties: a deep chain); on the heap (the pools grow from 4
+slots) and on an arena. The first four leaves take the root's slots in order.
 */
 struct test_Output DBVHWideInsertTest(struct test_Environment *env)
 {
@@ -1656,7 +1576,8 @@ struct test_Output DBVHWideInsertTest(struct test_Environment *env)
         {
             leaf[i].node = U32_MAX;
         }
-        ok = ok && DBVHWideTestTreeHolds(env->mem_1, &bvh, leaf, count);
+        DBVHWideValidate(&bvh);
+        ok = ok && DBVHWideTestTreeHolds(&bvh, leaf, count);
 
         const struct aabb same = BVHTestRandomBox(10.0f, 1.0f);
         for (u32 i = 0; i < count && ok; ++i)
@@ -1673,7 +1594,8 @@ struct test_Output DBVHWideInsertTest(struct test_Environment *env)
 
             leaf[i].body = (u32) RngU64Range(0, 63);
             leaf[i].node = DBVHWideInsert(&bvh, leaf[i].body, i, DBVH3TestCategory(i), DBVH3TestGroup(i), &leaf[i].box);
-            ok = ok && DBVHWideTestTreeHolds(env->mem_1, &bvh, leaf, count);
+            DBVHWideValidate(&bvh);
+            ok = ok && DBVHWideTestTreeHolds(&bvh, leaf, count);
             if (i < 4)
             {
                 ok = ok && bvh.node.count == 1 && bvh.node.buf[bvh.root].child[i] == (DBVH_WIDE_LEAF | leaf[i].node);

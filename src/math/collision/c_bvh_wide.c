@@ -65,6 +65,99 @@ void DBVHWideFlush(struct DBVHWide *bvh)
     bvh->root = DBVHWideNodeAdd(bvh);
 }
 
+void DBVHWideValidate(const struct DBVHWide *bvh)
+{
+    const struct DBVHWideLeaf *leaves = bvh->leaf.buf;
+    const struct DBVHWideNode *nodes = bvh->node.buf;
+    ds_Assert(bvh->root < bvh->node.count && nodes[bvh->root].parent == U32_MAX);
+
+    /* depth first through the links: prev is at's parent on the way down, the child just left on the way up */
+    u32 leaf_count = 0;
+    u32 node_count = 0;
+    u32 prev = U32_MAX;
+    u32 at = bvh->root;
+    for (u32 step = 0; at != U32_MAX && step < 3*(bvh->leaf.count + bvh->node.count); ++step)
+    {
+        if (at & DBVH_WIDE_LEAF)
+        {
+            const u32 index = at & ~DBVH_WIDE_LEAF;
+            ds_Assert(index < bvh->leaf.count_max && ds_PoolSlotAllocated(leaves + index));
+            ds_Assert(leaves[index].parent == prev);
+            leaf_count += 1;
+            prev = at;
+            at = leaves[index].parent;
+            continue;
+        }
+
+        ds_Assert(at < bvh->node.count);
+        const struct DBVHWideNode *node = nodes + at;
+
+        /* the slot to look at next: slot 0 on the way down, the one after prev's on the way up */
+        u32 slot = 0;
+        if (prev == node->parent)
+        {
+            u32 used = 0;
+            u32 count = 0;
+            for (u32 s = 0; s < 4; ++s)
+            {
+                const u32 child = node->child[s];
+                const struct aabb box = AABBWideGet(&node->box, s);
+                if (child == U32_MAX)
+                {
+                    ds_Assert(box.min.x == F32_INFINITY && box.min.y == F32_INFINITY && box.min.z == F32_INFINITY);
+                    ds_Assert(box.max.x == -F32_INFINITY && box.max.y == -F32_INFINITY && box.max.z == -F32_INFINITY);
+                    continue;
+                }
+
+                used |= (u32) 1 << s;
+                if (child & DBVH_WIDE_LEAF)
+                {
+                    ds_Assert((child & ~DBVH_WIDE_LEAF) < bvh->leaf.count_max);
+                    const struct aabb *leaf_box = &leaves[child & ~DBVH_WIDE_LEAF].bbox;
+                    ds_Assert(AabbContains(leaf_box, &box) && AabbContains(&box, leaf_box));
+                    count += 1;
+                }
+                else
+                {
+                    ds_Assert(child < bvh->node.count);
+                    const struct aabb child_box = AABBWideUnion(&nodes[child].box);
+                    ds_Assert(AabbContains(&child_box, &box) && AabbContains(&box, &child_box));
+                    count += nodes[child].count;
+                }
+            }
+
+            /* a node other than the root holds at least two children */
+            ds_Assert(node->flags == used && node->count == count);
+            ds_Assert(at == bvh->root || (used & (used - 1)) != 0);
+            node_count += 1;
+        }
+        else
+        {
+            while (slot < 4 && node->child[slot] != prev)
+            {
+                slot += 1;
+            }
+
+            ds_Assert(slot < 4);
+            slot += 1;
+        }
+
+        while (slot < 4 && node->child[slot] == U32_MAX)
+        {
+            slot += 1;
+        }
+
+        prev = at;
+        at = node->parent;
+        if (slot < 4)
+        {
+            at = node->child[slot];
+        }
+    }
+
+    ds_Assert(at == U32_MAX && leaf_count == bvh->leaf.count && node_count == bvh->node.count);
+}
+
 /* the lowest free slot of a node's flags, 4 if all four are used */
 static ds_ForceInline u32 GetUnallocatedSlot(const u32 flags)
 {
