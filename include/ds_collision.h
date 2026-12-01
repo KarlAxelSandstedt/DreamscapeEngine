@@ -182,11 +182,15 @@ struct DBVHWideLeaf
     u32         category;
     i32         group;
     u32         shape;
+    u32         flags;
 };
 DEFINE_POOL(DBVHWideLeaf);
 
+#define DBVH_WIDE_ROOT              0
 #define DBVH_WIDE_LEAF              ((u32) 1 << 31)
 #define DBVH_WIDE_SLOTS_ALLOCATED   ((u32) 0xf)
+#define DBVH_WIDE_PARENT_SLOT_MASK  ((u32) 0x30)
+#define DBVH_WIDE_PARENT_SLOT_SHIFT 4
 
 struct ds_Align(DS_CACHE_LINE) DBVHWideNode
 {
@@ -202,7 +206,6 @@ struct DBVHWide
 {
     ds_Pool(DBVHWideLeaf)   leaf;
     ds_CPool(DBVHWideNode)  node;
-    u32                     root;
     u32                     subtree_limit;
 };
 
@@ -211,6 +214,7 @@ void                DBVHWideFree(struct DBVHWide *bvh);
 void                DBVHWideFlush(struct DBVHWide *bvh);
 void                DBVHWideValidate(const struct DBVHWide *bvh);
 u32                 DBVHWideInsert(struct DBVHWide *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox);
+void                DBVHWideRemove(struct DBVHWide *bvh, const u32 leaf);
 
 /*
  * triangle mesh: tri_count triangles, each three indices into the v_count vertices v; no adjacency. Precondition:
