@@ -1756,6 +1756,11 @@ struct DBVHWidePerfInput
     struct DBVHWide     bvh;
     struct aabb         box[DBVH_WIDE_PERF_COUNT];
     DBVHWidePerfInsert  insert;
+
+    /* the remove + insert tests: the leaf of box i, the order the boxes move in, and where each moves to */
+    u32                 leaf[DBVH_WIDE_PERF_COUNT];
+    u32                 order[DBVH_WIDE_PERF_COUNT];
+    struct aabb         moved[DBVH_WIDE_PERF_COUNT];
 };
 
 static void *DBVHWidePerfInit(const u32 shuffled, const DBVHWidePerfInsert insert)
@@ -1851,13 +1856,69 @@ static void DBVHWidePerfFree(void *args)
     ds_Free(in);
 }
 
-static void *DBVHWidePerfInitScene(void)    { return DBVHWidePerfInit(0, &DBVHWideInsert); }
-static void *DBVHWidePerfInitShuffled(void) { return DBVHWidePerfInit(1, &DBVHWideInsert); }
+/*
+The remove + insert tests: the tree is filled in scene order (untimed), then every box is taken out and put back
+0.1 m further along each axis, in pool order or in a shuffled order (fixed seed). The tester's size is the box
+count: its cycles/B are cycles per remove + insert.
+*/
+static void *DBVHWidePerfMoveInit(const u32 shuffled, const DBVHWidePerfInsert insert)
+{
+    struct DBVHWidePerfInput *in = DBVHWidePerfInit(0, insert);
+    for (u32 i = 0; i < DBVH_WIDE_PERF_COUNT; ++i)
+    {
+        in->order[i] = i;
+        in->moved[i].min = V3Add(in->box[i].min, V3(0.1f, 0.1f, 0.1f));
+        in->moved[i].max = V3Add(in->box[i].max, V3(0.1f, 0.1f, 0.1f));
+    }
+
+    if (shuffled)
+    {
+        struct rng rng;
+        RngLocalInit(&rng, 0x9e3779b97f4a7c15);
+        for (u32 i = DBVH_WIDE_PERF_COUNT - 1; i > 0; --i)
+        {
+            const u32 j = (u32) RngLocalU64Range(&rng, 0, i);
+            const u32 tmp = in->order[i];
+            in->order[i] = in->order[j];
+            in->order[j] = tmp;
+        }
+    }
+
+    return in;
+}
+
+static void DBVHWidePerfMoveReset(void *args)
+{
+    struct DBVHWidePerfInput *in = args;
+    DBVHWideFlush(&in->bvh);
+    for (u32 i = 0; i < DBVH_WIDE_PERF_COUNT; ++i)
+    {
+        in->leaf[i] = in->insert(&in->bvh, i, i, 1, 0, in->box + i);
+    }
+}
+
+static void DBVHWidePerfMoveRun(void *args)
+{
+    struct DBVHWidePerfInput *in = args;
+    for (u32 k = 0; k < DBVH_WIDE_PERF_COUNT; ++k)
+    {
+        const u32 i = in->order[k];
+        DBVHWideRemove(&in->bvh, in->leaf[i]);
+        in->leaf[i] = in->insert(&in->bvh, i, i, 1, 0, in->moved + i);
+    }
+}
+
+static void *DBVHWidePerfInitScene(void)        { return DBVHWidePerfInit(0, &DBVHWideInsert); }
+static void *DBVHWidePerfInitShuffled(void)     { return DBVHWidePerfInit(1, &DBVHWideInsert); }
+static void *DBVHWidePerfInitMove(void)         { return DBVHWidePerfMoveInit(0, &DBVHWideInsert); }
+static void *DBVHWidePerfInitMoveShuffled(void) { return DBVHWidePerfMoveInit(1, &DBVHWideInsert); }
 
 struct test_PerformanceSerial bvh_serial_test[] =
 {
     { .id = "DBVHWideInsert, scene order", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfRun, .test_init = &DBVHWidePerfInitScene, .test_reset = &DBVHWidePerfReset, .test_free = &DBVHWidePerfFree },
     { .id = "DBVHWideInsert, shuffled", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfRun, .test_init = &DBVHWidePerfInitShuffled, .test_reset = &DBVHWidePerfReset, .test_free = &DBVHWidePerfFree },
+    { .id = "DBVHWideRemove + DBVHWideInsert, pool order", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfMoveRun, .test_init = &DBVHWidePerfInitMove, .test_reset = &DBVHWidePerfMoveReset, .test_free = &DBVHWidePerfFree },
+    { .id = "DBVHWideRemove + DBVHWideInsert, shuffled", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfMoveRun, .test_init = &DBVHWidePerfInitMoveShuffled, .test_reset = &DBVHWidePerfMoveReset, .test_free = &DBVHWidePerfFree },
 };
 
 struct suite_Performance m_bvh_performance_suite =
