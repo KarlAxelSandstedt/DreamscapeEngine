@@ -1712,6 +1712,114 @@ struct test_Output DBVHWideInsertRemoveTest(struct test_Environment *env)
     return output;
 }
 
+/*
+DBVHWideReinsertGreedy, DBVHWideValidate and DBVHWideTestTreeHolds after every call; the leaf keeps its index.
+    1. one to four leaves: every leaf is held by the root and keeps its slot;
+    2. BVH_TEST_LEAF_MAX leaves, 6000 steps: a leaf nudged (a short step), a leaf thrown (a new box anywhere), a
+       leaf taken out, or one put back. Boxes scattered, crowded, or all the same box.
+*/
+struct test_Output DBVHWideReinsertGreedyTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
+    u32 ok = 1;
+    for (u32 count = 1; count <= 4; ++count)
+    {
+        struct DBVHWide bvh = DBVHWideAlloc(NULL, 4, 512, GROWABLE);
+        for (u32 i = 0; i < count; ++i)
+        {
+            leaf[i].box = BVHTestRandomBox(50.0f, 1.0f);
+            leaf[i].body = (u32) RngU64Range(0, 63);
+            leaf[i].node = DBVHWideInsert(&bvh, leaf[i].body, i, DBVH3TestCategory(i), DBVH3TestGroup(i), &leaf[i].box);
+        }
+
+        for (u32 step = 0; step < 200 && ok; ++step)
+        {
+            const u32 i = (u32) RngU64Range(0, count - 1);
+            const u32 word = DBVH_WIDE_LEAF | leaf[i].node;
+            u32 slot = 0;
+            while (slot < 4 && bvh.node.buf[DBVH_WIDE_ROOT].child[slot] != word)
+            {
+                slot += 1;
+            }
+
+            leaf[i].box = BVHTestRandomBox(50.0f, 1.0f);
+            DBVHWideReinsertGreedy(&bvh, leaf[i].node, &leaf[i].box);
+            DBVHWideValidate(&bvh);
+            ok = ok && DBVHWideTestTreeHolds(&bvh, leaf, count);
+            ok = ok && slot < 4 && bvh.node.buf[DBVH_WIDE_ROOT].child[slot] == word && bvh.node.count == 1;
+        }
+
+        DBVHWideFree(&bvh);
+    }
+    TEST_TRUE(ok);
+
+    const u32 count = BVH_TEST_LEAF_MAX;
+    u64 moves = 0;
+    for (u32 pass = 0; pass < 3*2; ++pass)
+    {
+        const u32 boxes = pass % 3;
+        struct DBVHWide bvh = DBVHWideAlloc(NULL, 4, 512, GROWABLE);
+        const struct aabb same = BVHTestRandomBox(10.0f, 1.0f);
+        for (u32 i = 0; i < count; ++i)
+        {
+            leaf[i].box = same;
+            if (boxes == 0)
+            {
+                leaf[i].box = BVHTestRandomBox(50.0f, 1.0f);
+            }
+            else if (boxes == 1)
+            {
+                leaf[i].box = BVHTestRandomBox(2.0f, 2.0f);
+            }
+
+            leaf[i].body = (u32) RngU64Range(0, 63);
+            leaf[i].node = DBVHWideInsert(&bvh, leaf[i].body, i, DBVH3TestCategory(i), DBVH3TestGroup(i), &leaf[i].box);
+        }
+        DBVHWideValidate(&bvh);
+
+        for (u32 step = 0; step < 6000 && ok; ++step)
+        {
+            const u32 i = (u32) RngU64Range(0, count - 1);
+            const u32 kind = (u32) RngU64Range(0, 9);
+            if (leaf[i].node == U32_MAX)
+            {
+                leaf[i].box = BVHTestRandomBox(50.0f, 1.0f);
+                leaf[i].node = DBVHWideInsert(&bvh, leaf[i].body, i, DBVH3TestCategory(i), DBVH3TestGroup(i), &leaf[i].box);
+            }
+            else if (kind == 0)
+            {
+                DBVHWideRemove(&bvh, leaf[i].node);
+                leaf[i].node = U32_MAX;
+            }
+            else
+            {
+                struct aabb box = BVHTestRandomBox(50.0f, 1.0f);
+                if (kind > 2)
+                {
+                    const v3 nudge = BVHTestRandomV3(V3(-0.3f, -0.3f, -0.3f), V3(0.3f, 0.3f, 0.3f));
+                    box.min = V3Add(leaf[i].box.min, nudge);
+                    box.max = V3Add(leaf[i].box.max, nudge);
+                }
+
+                DBVHWideReinsertGreedy(&bvh, leaf[i].node, &box);
+                leaf[i].box = box;
+                moves += 1;
+            }
+
+            DBVHWideValidate(&bvh);
+            ok = ok && DBVHWideTestTreeHolds(&bvh, leaf, count);
+        }
+
+        DBVHWideFree(&bvh);
+    }
+    TEST_TRUE(ok);
+    fprintf(stdout, "\tDBVHWideReinsertGreedyTest: %llu re-inserts\n", (unsigned long long) moves);
+
+    return output;
+}
+
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
 {
     DBVHQueryTest,
@@ -1725,6 +1833,7 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVHWideAllocTest,
     DBVHWideInsertTest,
     DBVHWideInsertRemoveTest,
+    DBVHWideReinsertGreedyTest,
     MeshTest,
     MeshQueryTest,
 };
@@ -1908,6 +2017,17 @@ static void DBVHWidePerfMoveRun(void *args)
     }
 }
 
+/* the same moves by DBVHWideReinsertGreedy: the leaf keeps its index */
+static void DBVHWidePerfReinsertRun(void *args)
+{
+    struct DBVHWidePerfInput *in = args;
+    for (u32 k = 0; k < DBVH_WIDE_PERF_COUNT; ++k)
+    {
+        const u32 i = in->order[k];
+        DBVHWideReinsertGreedy(&in->bvh, in->leaf[i], in->moved + i);
+    }
+}
+
 static void *DBVHWidePerfInitScene(void)        { return DBVHWidePerfInit(0, &DBVHWideInsert); }
 static void *DBVHWidePerfInitShuffled(void)     { return DBVHWidePerfInit(1, &DBVHWideInsert); }
 static void *DBVHWidePerfInitMove(void)         { return DBVHWidePerfMoveInit(0, &DBVHWideInsert); }
@@ -1919,6 +2039,8 @@ struct test_PerformanceSerial bvh_serial_test[] =
     { .id = "DBVHWideInsert, shuffled", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfRun, .test_init = &DBVHWidePerfInitShuffled, .test_reset = &DBVHWidePerfReset, .test_free = &DBVHWidePerfFree },
     { .id = "DBVHWideRemove + DBVHWideInsert, pool order", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfMoveRun, .test_init = &DBVHWidePerfInitMove, .test_reset = &DBVHWidePerfMoveReset, .test_free = &DBVHWidePerfFree },
     { .id = "DBVHWideRemove + DBVHWideInsert, shuffled", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfMoveRun, .test_init = &DBVHWidePerfInitMoveShuffled, .test_reset = &DBVHWidePerfMoveReset, .test_free = &DBVHWidePerfFree },
+    { .id = "DBVHWideReinsertGreedy, pool order", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfReinsertRun, .test_init = &DBVHWidePerfInitMove, .test_reset = &DBVHWidePerfMoveReset, .test_free = &DBVHWidePerfFree },
+    { .id = "DBVHWideReinsertGreedy, shuffled", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfReinsertRun, .test_init = &DBVHWidePerfInitMoveShuffled, .test_reset = &DBVHWidePerfMoveReset, .test_free = &DBVHWidePerfFree },
 };
 
 struct suite_Performance m_bvh_performance_suite =
