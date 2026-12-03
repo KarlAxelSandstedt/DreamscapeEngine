@@ -252,6 +252,8 @@ static ds_ForceInline u32 DBVHWideNodeCollapseAndDecrement(struct DBVHWide *bvh,
 The box of node at, not the root, goes into its slot in its parent, and the parent holds one leaf less. *above is
 the parent; *refit is 0 if the box holds safe. With safe holding the box of the leaf taken out below, the slot
 then held that box already and no box above changes.
+
+TODO: Only one caller, consider removing again when api/internals is finished
 */
 static ds_ForceInline void DBVHWideNodeRefitAndDecrement(struct DBVHWide *bvh, u32 *above, u32 *refit, const u32 at, const struct aabb *safe)
 {
@@ -368,6 +370,81 @@ void DBVHWideReinsertGreedy(struct DBVHWide *bvh, const u32 leaf, const struct a
     }
 
     DBVHWideInsertAt(bvh, leaf, at);
+}
+
+ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const struct aabb *bbox, const u32 filter, const i32 group)
+{
+    const struct DBVHWideLeaf *leaves = bvh->leaf.buf;
+    const struct DBVHWideNode *nodes = bvh->node.buf;
+
+    struct memArray mem_arr = ArenaPushAlignedAll(mem, sizeof(u32), sizeof(u32));
+    ds_Array(u32) query =
+    {
+        .buf = mem_arr.addr,
+        .length = 0,
+        .base = U32_MAX,
+    };
+
+    struct arena *tmp = ArenaPushScratch();
+    struct memArray stack_arr = ArenaPushAlignedAll(tmp, sizeof(u32), sizeof(u32));
+    u32 *stack = stack_arr.addr;
+    u32 sc = 0;
+
+    /* Root is always allocated and never flagged as a leaf; its slots hold the first boxes to test. */
+    stack[sc] = DBVH_WIDE_ROOT;
+    sc += 1;
+
+    while (sc--)
+    {
+        const u32 at = stack[sc];
+        if (at & DBVH_WIDE_LEAF)
+        {
+            const struct DBVHWideLeaf *l = leaves + (at & ~DBVH_WIDE_LEAF);
+            const u32 accept = (l->group == group && group != 0)
+                ? group > 0
+                : !(l->category & filter);
+            if (!accept)
+            {
+                continue;
+            }
+
+            if (query.length == mem_arr.len)
+            {
+                LogString(T_PHYSICS, S_FATAL, "out-of-memory in query set, increase arena size!");
+                FatalCleanupAndExit();
+            }
+
+            query.buf[query.length] = l->shape;
+            query.length += 1;
+        }
+        else
+        {
+            /* room for the four children before any is pushed */
+            if (sc + 4 > stack_arr.len)
+            {
+                LogString(T_PHYSICS, S_FATAL, "out-of-memory in query stack, increase arena size!");
+                FatalCleanupAndExit();
+            }
+
+            /* the last slot first: the first one is visited first. An empty slot's box meets no box. */
+            const u32 hit = AABBWideTest(&nodes[at].box, bbox);
+            for (u32 k = 0; k < 4; ++k)
+            {
+                const u32 slot = 3 - k;
+                if (hit & ((u32) 1 << slot))
+                {
+                    stack[sc] = nodes[at].child[slot];
+                    sc += 1;
+                }
+            }
+        }
+    }
+
+    ArenaPopScratch();
+
+    ArenaPopPacked(mem, (mem_arr.len - query.length)*sizeof(u32));
+
+    return query;
 }
 
 void DBVHWideValidate(const struct DBVHWide *bvh)
