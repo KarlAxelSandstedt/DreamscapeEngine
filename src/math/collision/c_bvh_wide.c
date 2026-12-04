@@ -417,16 +417,13 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
         test = F32W128And(test, F32W128LessEqual(min_y, F32W128Load(node->box.max_y)));
         test = F32W128And(test, F32W128LessEqual(F32W128Load(node->box.min_z), max_z));
         test = F32W128And(test, F32W128LessEqual(min_z, F32W128Load(node->box.max_z)));
-        const u32 hit = F32W128SignBitMask(test);
+        u32 hit = F32W128SignBitMask(test);
 
-        /* the last slot first: the first slot's node is popped first. */
-        for (u32 k = 0; k < 4; ++k)
+        /* the slots whose box meets bbox, the lowest first */
+        while (hit)
         {
-            const u32 slot = 3 - k;
-            if (!(hit & ((u32) 1 << slot)))
-            {
-                continue;
-            }
+            const u32 slot = Ctz32(hit);
+            hit &= hit - 1;
 
             const u32 child = node->child[slot];
             if (!(child & DBVH_WIDE_LEAF))
