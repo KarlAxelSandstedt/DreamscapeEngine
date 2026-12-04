@@ -149,23 +149,3 @@ void *ArenaPushAlignedZero(struct arena *ar, const u64 size, const u64 alignment
 	}
 	return addr;
 }
-
-struct memArray ArenaPushAlignedAll(struct arena *ar, const u64 slot_size, const u64 alignment)
-{
-	ds_Assert(PowerOfTwoCheck(alignment) == 1 && slot_size > 0);
-
-	struct memArray array = { .len = 0, .addr = NULL, .memPushed = 0 };
-	/* bytes up to the next multiple of alignment */
-	const u64 push_alignment = (0 - (u64) ar->stack_ptr) & (alignment - 1);
-	if (push_alignment + slot_size <= ar->mem_left)
-	{
-		array.len = (ar->mem_left - push_alignment) / slot_size;
-		array.addr = ar->stack_ptr + push_alignment;
-		UnpoisonAddress(ar->stack_ptr + push_alignment, array.len * slot_size);
-		array.memPushed = push_alignment + array.len * slot_size;
-		ar->mem_left  -= push_alignment + array.len * slot_size;
-		ar->stack_ptr += push_alignment + array.len * slot_size;
-	}
-
-	return array;
-}
