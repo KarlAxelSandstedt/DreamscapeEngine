@@ -93,6 +93,7 @@ void                DBVHWideRemove(struct DBVHWide *bvh, const u32 leaf);
 void                DBVHWideReinsertGreedy(struct DBVHWide *bvh, const u32 leaf, const struct aabb *bbox);
 ds_Array(u32)       DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const struct aabb *bbox, const u32 filter, const i32 group, const u32 body, const struct ds_BitSet *dirty, const u32 filter_on_canonical_body_ordering);
 ds_Array(u32)       DBVHWideSubtreesOnWalk(struct arena *mem, struct DBVHWideWalk *walk, const struct DBVHWide *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget);
+void                DBVHWideSubtreeRebuild(struct DBVHWide *bvh, const u32 subtree);
 
 #ifdef __cplusplus
 }

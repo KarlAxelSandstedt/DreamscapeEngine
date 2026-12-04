@@ -123,6 +123,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
         if (ds_ShapeDynamicCheck(shape))
         {
             shape->proxy_dbvh3 = DBVH3Insert(&pipeline->dbvh3, shape->body, shape_slot.index, shape->pool_flags, 0, &bbox_proxy);
+            shape->proxy_dbvh_wide = DBVHWideInsert(&pipeline->dbvh_wide, shape->body, shape_slot.index, shape->pool_flags, 0, &bbox_proxy);
         }
 
         return shape->id;
@@ -137,6 +138,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
         ds_BitSetSet(&pipeline->shape_dirty_set, shape_slot.index, 1);
         shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_DYNAMIC], shape->body, shape_slot.index, shape->pool_flags, &bbox_proxy);
         shape->proxy_dbvh3 = DBVH3Insert(&pipeline->dbvh3, shape->body, shape_slot.index, shape->pool_flags, 0, &bbox_proxy);
+        shape->proxy_dbvh_wide = DBVHWideInsert(&pipeline->dbvh_wide, shape->body, shape_slot.index, shape->pool_flags, 0, &bbox_proxy);
     }
     else if (ds_BodyKinematicCheck(body))
     {
@@ -197,6 +199,7 @@ void ds_ShapeRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, const u3
     if (ds_ShapeDynamicCheck(shape))
     {
         DBVH3Remove(&pipeline->dbvh3, shape->proxy_dbvh3);
+        DBVHWideRemove(&pipeline->dbvh_wide, shape->proxy_dbvh_wide);
     }
 
 	ds_PoolRemove(pipeline->shape_pool, shape_index);

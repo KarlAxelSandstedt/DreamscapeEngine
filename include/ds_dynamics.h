@@ -326,6 +326,7 @@ struct ds_Shape
 	u32 			body;		        /* ds_Body owner of node 			                */
 	u32			    proxy;		        /* BVH index 					                    */
     u32             proxy_dbvh3;
+    u32             proxy_dbvh_wide;
     struct DLL   contact_list;       /* list of the shape's contacts                     */
 
 	enum c_ShapeType cshape_type;	    /* collisionShape type 				                */
@@ -1953,15 +1954,15 @@ struct ds_SolverJobPhase
 u32 ds_SolverJobPhaseDispatch(const ds_JobId job);
 
 /*
-ds_RebuildJobPhase
-=================
+ds_DeprecatedRebuildJobPhase
+============================
 */
 
-enum ds_RebuildJobType
+enum ds_DeprecatedRebuildJobType
 {
-    REBUILD_JOB_SETUP,
-    REBUILD_JOB_RANGE,
-    REBUILD_JOB_COUNT
+    DEPRECATED_REBUILD_JOB_SETUP,
+    DEPRECATED_REBUILD_JOB_RANGE,
+    DEPRECATED_REBUILD_JOB_COUNT
 };
 
 struct ds_RebuildLeaf 
@@ -1993,7 +1994,7 @@ struct ds_Align(DS_CACHE_LINE) ds_RebuildJob
     struct ds_RebuildRange  range;
 };
 
-struct ds_Align(DS_CACHE_LINE) ds_RebuildJobPhase
+struct ds_Align(DS_CACHE_LINE) ds_DeprecatedRebuildJobPhase
 {
     struct ds_JobPhase              phase;
     struct ds_RebuildJob *          setup_job;
@@ -2028,7 +2029,7 @@ struct ds_Align(DS_CACHE_LINE) ds_RebuildJobPhase
 };
 
 /* see ds_BroadJobPhaseDispatch; the job's tag (ds_JobIdTag) selects the setup, range or leaf job */
-u32 ds_RebuildJobPhaseDispatch(const ds_JobId job);
+u32 ds_DeprecatedRebuildJobPhaseDispatch(const ds_JobId job);
 
 /*
 ds_RemovalJobPhase
@@ -2098,6 +2099,28 @@ struct ds_SensorJobPhase
 
 /* see ds_BroadJobPhaseDispatch */
 u32 ds_SensorJobPhaseDispatch(const ds_JobId job);
+
+/*
+ds_RebuildJobPhase
+==================
+*/
+
+enum ds_RebuildJobType
+{
+    REBUILD_JOB,
+    REBUILD_JOB_COUNT
+};
+
+struct ds_RebuildJobPhase
+{
+    struct ds_JobPhase              phase;
+    struct ds_ParallelForChain      pf;
+    struct DBVHWide *               bvh;
+    ds_Array(u32)                   subtrees;
+};
+
+/* see ds_BroadJobPhaseDispatch */
+u32 ds_RebuildJobPhaseDispatch(const ds_JobId job);
 
 
 /*
@@ -2277,9 +2300,10 @@ struct ds_DynamicsRuntime
     struct ds_BroadJobPhase *       broad_phase;
     struct ds_NarrowJobPhase *      narrow_phase;
     struct ds_SolverJobPhase *      solver_phase;
-    struct ds_RebuildJobPhase *     rebuild_phase;
+    struct ds_DeprecatedRebuildJobPhase * deprecated_rebuild_phase;
     struct ds_RemovalJobPhase *     removal_phase;
     struct ds_SensorJobPhase *      sensor_phase;
+    struct ds_RebuildJobPhase *     rebuild_phase;
 
     struct ds_DynamicsDraw          draw;                   /* debug drawing: what the serial phases push */
     struct ds_DynamicsDrawConfig    draw_config;
@@ -2336,6 +2360,8 @@ struct ds_Dynamics
 	struct BVH 		                bvh[3];                 /* [motion]: the bvh of the static, dynamic and kinematic shapes */
     struct DBVH3                    dbvh3;
     u32                             dbvh3_sweep_debt;
+    struct DBVHWide                 dbvh_wide;
+    struct DBVHWideWalk             dbvh_wide_walk;
 
     struct ds_BitSet                shape_dirty_set;        /* the shapes whose proxy box changed since the last broadphase: they query for pairs, then the set is cleared */
     ds_CPool(ds_ProxyQuery)         dirty_shape_query;      /* per shape index: the broadphase's new pairs of the frame */

@@ -478,8 +478,11 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
 
 ds_Array(u32) DBVHWideSubtreesOnWalk(struct arena *mem, struct DBVHWideWalk *walk, const struct DBVHWide *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget)
 {
+    ProfZone;
+
     if (subtree_limit < 4)
     {
+        ProfZoneEnd;
         return (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX };
     }
 
@@ -504,6 +507,7 @@ ds_Array(u32) DBVHWideSubtreesOnWalk(struct arena *mem, struct DBVHWideWalk *wal
         subtrees.length = 1;
         ArenaPopPacked(mem, (mem_arr.len - subtrees.length)*sizeof(u32));
 
+        ProfZoneEnd;
         return subtrees;
     }
 
@@ -581,7 +585,14 @@ ds_Array(u32) DBVHWideSubtreesOnWalk(struct arena *mem, struct DBVHWideWalk *wal
     walk->next = move;
     ArenaPopPacked(mem, (mem_arr.len - subtrees.length)*sizeof(u32));
 
+    ProfZoneEnd;
     return subtrees;
+}
+
+void DBVHWideSubtreeRebuild(struct DBVHWide *bvh, const u32 subtree)
+{
+    ProfZone;
+    ProfZoneEnd;
 }
 
 void DBVHWideValidate(const struct DBVHWide *bvh)

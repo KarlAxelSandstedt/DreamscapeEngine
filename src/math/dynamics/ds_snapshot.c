@@ -2104,9 +2104,11 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		}
 	}
 
-	/* DBVH3 is not in the stream: fill it from the dynamic tree's leaves */
+	/* DBVH3 and DBVHWide are not in the stream: fill them from the dynamic tree's leaves */
 	pipeline->dbvh3 = DBVH3Alloc(NULL, pipeline->shape_pool.length, 512, 1, GROWABLE);
 	pipeline->dbvh3_sweep_debt = 0;
+	pipeline->dbvh_wide = DBVHWideAlloc(NULL, pipeline->shape_pool.length, GROWABLE);
+	pipeline->dbvh_wide_walk = (struct DBVHWideWalk) { 0 };
 	for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
 	{
 		struct ds_Shape *shape = pipeline->shape_pool.buf + i;
@@ -2114,6 +2116,7 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		{
 			const struct BVHNode *leaf = pipeline->bvh[DS_MOTION_DYNAMIC].pool.buf + shape->proxy;
 			shape->proxy_dbvh3 = DBVH3Insert(&pipeline->dbvh3, shape->body, i, shape->pool_flags, 0, &leaf->bbox);
+			shape->proxy_dbvh_wide = DBVHWideInsert(&pipeline->dbvh_wide, shape->body, i, shape->pool_flags, 0, &leaf->bbox);
 		}
 	}
 
