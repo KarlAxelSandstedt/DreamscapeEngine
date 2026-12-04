@@ -17,7 +17,7 @@
 ==========================================================================
 */
 
-#include "ds_collision.h"
+#include "ds_bvh.h"
 
 /* a new node: no parent, no leaves below, every slot empty */
 static u32 DBVHWideNodeAdd(struct DBVHWide *bvh)
