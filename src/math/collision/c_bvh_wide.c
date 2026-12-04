@@ -391,8 +391,7 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
     u32 sc = 0;
 
     /* Root is always allocated and never flagged as a leaf */
-    stack[sc] = DBVH_WIDE_ROOT;
-    sc += 1;
+    u32 at = DBVH_WIDE_ROOT;
 
     const f32w128 min_x = F32W128Broadcast(bbox->min.x);
     const f32w128 min_y = F32W128Broadcast(bbox->min.y);
@@ -401,10 +400,10 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
     const f32w128 max_y = F32W128Broadcast(bbox->max.y);
     const f32w128 max_z = F32W128Broadcast(bbox->max.z);
 
-    while (sc--)
+    for (;;)
     {
-        const struct DBVHWideNode *node = nodes + stack[sc];
-        if (sc + 4 > stack_arr.len)
+        const struct DBVHWideNode *node = nodes + at;
+        if (sc + 3 > stack_arr.len)
         {
             LogString(T_PHYSICS, S_FATAL, "out-of-memory in query stack, increase arena size!");
             FatalCleanupAndExit();
@@ -419,7 +418,8 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
         test = F32W128And(test, F32W128LessEqual(min_z, F32W128Load(node->box.max_z)));
         u32 hit = F32W128SignBitMask(test);
 
-        /* the slots whose box meets bbox, the lowest first */
+        /* the slots whose box meets bbox, the lowest first. Of the nodes among them the last is next, the others are pushed. */
+        u32 next = U32_MAX;
         while (hit)
         {
             const u32 slot = Ctz32(hit);
@@ -428,8 +428,10 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
             const u32 child = node->child[slot];
             if (!(child & DBVH_WIDE_LEAF))
             {
-                stack[sc] = child;
-                sc += 1;
+                /* U32_MAX, no node yet, is written and not pushed */
+                stack[sc] = next;
+                sc += (next != U32_MAX);
+                next = child;
                 continue;
             }
 
@@ -451,6 +453,19 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
             query.buf[query.length] = l->shape;
             query.length += 1;
         }
+
+        if (next == U32_MAX)
+        {
+            if (sc == 0)
+            {
+                break;
+            }
+
+            sc -= 1;
+            next = stack[sc];
+        }
+
+        at = next;
     }
 
     ArenaPopScratch();
