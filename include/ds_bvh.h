@@ -66,7 +66,6 @@ struct DBVHWide
 {
     ds_Pool(DBVHWideLeaf)   leaf;
     ds_CPool(DBVHWideNode)  node;
-    u32                     subtree_limit;
 };
 
 enum DBVHWideMove
@@ -78,14 +77,14 @@ enum DBVHWideMove
     DBVH_WIDE_UP = 4,
 };
 
-struct DBVHWideWalker
+struct DBVHWideWalk
 {
     u64                 path;
     u32                 depth;
     enum DBVHWideMove   next;
 };
 
-struct DBVHWide     DBVHWideAlloc(struct arena *mem, const u32 initial_length, const u32 subtree_limit, const u32 growable);
+struct DBVHWide     DBVHWideAlloc(struct arena *mem, const u32 initial_length, const u32 growable);
 void                DBVHWideFree(struct DBVHWide *bvh);
 void                DBVHWideFlush(struct DBVHWide *bvh);
 void                DBVHWideValidate(const struct DBVHWide *bvh);
@@ -93,7 +92,7 @@ u32                 DBVHWideInsert(struct DBVHWide *bvh, const u32 body, const u
 void                DBVHWideRemove(struct DBVHWide *bvh, const u32 leaf);
 void                DBVHWideReinsertGreedy(struct DBVHWide *bvh, const u32 leaf, const struct aabb *bbox);
 ds_Array(u32)       DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const struct aabb *bbox, const u32 filter, const i32 group, const u32 body, const struct ds_BitSet *dirty, const u32 filter_on_canonical_body_ordering);
-void                DBVHWideRebuildPartial(struct DBVHWideWalker *walker, struct DBVHWide *bvh, const u32 budget);
+void                DBVHWideRebuildPartial(struct DBVHWideWalk *walk, struct DBVHWide *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget);
 
 #ifdef __cplusplus
 }

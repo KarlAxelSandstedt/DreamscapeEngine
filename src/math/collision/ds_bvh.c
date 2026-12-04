@@ -36,15 +36,11 @@ static u32 DBVHWideNodeAdd(struct DBVHWide *bvh)
     return slot.index;
 }
 
-struct DBVHWide DBVHWideAlloc(struct arena *mem, const u32 initial_length, const u32 subtree_limit, const u32 growable)
+struct DBVHWide DBVHWideAlloc(struct arena *mem, const u32 initial_length, const u32 growable)
 {
     ds_Assert(!mem || !growable);
-    ds_Assert(subtree_limit > 0);
     ds_Assert(initial_length > 0 || growable);
-    struct DBVHWide bvh =
-    {
-        .subtree_limit = subtree_limit,
-    };
+    struct DBVHWide bvh = { 0 };
     ds_PoolAlloc(mem, bvh.leaf, initial_length, growable);
     ds_CPoolAlloc(mem, bvh.node, initial_length, growable);
     DBVHWideNodeAdd(&bvh);
@@ -480,17 +476,30 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
     return query;
 }
 
-void DBVHWideRebuildPartial(struct DBVHWideWalker *walker, struct DBVHWide *bvh, const u32 budget)
+void DBVHWideRebuildPartial(struct DBVHWideWalk *walk, struct DBVHWide *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget)
 {
+    if (subtree_limit < 4)
+    {
+        return;
+    }
+
     const struct DBVHWideNode *nodes = bvh->node.buf;
+    if (nodes[DBVH_WIDE_ROOT].count <= subtree_limit)
+    {
+        //TODO rebuild immediately
+        return;
+    }
 
     u32 at = DBVH_WIDE_ROOT;
     u32 depth = 0;
-    while (depth < walker->depth && nodes[at].count > bvh->subtree_limit)
+    enum DBVHWideMove move = walk->next;
+    while (depth < walk->depth)
     {
-        const u32 child = nodes[at].child[(walker->path >> 2*depth) & 3];
-        if (child & DBVH_WIDE_LEAF)
+        const u32 slot = (walk->path >> 2*depth) & 3;
+        const u32 child = nodes[at].child[slot];
+        if ((child & DBVH_WIDE_LEAF) || nodes[child].count <= subtree_limit)
         {
+            move = slot;
             break;
         }
 
@@ -498,55 +507,49 @@ void DBVHWideRebuildPartial(struct DBVHWideWalker *walker, struct DBVHWide *bvh,
         depth += 1;
     }
 
-    u64 path = walker->path;
-    enum DBVHWideMove next = walker->next;
-    u32 work = 0;
-    while (work < budget || depth > 32)
+    const u32 budget = U32Min(leaf_rebuild_budget, nodes[DBVH_WIDE_ROOT].count);
+    u64 path = walk->path;
+    u32 leaves_rebuilt = 0;
+    while (leaves_rebuilt < budget)
     {
-        if (next == DBVH_WIDE_UP)
+        if (move == DBVH_WIDE_UP)
         {
-            work += 1;
             if (at == DBVH_WIDE_ROOT)
             {
-                next = DBVH_WIDE_DOWN_0;
+                move = DBVH_WIDE_DOWN_0;
                 continue;
             }
 
-            next = NodeSlotInParent(nodes + at) + 1;
+            move = NodeSlotInParent(nodes + at) + 1;
             at = nodes[at].parent;
             depth -= 1;
             continue;
         }
 
-        if (nodes[at].count <= bvh->subtree_limit)
-        {
-            /* TODO: dispatch the rebuild of this subtree */
-            work += nodes[at].count;
-            next = DBVH_WIDE_UP;
-            continue;
-        }
-
-        const u32 child = nodes[at].child[next];
+        const u32 child = nodes[at].child[move];
         if (child & DBVH_WIDE_LEAF)
         {
-            next += 1;
+            move += 1;
             continue;
         }
 
-        if (depth < 32)
+        if (nodes[child].count <= subtree_limit || depth + 1 == 32)
         {
-            path = (path & ~((u64) 3 << 2*depth)) | ((u64) next << 2*depth);
+            /* TODO: dispatch the rebuild of this subtree */
+            leaves_rebuilt += nodes[child].count;
+            move += 1;
+            continue;
         }
 
+        path = (path & ~((u64) 3 << 2*depth)) | ((u64) move << 2*depth);
         at = child;
         depth += 1;
-        next = DBVH_WIDE_DOWN_0;
-        work += 1;
+        move = DBVH_WIDE_DOWN_0;
     }
 
-    walker->path = path;
-    walker->depth = depth;
-    walker->next = next;
+    walk->path = path;
+    walk->depth = depth;
+    walk->next = move;
 }
 
 void DBVHWideValidate(const struct DBVHWide *bvh)
