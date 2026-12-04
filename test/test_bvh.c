@@ -1986,6 +1986,161 @@ struct test_Output DBVHWideQueryTest(struct test_Environment *env)
     return output;
 }
 
+/*
+DBVHWideQueryOnGreaterBody for the leaf of shape q with filter against brute force over the leaves, as a set: the
+shapes DBVHWideQuery returns for q's box and group (DBVHWideTestQueryAgrees) that are of a greater body than
+q's, or of another body and not dirty.
+*/
+static u32 DBVHWideTestGreaterBodyAgrees(struct arena *mem, const struct DBVHWide *bvh, const struct BVHTestLeaf *leaf, const u32 *category, const u32 count, const u32 q, const struct ds_BitSet *dirty, const u32 filter)
+{
+    u8 found[BVH_TEST_LEAF_MAX] = { 0 };
+    u32 ok = 1;
+    ArenaPushRecord(mem);
+    const ds_Array(u32) set = DBVHWideQueryOnGreaterBody(mem, bvh, bvh->leaf.buf + leaf[q].node, dirty, filter);
+    for (u32 i = 0; i < set.length; ++i)
+    {
+        if (set.buf[i] >= count || found[set.buf[i]])
+        {
+            fprintf(stderr, "wide greater-body query %u (filter %08x): shape %u out of range or returned twice\n", q, filter, set.buf[i]);
+            ok = 0;
+            break;
+        }
+
+        found[set.buf[i]] = 1;
+    }
+
+    const i32 q_group = DBVH3TestGroup(q);
+    for (u32 i = 0; i < count; ++i)
+    {
+        u32 expected = (leaf[i].node != U32_MAX) && AabbTest(&leaf[q].box, &leaf[i].box);
+        const i32 group = DBVH3TestGroup(i);
+        if (group == q_group && group != 0)
+        {
+            if (group < 0)
+            {
+                expected = 0;
+            }
+        }
+        else if (category[i] & filter)
+        {
+            expected = 0;
+        }
+
+        if (!(leaf[q].body < leaf[i].body || (leaf[q].body != leaf[i].body && !ds_BitSetGet(dirty, i))))
+        {
+            expected = 0;
+        }
+
+        if (expected != found[i])
+        {
+            fprintf(stderr, "wide greater-body query %u (body %u, filter %08x): shape %u (body %u, category %08x, group %d, dirty %u) %s\n",
+                q, leaf[q].body, filter, i, leaf[i].body, category[i], group, (u32) ds_BitSetGet(dirty, i), found[i] ? "returned" : "missing");
+            ok = 0;
+        }
+    }
+    ArenaPopRecord(mem);
+
+    return ok;
+}
+
+/* DBVHWideTestGreaterBodyAgrees for every leaf in the tree and each of the four filters */
+static u32 DBVHWideTestGreaterBodyPass(struct arena *mem, const struct DBVHWide *bvh, const struct BVHTestLeaf *leaf, const u32 *category, const u32 count, const struct ds_BitSet *dirty)
+{
+    const u32 filter_set[4] = { 0, DBVH3_TEST_CATEGORY_A, DBVH3_TEST_CATEGORY_B, DBVH3_TEST_CATEGORY_A | DBVH3_TEST_CATEGORY_B };
+    u32 ok = 1;
+    for (u32 q = 0; q < count; ++q)
+    {
+        if (leaf[q].node == U32_MAX)
+        {
+            continue;
+        }
+
+        for (u32 k = 0; k < 4; ++k)
+        {
+            const u32 agrees = DBVHWideTestGreaterBodyAgrees(mem, bvh, leaf, category, count, q, dirty, filter_set[k]);
+            ok = ok && agrees;
+        }
+    }
+
+    return ok;
+}
+
+/*
+DBVHWideQueryOnGreaterBody against brute force: random leaves of 64 bodies, of no category, A, B or both and of
+groups -2 to 2, about half the shapes dirty. DBVHWideTestGreaterBodyPass holds after the inserts, after every
+leaf got a new box by DBVHWideReinsertGreedy, after every other leaf is removed, after those are inserted again,
+moved, and then with every shape dirty and with none.
+*/
+struct test_Output DBVHWideQueryOnGreaterBodyTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    const u32 category_set[4] = { 0, DBVH3_TEST_CATEGORY_A, DBVH3_TEST_CATEGORY_B, DBVH3_TEST_CATEGORY_A | DBVH3_TEST_CATEGORY_B };
+    struct DBVHWide bvh = DBVHWideAlloc(NULL, 16, 512, GROWABLE);
+    struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
+    u32 category[BVH_TEST_LEAF_MAX];
+    const u32 count = BVH_TEST_LEAF_MAX;
+    struct ds_BitSet dirty = ds_BitSetAlloc(NULL, count, 0, NOT_GROWABLE);
+    for (u32 i = 0; i < count; ++i)
+    {
+        f32 size_max = 0.5f;
+        if (i % 8 == 0)
+        {
+            size_max = 4.0f;
+        }
+
+        leaf[i].box = BVHTestRandomBox(10.0f, size_max);
+        leaf[i].body = (u32) RngU64Range(0, 63);
+        category[i] = category_set[i % 4];
+        leaf[i].node = DBVHWideInsert(&bvh, leaf[i].body, i, category[i], DBVH3TestGroup(i), &leaf[i].box);
+        const u32 bit = (u32) RngU64Range(0, 1);
+        ds_BitSetSet(&dirty, i, bit);
+    }
+    DBVHWideValidate(&bvh);
+    u32 ok = DBVHWideTestGreaterBodyPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+
+    for (u32 k = 0; k < count; ++k)
+    {
+        const u32 i = (k * 37) % count;
+        leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
+        DBVHWideReinsertGreedy(&bvh, leaf[i].node, &leaf[i].box);
+    }
+    DBVHWideValidate(&bvh);
+    ok = ok && DBVHWideTestGreaterBodyPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+
+    for (u32 k = 0; k < count; k += 2)
+    {
+        const u32 i = (k * 37) % count;
+        DBVHWideRemove(&bvh, leaf[i].node);
+        leaf[i].node = U32_MAX;
+    }
+    DBVHWideValidate(&bvh);
+    ok = ok && DBVHWideTestGreaterBodyPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (leaf[i].node == U32_MAX)
+        {
+            leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
+            leaf[i].node = DBVHWideInsert(&bvh, leaf[i].body, i, category[i], DBVH3TestGroup(i), &leaf[i].box);
+        }
+    }
+    DBVHWideValidate(&bvh);
+    ok = ok && DBVHWideTestGreaterBodyPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+
+    ds_BitSetClear(&dirty, 1);
+    ok = ok && DBVHWideTestGreaterBodyPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+
+    ds_BitSetClear(&dirty, 0);
+    ok = ok && DBVHWideTestGreaterBodyPass(env->mem_1, &bvh, leaf, category, count, &dirty);
+
+    ds_BitSetDealloc(&dirty);
+    DBVHWideFree(&bvh);
+    TEST_TRUE(ok);
+
+    return output;
+}
+
 struct test_Output DBVHWidePerfQueryInputsTest(struct test_Environment *env);
 
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
@@ -2003,6 +2158,7 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVHWideInsertRemoveTest,
     DBVHWideReinsertGreedyTest,
     DBVHWideQueryTest,
+    DBVHWideQueryOnGreaterBodyTest,
     DBVHWidePerfQueryInputsTest,
     MeshTest,
     MeshQueryTest,
@@ -2216,6 +2372,8 @@ they began, the tree is what the re-inserts left. One repetition queries with ev
 group 0), in scene order or in a shuffled order. The tester's size is the query count: its cycles/B are cycles
 per query. The checksum is over every (query, shape returned), in any order: the same for every tree.
 DBVH3Query and BVHQuery on trees filled by DBVH3Insert and DBVHInsert stand beside DBVHWideQuery.
+The QueryOnGreaterBody tests query with every leaf of the tree instead, in scene order; every box is its own
+body and every shape is dirty, so a pair of overlapping boxes is returned once, to the smaller body.
 "Nothing met": every query box lifted 1000 m, so a query tests the root's boxes and returns nothing: the cost
 of a query before its walk.
 */
@@ -2240,6 +2398,7 @@ struct DBVHWidePerfQueryInput
     struct aabb         query[DBVH_WIDE_PERF_COUNT];    /* the box of query i */
     u32                 leaf[DBVH_WIDE_PERF_COUNT];     /* the tree's handle of box i */
     u32                 order[DBVH_WIDE_PERF_COUNT];    /* the order the queries run in */
+    struct ds_BitSet    dirty;                          /* every shape */
     u64                 checksum;
     u64                 results;
 };
@@ -2262,6 +2421,7 @@ static void *DBVHWidePerfQueryInit(const enum DBVHWidePerfTree tree, const u32 s
     in->tree = tree;
     in->checksum = 0;
     in->results = 0;
+    in->dirty = ds_BitSetAlloc(NULL, DBVH_WIDE_PERF_COUNT, 1, NOT_GROWABLE);
     DBVHWidePerfSceneBoxes(in->box);
 
     struct rng rng;
@@ -2404,6 +2564,69 @@ static void DBVHWidePerfQueryRunDBVH(void *args)
         const u32 i = in->order[k];
         ArenaPushRecord(&in->mem);
         const ds_Array(u32) set = BVHQuery(&in->mem, &in->dbvh, in->query + i, 0);
+        for (u32 r = 0; r < set.length; ++r)
+        {
+            checksum += ((((u64) i) << 32) | set.buf[r]) * 0x9e3779b97f4a7c15;
+        }
+        results += set.length;
+        ArenaPopRecord(&in->mem);
+    }
+    in->checksum = checksum;
+    in->results = results;
+}
+
+static void DBVHWidePerfGreaterBodyRun(void *args)
+{
+    struct DBVHWidePerfQueryInput *in = args;
+    u64 checksum = 0;
+    u64 results = 0;
+    for (u32 k = 0; k < DBVH_WIDE_PERF_COUNT; ++k)
+    {
+        const u32 i = in->order[k];
+        ArenaPushRecord(&in->mem);
+        const ds_Array(u32) set = DBVHWideQueryOnGreaterBody(&in->mem, &in->wide, in->wide.leaf.buf + in->leaf[i], &in->dirty, 0);
+        for (u32 r = 0; r < set.length; ++r)
+        {
+            checksum += ((((u64) i) << 32) | set.buf[r]) * 0x9e3779b97f4a7c15;
+        }
+        results += set.length;
+        ArenaPopRecord(&in->mem);
+    }
+    in->checksum = checksum;
+    in->results = results;
+}
+
+static void DBVHWidePerfGreaterBodyRunDBVH3(void *args)
+{
+    struct DBVHWidePerfQueryInput *in = args;
+    u64 checksum = 0;
+    u64 results = 0;
+    for (u32 k = 0; k < DBVH_WIDE_PERF_COUNT; ++k)
+    {
+        const u32 i = in->order[k];
+        ArenaPushRecord(&in->mem);
+        const ds_Array(u32) set = DBVH3QueryOnGreaterBody(&in->mem, &in->dbvh3, in->dbvh3.leaf.buf + in->leaf[i], &in->dirty, 0);
+        for (u32 r = 0; r < set.length; ++r)
+        {
+            checksum += ((((u64) i) << 32) | set.buf[r]) * 0x9e3779b97f4a7c15;
+        }
+        results += set.length;
+        ArenaPopRecord(&in->mem);
+    }
+    in->checksum = checksum;
+    in->results = results;
+}
+
+static void DBVHWidePerfGreaterBodyRunDBVH(void *args)
+{
+    struct DBVHWidePerfQueryInput *in = args;
+    u64 checksum = 0;
+    u64 results = 0;
+    for (u32 k = 0; k < DBVH_WIDE_PERF_COUNT; ++k)
+    {
+        const u32 i = in->order[k];
+        ArenaPushRecord(&in->mem);
+        const ds_Array(u32) set = DBVHQueryOnGreaterBody(&in->mem, &in->dbvh, in->dbvh.pool.buf + in->leaf[i], &in->dirty, 0);
         for (u32 r = 0; r < set.length; ++r)
         {
             checksum += ((((u64) i) << 32) | set.buf[r]) * 0x9e3779b97f4a7c15;
@@ -2573,6 +2796,7 @@ static void DBVHWidePerfQueryFree(void *args)
         (f64) levels / (f64) DBVH_WIDE_PERF_COUNT);
 
     ds_Free(stack);
+    ds_BitSetDealloc(&in->dirty);
     ArenaFree(&in->mem);
     ds_Free(in);
 }
@@ -2592,7 +2816,8 @@ static void *DBVHWidePerfQueryInitDBVHNothing(void)     { return DBVHWidePerfQue
 
 /*
 The query tests' inputs, each built, queried once and freed as the performance suite does it: the moved DBVHWide
-trees validate, and every tree returns the same shapes for every query (one checksum, one result count).
+trees validate, and every tree returns the same shapes for every query (one checksum, one result count), with
+the tree's Query and again with its QueryOnGreaterBody.
 */
 struct test_Output DBVHWidePerfQueryInputsTest(struct test_Environment *env)
 {
@@ -2614,6 +2839,8 @@ struct test_Output DBVHWidePerfQueryInputsTest(struct test_Environment *env)
     u32 ok = 1;
     u64 checksum = 0;
     u64 results = 0;
+    u64 greater_checksum = 0;
+    u64 greater_results = 0;
     for (u32 k = 0; k < 9; ++k)
     {
         struct DBVHWidePerfQueryInput *in = init[k]();
@@ -2652,6 +2879,38 @@ struct test_Output DBVHWidePerfQueryInputsTest(struct test_Environment *env)
             ok = 0;
         }
 
+        DBVHWidePerfQueryReset(in);
+        switch (in->tree)
+        {
+            case DBVH_WIDE_PERF_TREE_WIDE:
+            {
+                DBVHWidePerfGreaterBodyRun(in);
+            } break;
+
+            case DBVH_WIDE_PERF_TREE_DBVH3:
+            {
+                DBVHWidePerfGreaterBodyRunDBVH3(in);
+            } break;
+
+            case DBVH_WIDE_PERF_TREE_DBVH:
+            {
+                DBVHWidePerfGreaterBodyRunDBVH(in);
+            } break;
+        }
+
+        if (k == 0)
+        {
+            greater_checksum = in->checksum;
+            greater_results = in->results;
+        }
+
+        if (in->checksum != greater_checksum || in->results != greater_results || 2*greater_results + DBVH_WIDE_PERF_COUNT != results)
+        {
+            fprintf(stderr, "greater-body query input %u: checksum %016llx, %llu results; input 0: %016llx, %llu\n", k,
+                (unsigned long long) in->checksum, (unsigned long long) in->results, (unsigned long long) greater_checksum, (unsigned long long) greater_results);
+            ok = 0;
+        }
+
         DBVHWidePerfQueryFree(in);
     }
     TEST_TRUE(ok);
@@ -2679,6 +2938,14 @@ struct test_PerformanceSerial bvh_serial_test[] =
     { .id = "DBVHWideQuery, nothing met", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfQueryRun, .test_init = &DBVHWidePerfQueryInitNothing, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
     { .id = "DBVH3Query, nothing met", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfQueryRunDBVH3, .test_init = &DBVHWidePerfQueryInitDBVH3Nothing, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
     { .id = "BVHQuery, nothing met", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfQueryRunDBVH, .test_init = &DBVHWidePerfQueryInitDBVHNothing, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVHWideQueryOnGreaterBody, inserted in scene order", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfGreaterBodyRun, .test_init = &DBVHWidePerfQueryInitScene, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVHWideQueryOnGreaterBody, inserted shuffled", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfGreaterBodyRun, .test_init = &DBVHWidePerfQueryInitShuffled, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVHWideQueryOnGreaterBody, inserted in scene order, moved", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfGreaterBodyRun, .test_init = &DBVHWidePerfQueryInitSceneMoved, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVHWideQueryOnGreaterBody, inserted shuffled, moved", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfGreaterBodyRun, .test_init = &DBVHWidePerfQueryInitShuffledMoved, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVH3QueryOnGreaterBody, inserted in scene order", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfGreaterBodyRunDBVH3, .test_init = &DBVHWidePerfQueryInitDBVH3Scene, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVH3QueryOnGreaterBody, inserted shuffled", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfGreaterBodyRunDBVH3, .test_init = &DBVHWidePerfQueryInitDBVH3Shuffled, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVHQueryOnGreaterBody, inserted in scene order", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfGreaterBodyRunDBVH, .test_init = &DBVHWidePerfQueryInitDBVHScene, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVHQueryOnGreaterBody, inserted shuffled", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfGreaterBodyRunDBVH, .test_init = &DBVHWidePerfQueryInitDBVHShuffled, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
 };
 
 struct suite_Performance m_bvh_performance_suite =

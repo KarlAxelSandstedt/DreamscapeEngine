@@ -409,7 +409,6 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
             FatalCleanupAndExit();
         }
 
-        /* AABBWideTest, bbox broadcast ahead. An empty slot's box meets no box. */
         f32w128 test = F32W128LessEqual(F32W128Load(node->box.min_x), max_x);
         test = F32W128And(test, F32W128LessEqual(min_x, F32W128Load(node->box.max_x)));
         test = F32W128And(test, F32W128LessEqual(F32W128Load(node->box.min_y), max_y));
@@ -418,7 +417,6 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
         test = F32W128And(test, F32W128LessEqual(min_z, F32W128Load(node->box.max_z)));
         u32 hit = F32W128SignBitMask(test);
 
-        /* the slots whose box meets bbox, the lowest first. Of the nodes among them the last is next, the others are pushed. */
         u32 next = U32_MAX;
         while (hit)
         {
@@ -428,7 +426,6 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
             const u32 child = node->child[slot];
             if (!(child & DBVH_WIDE_LEAF))
             {
-                /* U32_MAX, no node yet, is written and not pushed */
                 stack[sc] = next;
                 sc += (next != U32_MAX);
                 next = child;
@@ -440,6 +437,114 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
                 ? group > 0
                 : !(l->category & filter);
             if (!accept)
+            {
+                continue;
+            }
+
+            if (query.length == mem_arr.len)
+            {
+                LogString(T_PHYSICS, S_FATAL, "out-of-memory in query set, increase arena size!");
+                FatalCleanupAndExit();
+            }
+
+            query.buf[query.length] = l->shape;
+            query.length += 1;
+        }
+
+        if (next == U32_MAX)
+        {
+            if (sc == 0)
+            {
+                break;
+            }
+
+            sc -= 1;
+            next = stack[sc];
+        }
+
+        at = next;
+    }
+
+    ArenaPopScratch();
+
+    ArenaPopPacked(mem, (mem_arr.len - query.length)*sizeof(u32));
+
+    return query;
+}
+
+ds_Array(u32) DBVHWideQueryOnGreaterBody(struct arena *mem, const struct DBVHWide *bvh, const struct DBVHWideLeaf *leaf, const struct ds_BitSet *dirty, const u32 filter)
+{
+    const struct DBVHWideLeaf *leaves = bvh->leaf.buf;
+    const struct DBVHWideNode *nodes = bvh->node.buf;
+
+    struct memArray mem_arr = ArenaPushAlignedAll(mem, sizeof(u32), sizeof(u32));
+    ds_Array(u32) query =
+    {
+        .buf = mem_arr.addr,
+        .length = 0,
+        .base = U32_MAX,
+    };
+
+    struct arena *tmp = ArenaPushScratch();
+    struct memArray stack_arr = ArenaPushAlignedAll(tmp, sizeof(u32), sizeof(u32));
+    u32 *stack = stack_arr.addr;
+    u32 sc = 0;
+
+    /* Root is always allocated and never flagged as a leaf */
+    u32 at = DBVH_WIDE_ROOT;
+
+    const f32w128 min_x = F32W128Broadcast(leaf->bbox.min.x);
+    const f32w128 min_y = F32W128Broadcast(leaf->bbox.min.y);
+    const f32w128 min_z = F32W128Broadcast(leaf->bbox.min.z);
+    const f32w128 max_x = F32W128Broadcast(leaf->bbox.max.x);
+    const f32w128 max_y = F32W128Broadcast(leaf->bbox.max.y);
+    const f32w128 max_z = F32W128Broadcast(leaf->bbox.max.z);
+
+    const u32 body = leaf->pool_flags;
+    const i32 group = leaf->group;
+    for (;;)
+    {
+        const struct DBVHWideNode *node = nodes + at;
+        if (sc + 3 > stack_arr.len)
+        {
+            LogString(T_PHYSICS, S_FATAL, "out-of-memory in query stack, increase arena size!");
+            FatalCleanupAndExit();
+        }
+
+        f32w128 test = F32W128LessEqual(F32W128Load(node->box.min_x), max_x);
+        test = F32W128And(test, F32W128LessEqual(min_x, F32W128Load(node->box.max_x)));
+        test = F32W128And(test, F32W128LessEqual(F32W128Load(node->box.min_y), max_y));
+        test = F32W128And(test, F32W128LessEqual(min_y, F32W128Load(node->box.max_y)));
+        test = F32W128And(test, F32W128LessEqual(F32W128Load(node->box.min_z), max_z));
+        test = F32W128And(test, F32W128LessEqual(min_z, F32W128Load(node->box.max_z)));
+        u32 hit = F32W128SignBitMask(test);
+
+        u32 next = U32_MAX;
+        while (hit)
+        {
+            const u32 slot = Ctz32(hit);
+            hit &= hit - 1;
+
+            const u32 child = node->child[slot];
+            if (!(child & DBVH_WIDE_LEAF))
+            {
+                stack[sc] = next;
+                sc += (next != U32_MAX);
+                next = child;
+                continue;
+            }
+
+            const struct DBVHWideLeaf *l = leaves + (child & ~DBVH_WIDE_LEAF);
+            const u32 accept = (l->group == group && group != 0)
+                ? group > 0
+                : !(l->category & filter);
+            if (!accept)
+            {
+                continue;
+            }
+
+            const u32 reported = body < l->pool_flags || (body != l->pool_flags && !ds_BitSetGet(dirty, l->shape));
+            if (!reported)
             {
                 continue;
             }
