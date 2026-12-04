@@ -390,16 +390,53 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
     u32 *stack = stack_arr.addr;
     u32 sc = 0;
 
-    /* Root is always allocated and never flagged as a leaf; its slots hold the first boxes to test. */
+    /* Root is always allocated and never flagged as a leaf */
     stack[sc] = DBVH_WIDE_ROOT;
     sc += 1;
 
+    const f32w128 min_x = F32W128Broadcast(bbox->min.x);
+    const f32w128 min_y = F32W128Broadcast(bbox->min.y);
+    const f32w128 min_z = F32W128Broadcast(bbox->min.z);
+    const f32w128 max_x = F32W128Broadcast(bbox->max.x);
+    const f32w128 max_y = F32W128Broadcast(bbox->max.y);
+    const f32w128 max_z = F32W128Broadcast(bbox->max.z);
+
     while (sc--)
     {
-        const u32 at = stack[sc];
-        if (at & DBVH_WIDE_LEAF)
+        const struct DBVHWideNode *node = nodes + stack[sc];
+        if (sc + 4 > stack_arr.len)
         {
-            const struct DBVHWideLeaf *l = leaves + (at & ~DBVH_WIDE_LEAF);
+            LogString(T_PHYSICS, S_FATAL, "out-of-memory in query stack, increase arena size!");
+            FatalCleanupAndExit();
+        }
+
+        /* AABBWideTest, bbox broadcast ahead. An empty slot's box meets no box. */
+        f32w128 test = F32W128LessEqual(F32W128Load(node->box.min_x), max_x);
+        test = F32W128And(test, F32W128LessEqual(min_x, F32W128Load(node->box.max_x)));
+        test = F32W128And(test, F32W128LessEqual(F32W128Load(node->box.min_y), max_y));
+        test = F32W128And(test, F32W128LessEqual(min_y, F32W128Load(node->box.max_y)));
+        test = F32W128And(test, F32W128LessEqual(F32W128Load(node->box.min_z), max_z));
+        test = F32W128And(test, F32W128LessEqual(min_z, F32W128Load(node->box.max_z)));
+        const u32 hit = F32W128SignBitMask(test);
+
+        /* the last slot first: the first slot's node is popped first. */
+        for (u32 k = 0; k < 4; ++k)
+        {
+            const u32 slot = 3 - k;
+            if (!(hit & ((u32) 1 << slot)))
+            {
+                continue;
+            }
+
+            const u32 child = node->child[slot];
+            if (!(child & DBVH_WIDE_LEAF))
+            {
+                stack[sc] = child;
+                sc += 1;
+                continue;
+            }
+
+            const struct DBVHWideLeaf *l = leaves + (child & ~DBVH_WIDE_LEAF);
             const u32 accept = (l->group == group && group != 0)
                 ? group > 0
                 : !(l->category & filter);
@@ -416,27 +453,6 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
 
             query.buf[query.length] = l->shape;
             query.length += 1;
-        }
-        else
-        {
-            /* room for the four children before any is pushed */
-            if (sc + 4 > stack_arr.len)
-            {
-                LogString(T_PHYSICS, S_FATAL, "out-of-memory in query stack, increase arena size!");
-                FatalCleanupAndExit();
-            }
-
-            /* the last slot first: the first one is visited first. An empty slot's box meets no box. */
-            const u32 hit = AABBWideTest(&nodes[at].box, bbox);
-            for (u32 k = 0; k < 4; ++k)
-            {
-                const u32 slot = 3 - k;
-                if (hit & ((u32) 1 << slot))
-                {
-                    stack[sc] = nodes[at].child[slot];
-                    sc += 1;
-                }
-            }
         }
     }
 
