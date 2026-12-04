@@ -433,18 +433,18 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
             }
 
             const struct DBVHWideLeaf *l = leaves + (child & ~DBVH_WIDE_LEAF);
-            const u32 accept = (l->group == group && group != 0)
+            const u32 accept_filter = (l->group == group && group != 0)
                 ? group > 0
                 : !(l->category & filter);
-            if (!accept)
+            if (!accept_filter)
             {
                 continue;
             }
 
-            const u32 reported = !filter_on_canonical_body_ordering
+            const u32 accept_order = !filter_on_canonical_body_ordering
                 || body < l->pool_flags
                 || (body != l->pool_flags && !ds_BitSetGet(dirty, l->shape));
-            if (!reported)
+            if (!accept_order)
             {
                 continue;
             }
@@ -478,6 +478,75 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
     ArenaPopPacked(mem, (mem_arr.len - query.length)*sizeof(u32));
 
     return query;
+}
+
+void DBVHWideRebuildPartial(struct DBVHWideWalker *walker, struct DBVHWide *bvh, const u32 budget)
+{
+    const struct DBVHWideNode *nodes = bvh->node.buf;
+
+    u32 at = DBVH_WIDE_ROOT;
+    u32 depth = 0;
+    while (depth < walker->depth && nodes[at].count > bvh->subtree_limit)
+    {
+        const u32 child = nodes[at].child[(walker->path >> 2*depth) & 3];
+        if (child & DBVH_WIDE_LEAF)
+        {
+            break;
+        }
+
+        at = child;
+        depth += 1;
+    }
+
+    u64 path = walker->path;
+    enum DBVHWideMove next = walker->next;
+    u32 work = 0;
+    while (work < budget || depth > 32)
+    {
+        if (next == DBVH_WIDE_UP)
+        {
+            work += 1;
+            if (at == DBVH_WIDE_ROOT)
+            {
+                next = DBVH_WIDE_DOWN_0;
+                continue;
+            }
+
+            next = NodeSlotInParent(nodes + at) + 1;
+            at = nodes[at].parent;
+            depth -= 1;
+            continue;
+        }
+
+        if (nodes[at].count <= bvh->subtree_limit)
+        {
+            /* TODO: dispatch the rebuild of this subtree */
+            work += nodes[at].count;
+            next = DBVH_WIDE_UP;
+            continue;
+        }
+
+        const u32 child = nodes[at].child[next];
+        if (child & DBVH_WIDE_LEAF)
+        {
+            next += 1;
+            continue;
+        }
+
+        if (depth < 32)
+        {
+            path = (path & ~((u64) 3 << 2*depth)) | ((u64) next << 2*depth);
+        }
+
+        at = child;
+        depth += 1;
+        next = DBVH_WIDE_DOWN_0;
+        work += 1;
+    }
+
+    walker->path = path;
+    walker->depth = depth;
+    walker->next = next;
 }
 
 void DBVHWideValidate(const struct DBVHWide *bvh)

@@ -2142,6 +2142,220 @@ struct test_Output DBVHWideQueryOnGreaterBodyTest(struct test_Environment *env)
     return output;
 }
 
+/* the node the walker stands at, its path followed from the root; U32_MAX if a step of the path is no node */
+static u32 DBVHWideTestWalkerNode(const struct DBVHWide *bvh, const struct DBVHWideWalker *walker)
+{
+    u32 at = DBVH_WIDE_ROOT;
+    for (u32 depth = 0; depth < walker->depth; ++depth)
+    {
+        const u32 child = bvh->node.buf[at].child[(walker->path >> 2*depth) & 3];
+        if (child & DBVH_WIDE_LEAF)
+        {
+            return U32_MAX;
+        }
+
+        at = child;
+    }
+
+    return at;
+}
+
+/*
+The subtrees below node at (at depth), slot 0's first: the nodes that hold at most subtree_limit leaves under
+nodes that hold more, and at itself if it holds at most the limit. Those at most 32 levels deep, what a walker's
+path can hold, are appended to subtree[count ...]; returns the new count. deepest: the deepest subtree's depth.
+*/
+static u32 DBVHWideTestSubtrees(u32 *subtree, u32 *deepest, const struct DBVHWide *bvh, const u32 at, const u32 depth, u32 count)
+{
+    const struct DBVHWideNode *node = bvh->node.buf + at;
+    if (node->count <= bvh->subtree_limit)
+    {
+        *deepest = U32Max(*deepest, depth);
+        if (depth <= 32)
+        {
+            subtree[count] = at;
+            count += 1;
+        }
+
+        return count;
+    }
+
+    for (u32 s = 0; s < 4; ++s)
+    {
+        if (!(node->child[s] & DBVH_WIDE_LEAF))
+        {
+            count = DBVHWideTestSubtrees(subtree, deepest, bvh, node->child[s], depth + 1, count);
+        }
+    }
+
+    return count;
+}
+
+/*
+DBVHWideRebuildPartial a step at a time (budget 1) until the walker is back at the root about to go down slot 0,
+at most step_max steps. After every step the walker stands at a node at most 32 levels deep. With check set,
+the subtrees it stood at after passing them (next up) are DBVHWideTestSubtrees, in that order, each once.
+*/
+static u32 DBVHWideTestWalkToRoot(struct DBVHWideWalker *walker, struct DBVHWide *bvh, const u32 step_max, const u32 check)
+{
+    u32 subtree[2*BVH_TEST_LEAF_MAX];
+    u32 deepest = 0;
+    const u32 subtree_count = DBVHWideTestSubtrees(subtree, &deepest, bvh, DBVH_WIDE_ROOT, 0, 0);
+    u32 seen = 0;
+    for (u32 step = 0; step < step_max; ++step)
+    {
+        DBVHWideRebuildPartial(walker, bvh, 1);
+        const u32 at = DBVHWideTestWalkerNode(bvh, walker);
+        if (at == U32_MAX || walker->depth > 32)
+        {
+            fprintf(stderr, "walker step %u: path %016llx, depth %u leads to no node\n", step, (unsigned long long) walker->path, walker->depth);
+            return 0;
+        }
+
+        if (walker->next == DBVH_WIDE_UP && bvh->node.buf[at].count <= bvh->subtree_limit)
+        {
+            if (check && (seen == subtree_count || subtree[seen] != at))
+            {
+                fprintf(stderr, "walker step %u: subtree %u passed, expected number %u of %u\n", step, at, seen, subtree_count);
+                return 0;
+            }
+
+            seen += 1;
+        }
+
+        if (walker->depth == 0 && walker->next == DBVH_WIDE_DOWN_0)
+        {
+            if (check && seen != subtree_count)
+            {
+                fprintf(stderr, "walker: %u subtrees passed, expected %u\n", seen, subtree_count);
+                return 0;
+            }
+
+            return 1;
+        }
+    }
+
+    fprintf(stderr, "walker: not back at the root after %u steps\n", step_max);
+
+    return 0;
+}
+
+/*
+DBVHWideRebuildPartial's walk (its subtree rebuild is not written yet), DBVHWideTestWalkToRoot on:
+    1. the empty tree: a call returns with the walker at the root;
+    2. random leaves, subtree_limit 8: two walks of the tree in a row pass every subtree once, slot 0's first;
+       one call with a large budget leaves a walker that stands at a node;
+    3. a walker stopped in the middle of a walk, then half of the leaves removed and inserted again elsewhere:
+       the walk gets back to the root, and the next walk passes every subtree of the new tree once, in order;
+    4. nested boxes, subtree_limit 2: a tree with two subtrees under the root and one more than 32 levels
+       deep; two walks get back to the root and pass the two once, in order.
+*/
+struct test_Output DBVHWideRebuildPartialTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    const u32 count = BVH_TEST_LEAF_MAX;
+    const u32 step_max = 16*BVH_TEST_LEAF_MAX;
+    struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
+    struct DBVHWideWalker walker = { 0 };
+
+    struct DBVHWide bvh = DBVHWideAlloc(NULL, 16, 8, GROWABLE);
+    DBVHWideRebuildPartial(&walker, &bvh, 100);
+    u32 ok = (walker.depth == 0 && walker.next == DBVH_WIDE_DOWN_0);
+    if (!ok)
+    {
+        fprintf(stderr, "walker on the empty tree: depth %u, next %u\n", walker.depth, (u32) walker.next);
+    }
+
+    for (u32 i = 0; i < count; ++i)
+    {
+        leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
+        leaf[i].node = DBVHWideInsert(&bvh, i, i, 0, 0, &leaf[i].box);
+    }
+    DBVHWideValidate(&bvh);
+    ok = ok && DBVHWideTestWalkToRoot(&walker, &bvh, step_max, 1);
+    ok = ok && DBVHWideTestWalkToRoot(&walker, &bvh, step_max, 1);
+
+    struct DBVHWideWalker far = { 0 };
+    DBVHWideRebuildPartial(&far, &bvh, 3*count + 7);
+    if (far.depth > 32 || DBVHWideTestWalkerNode(&bvh, &far) == U32_MAX)
+    {
+        fprintf(stderr, "walker after one long call: path %016llx, depth %u leads to no node\n", (unsigned long long) far.path, far.depth);
+        ok = 0;
+    }
+
+    for (u32 round = 0; round < 8; ++round)
+    {
+        for (u32 step = 0; step < 5 + 9*round; ++step)
+        {
+            DBVHWideRebuildPartial(&walker, &bvh, 1);
+        }
+
+        for (u32 k = round % 2; k < count; k += 2)
+        {
+            DBVHWideRemove(&bvh, leaf[k].node);
+        }
+
+        for (u32 k = round % 2; k < count; k += 2)
+        {
+            leaf[k].box = BVHTestRandomBox(10.0f, 1.0f);
+            leaf[k].node = DBVHWideInsert(&bvh, k, k, 0, 0, &leaf[k].box);
+        }
+        DBVHWideValidate(&bvh);
+        ok = ok && DBVHWideTestWalkToRoot(&walker, &bvh, step_max, 0);
+        ok = ok && DBVHWideTestWalkToRoot(&walker, &bvh, step_max, 1);
+    }
+    DBVHWideFree(&bvh);
+
+    /*
+    Box 0 and three small far boxes fill the root; 250 boxes, each inside the one before, then go down slot 0,
+    three to a node, and leave two leaves in the last node; a second box beside two of the far ones makes two
+    nodes of two leaves under the root.
+    */
+    struct DBVHWide deep = DBVHWideAlloc(NULL, 16, 2, GROWABLE);
+    const v3 far_center[3] = { V3(1000.0f, 0.0f, 0.0f), V3(0.0f, 1000.0f, 0.0f), V3(0.0f, 0.0f, 1000.0f) };
+    u32 shape = 0;
+    for (u32 i = 0; i < 251; ++i)
+    {
+        const f32 half = 100.0f - 0.25f * (f32) i;
+        const struct aabb box = { .min = V3(-half, -half, -half), .max = V3(half, half, half) };
+        DBVHWideInsert(&deep, shape, shape, 0, 0, &box);
+        shape += 1;
+        for (u32 k = 0; i == 0 && k < 3; ++k)
+        {
+            const struct aabb small = { .min = V3Sub(far_center[k], V3(0.1f, 0.1f, 0.1f)), .max = V3Add(far_center[k], V3(0.1f, 0.1f, 0.1f)) };
+            DBVHWideInsert(&deep, shape, shape, 0, 0, &small);
+            shape += 1;
+        }
+    }
+
+    for (u32 k = 0; k < 2; ++k)
+    {
+        const struct aabb beside = { .min = V3Add(far_center[k], V3(0.4f, 0.4f, 0.4f)), .max = V3Add(far_center[k], V3(0.6f, 0.6f, 0.6f)) };
+        DBVHWideInsert(&deep, shape, shape, 0, 0, &beside);
+        shape += 1;
+    }
+    DBVHWideValidate(&deep);
+
+    u32 subtree[2*BVH_TEST_LEAF_MAX];
+    u32 deepest = 0;
+    const u32 near_count = DBVHWideTestSubtrees(subtree, &deepest, &deep, DBVH_WIDE_ROOT, 0, 0);
+    if (deepest <= 32 || near_count != 2)
+    {
+        fprintf(stderr, "walker: the nested tree has %u subtrees within 32 levels and its deepest at level %u, expected 2 and more than 32\n", near_count, deepest);
+        ok = 0;
+    }
+
+    walker = (struct DBVHWideWalker) { 0 };
+    ok = ok && DBVHWideTestWalkToRoot(&walker, &deep, step_max, 1);
+    ok = ok && DBVHWideTestWalkToRoot(&walker, &deep, step_max, 1);
+    DBVHWideFree(&deep);
+
+    TEST_TRUE(ok);
+
+    return output;
+}
+
 struct test_Output DBVHWidePerfQueryInputsTest(struct test_Environment *env);
 
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
@@ -2160,6 +2374,7 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVHWideReinsertGreedyTest,
     DBVHWideQueryTest,
     DBVHWideQueryOnGreaterBodyTest,
+    DBVHWideRebuildPartialTest,
     DBVHWidePerfQueryInputsTest,
     MeshTest,
     MeshQueryTest,
