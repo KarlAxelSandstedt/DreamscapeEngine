@@ -476,18 +476,35 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
     return query;
 }
 
-void DBVHWideRebuildPartial(struct DBVHWideWalk *walk, struct DBVHWide *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget)
+ds_Array(u32) DBVHWideSubtreesOnWalk(struct arena *mem, struct DBVHWideWalk *walk, const struct DBVHWide *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget)
 {
     if (subtree_limit < 4)
     {
-        return;
+        return (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX };
     }
+
+    struct memArray mem_arr = ArenaPushAlignedAll(mem, sizeof(u32), sizeof(u32));
+    ds_Array(u32) subtrees =
+    {
+        .buf = mem_arr.addr,
+        .length = 0,
+        .base = U32_MAX,
+    };
 
     const struct DBVHWideNode *nodes = bvh->node.buf;
     if (nodes[DBVH_WIDE_ROOT].count <= subtree_limit)
     {
-        //TODO rebuild immediately
-        return;
+        if (mem_arr.len == 0)
+        {
+            LogString(T_PHYSICS, S_FATAL, "out-of-memory in subtree set, increase arena size!");
+            FatalCleanupAndExit();
+        }
+
+        subtrees.buf[0] = DBVH_WIDE_ROOT;
+        subtrees.length = 1;
+        ArenaPopPacked(mem, (mem_arr.len - subtrees.length)*sizeof(u32));
+
+        return subtrees;
     }
 
     u32 at = DBVH_WIDE_ROOT;
@@ -535,7 +552,19 @@ void DBVHWideRebuildPartial(struct DBVHWideWalk *walk, struct DBVHWide *bvh, con
 
         if (nodes[child].count <= subtree_limit || depth + 1 == 32)
         {
-            /* TODO: dispatch the rebuild of this subtree */
+            if (subtrees.length && child == subtrees.buf[0])
+            {
+                break;
+            }
+
+            if (subtrees.length == mem_arr.len)
+            {
+                LogString(T_PHYSICS, S_FATAL, "out-of-memory in subtree set, increase arena size!");
+                FatalCleanupAndExit();
+            }
+
+            subtrees.buf[subtrees.length] = child;
+            subtrees.length += 1;
             leaves_rebuilt += nodes[child].count;
             move += 1;
             continue;
@@ -550,6 +579,9 @@ void DBVHWideRebuildPartial(struct DBVHWideWalk *walk, struct DBVHWide *bvh, con
     walk->path = path;
     walk->depth = depth;
     walk->next = move;
+    ArenaPopPacked(mem, (mem_arr.len - subtrees.length)*sizeof(u32));
+
+    return subtrees;
 }
 
 void DBVHWideValidate(const struct DBVHWide *bvh)
