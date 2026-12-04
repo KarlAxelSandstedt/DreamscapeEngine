@@ -93,6 +93,8 @@ struct ds_RuntimeConfig
     u32             thread_scratch_count;   /* per-thread scratch arena count                           */
     u32             headless;               /* 1: don't start graphics (rule 5)                         */
     u64             dynamics_worker_framesize; /* per dynamics worker: the pipeline's double-buffered frame arenas, bytes */
+    u32             dynamics_subtree_limit; /* the proxy tree's partial rebuild: the leaves a subtree holds at most; at least 4 */
+    u32             dynamics_leaf_rebuild_budget; /* the proxy tree's partial rebuild: the least number of leaves rebuilt per tick */
     u64             server_framesize;       /* the server's frame arena: the arrivals and the ticks' scratch memory, bytes */
     u64             vm_commit_chunk_size;   /* VMCommit commits in chunks of this many bytes (rounded up to a power of two
                                                of at least the VM granularity)                                            */

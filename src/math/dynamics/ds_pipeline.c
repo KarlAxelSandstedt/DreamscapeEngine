@@ -1583,7 +1583,7 @@ u32 ds_RebuildJobPhaseDispatch(const ds_JobId job_id)
     return U32_MAX;
 }
 
-static void SubtreesRebuild(struct ds_Dynamics *pipeline, struct DBVHWide *bvh, struct DBVHWideWalk *walk, const u32 subtree_limit, const u32 leaf_rebuild_budget)
+static void RebuildSubtrees(struct ds_Dynamics *pipeline, struct DBVHWide *bvh, struct DBVHWideWalk *walk, const u32 subtree_limit, const u32 leaf_rebuild_budget)
 {
     struct ds_RebuildJobPhase *rebuild_phase = pipeline->runtime.rebuild_phase;
     {
@@ -2084,8 +2084,7 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         const u64 ns_partial_end = ds_TimeNs();
         ArenaPopRecord(pipeline->runtime.mem_tick);
 
-        //TODO: hardcoded subtree limit and leaf budget
-        SubtreesRebuild(pipeline, &pipeline->dbvh_wide, &pipeline->dbvh_wide_walk, 512, 1024);
+        RebuildSubtrees(pipeline, &pipeline->dbvh_wide, &pipeline->dbvh_wide_walk, g_config->dynamics_subtree_limit, g_config->dynamics_leaf_rebuild_budget);
 
         /* a tree's area: the boxes of its internal nodes, summed */
         const struct BVH *dbvh = pipeline->bvh + DS_MOTION_DYNAMIC;
