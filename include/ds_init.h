@@ -101,6 +101,7 @@ struct ds_RuntimeConfig
     u64             vm_size_manifold_allocator; /* address space reserved for the manifold slab, bytes (rounded up to
                                                    the VM granularity)                                                   */
     u64             vm_size_tri_cache_allocator; /* the same for the triangle cache slab                                 */
+    u64             vm_size_dbvh_node_allocator; /* the same for the proxy tree's node slab                              */
 };
 
 /* The config ds_Init ran with, defaults resolved (thread_count >= 1, rng_seed nonzero). NULL outside ds_Init..ds_Shutdown. */

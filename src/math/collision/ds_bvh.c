@@ -22,7 +22,7 @@
 /* a new node: no parent, no leaves below, every slot empty */
 static u32 DBVHWideNodeAdd(struct DBVHWide *bvh)
 {
-    const struct slot slot = ds_CPoolPush(bvh->node);
+    const struct slot slot = ds_TPoolAdd(bvh->node);
     struct DBVHWideNode *node = bvh->node.buf + slot.index;
     for (u32 s = 0; s < 4; ++s)
     {
@@ -36,13 +36,18 @@ static u32 DBVHWideNodeAdd(struct DBVHWide *bvh)
     return slot.index;
 }
 
-struct DBVHWide DBVHWideAlloc(struct arena *mem, const u32 initial_length, const u32 growable)
+struct DBVHWide DBVHWideAlloc(struct arena *mem, const u32 initial_length, const u32 node_length, const u32 thread_count, const u32 growable)
 {
     ds_Assert(!mem || !growable);
     ds_Assert(initial_length > 0 || growable);
     struct DBVHWide bvh = { 0 };
     ds_PoolAlloc(mem, bvh.leaf, initial_length, growable);
-    ds_CPoolAlloc(mem, bvh.node, initial_length, growable);
+    if (!ds_TPoolAlloc(mem, bvh.node, node_length, thread_count))
+    {
+        LogString(T_PHYSICS, S_FATAL, "out-of-memory in the proxy tree's node slab");
+        FatalCleanupAndExit();
+    }
+
     DBVHWideNodeAdd(&bvh);
 
     return bvh;
@@ -50,14 +55,14 @@ struct DBVHWide DBVHWideAlloc(struct arena *mem, const u32 initial_length, const
 
 void DBVHWideFree(struct DBVHWide *bvh)
 {
-    ds_CPoolDealloc(bvh->node);
+    ds_TPoolDealloc(bvh->node);
     ds_PoolDealloc(bvh->leaf);
 }
 
 void DBVHWideFlush(struct DBVHWide *bvh)
 {
     ds_PoolFlush(bvh->leaf);
-    ds_CPoolFlush(bvh->node);
+    ds_TPoolFlush(bvh->node);
     DBVHWideNodeAdd(bvh);
 }
 
@@ -100,7 +105,7 @@ static ds_ForceInline u32 DBVHWideInsertAt(struct DBVHWide *bvh, const u32 leaf,
         if ((slot = NodeNextUnallocatedSlot(node)) < 4)
         {
             node->flags |= (u32) 1 << slot;
-            node->child[slot] = DBVH_WIDE_LEAF | leaf;
+            node->child[slot] = DBVH_WIDE_LEAF_MAX_COUNT | leaf;
             AABBWideSet(&node->box, slot, bbox);
             bvh->leaf.buf[leaf].parent = at;
             bvh->leaf.buf[leaf].flags = slot << DBVH_WIDE_PARENT_SLOT_SHIFT;
@@ -127,23 +132,22 @@ static ds_ForceInline u32 DBVHWideInsertAt(struct DBVHWide *bvh, const u32 leaf,
         const struct aabb grown = BboxUnion(AABBWideGet(&node->box, slot), *bbox);
         AABBWideSet(&node->box, slot, &grown);
     }
-    while (!(path & DBVH_WIDE_LEAF));
+    while (!(path & DBVH_WIDE_LEAF_MAX_COUNT));
 
     /* No open slot on path to bottom, expand leaf slot */
     const u32 parent = DBVHWideNodeAdd(bvh);
-    nodes = bvh->node.buf;
     nodes[at].child[slot] = parent;
 
     nodes[parent].parent = at;
     nodes[parent].count = 2;
     nodes[parent].flags = 0x3 | (slot << DBVH_WIDE_PARENT_SLOT_SHIFT);
     nodes[parent].child[0] = path;
-    nodes[parent].child[1] = DBVH_WIDE_LEAF | leaf;
-    AABBWideSet(&nodes[parent].box, 0, &bvh->leaf.buf[path & ~DBVH_WIDE_LEAF].bbox);
+    nodes[parent].child[1] = DBVH_WIDE_LEAF_MAX_COUNT | leaf;
+    AABBWideSet(&nodes[parent].box, 0, &bvh->leaf.buf[path & ~DBVH_WIDE_LEAF_MAX_COUNT].bbox);
     AABBWideSet(&nodes[parent].box, 1, bbox);
 
-    bvh->leaf.buf[path & ~DBVH_WIDE_LEAF].parent = parent;
-    bvh->leaf.buf[path & ~DBVH_WIDE_LEAF].flags = 0 << DBVH_WIDE_PARENT_SLOT_SHIFT;
+    bvh->leaf.buf[path & ~DBVH_WIDE_LEAF_MAX_COUNT].parent = parent;
+    bvh->leaf.buf[path & ~DBVH_WIDE_LEAF_MAX_COUNT].flags = 0 << DBVH_WIDE_PARENT_SLOT_SHIFT;
     bvh->leaf.buf[leaf].parent = parent;
     bvh->leaf.buf[leaf].flags = 1 << DBVH_WIDE_PARENT_SLOT_SHIFT;
 
@@ -167,46 +171,9 @@ u32 DBVHWideInsert(struct DBVHWide *bvh, const u32 body, const u32 shape, const 
     return DBVHWideInsertAt(bvh, leaf.index, DBVH_WIDE_ROOT);
 }
 
-/* free node index, which nothing links to any more: the pool's last node moves into its place, its links follow it */
-static void DBVHWideNodeRemove(struct DBVHWide *bvh, const u32 index)
-{
-    ds_Assert(index != DBVH_WIDE_ROOT);
-    const u32 last = bvh->node.count - 1;
-    ds_CPoolRemoveAndSwap(bvh->node, index);
-    if (index == last)
-    {
-        return;
-    }
-
-    struct DBVHWideNode *nodes = bvh->node.buf;
-    struct DBVHWideNode *moved = nodes + index;
-    struct DBVHWideNode *parent = nodes + moved->parent;
-    const u32 slot = NodeSlotInParent(moved);
-    ds_Assert(parent->child[slot] == last);
-    parent->child[slot] = index;
-
-    for (u32 s = 0; s < 4; ++s)
-    {
-        const u32 child = moved->child[s];
-        if (child == U32_MAX)
-        {
-            continue;
-        }
-
-        if (child & DBVH_WIDE_LEAF)
-        {
-            bvh->leaf.buf[child & ~DBVH_WIDE_LEAF].parent = index;
-        }
-        else
-        {
-            nodes[child].parent = index;
-        }
-    }
-}
-
 /*
 Node at, not the root, holds a single child after losing a leaf: the child takes at's slot in at's parent, the
-parent holds one leaf less, and at is freed. Returns the parent's index, which the free may have changed.
+parent holds one leaf less, and at is freed. Returns the parent's index.
 */
 static ds_ForceInline u32 DBVHWideNodeCollapseAndDecrement(struct DBVHWide *bvh, const u32 at)
 {
@@ -222,10 +189,10 @@ static ds_ForceInline u32 DBVHWideNodeCollapseAndDecrement(struct DBVHWide *bvh,
     gnode->child[new_child_slot] = child;
     gnode->count -= 1;
     AABBWideSet(&gnode->box, new_child_slot, &box);
-    if (child & DBVH_WIDE_LEAF)
+    if (child & DBVH_WIDE_LEAF_MAX_COUNT)
     {
-        bvh->leaf.buf[child & ~DBVH_WIDE_LEAF].parent = grandparent;
-        bvh->leaf.buf[child & ~DBVH_WIDE_LEAF].flags = new_child_slot << DBVH_WIDE_PARENT_SLOT_SHIFT;
+        bvh->leaf.buf[child & ~DBVH_WIDE_LEAF_MAX_COUNT].parent = grandparent;
+        bvh->leaf.buf[child & ~DBVH_WIDE_LEAF_MAX_COUNT].flags = new_child_slot << DBVH_WIDE_PARENT_SLOT_SHIFT;
     }
     else
     {
@@ -233,13 +200,8 @@ static ds_ForceInline u32 DBVHWideNodeCollapseAndDecrement(struct DBVHWide *bvh,
         nodes[child].flags = (nodes[child].flags & ~DBVH_WIDE_PARENT_SLOT_MASK) | (new_child_slot << DBVH_WIDE_PARENT_SLOT_SHIFT);
     }
 
-    /* freeing at moves the pool's last node into its index: if that is the grandparent, it is at now */
-    const u32 moved = bvh->node.count - 1;
-    DBVHWideNodeRemove(bvh, at);
-    if (grandparent == moved)
-    {
-        return at;
-    }
+    ds_Assert(at != DBVH_WIDE_ROOT);
+    ds_TPoolRemove(bvh->node, at);
 
     return grandparent;
 }
@@ -275,7 +237,7 @@ void DBVHWideRemove(struct DBVHWide *bvh, const u32 leaf)
     struct DBVHWideNode *node = nodes + at;
 
     const u32 slot = LeafSlotInParent(bvh->leaf.buf + leaf);
-    ds_Assert(node->child[slot] == (DBVH_WIDE_LEAF | leaf));
+    ds_Assert(node->child[slot] == (DBVH_WIDE_LEAF_MAX_COUNT | leaf));
     const struct aabb safe = bvh->leaf.buf[leaf].bbox;
     node->child[slot] = U32_MAX;
     node->flags &= ~((u32) 1 << slot);
@@ -322,7 +284,7 @@ void DBVHWideReinsertGreedy(struct DBVHWide *bvh, const u32 leaf, const struct a
     struct DBVHWideNode *node = nodes + at;
 
     const u32 slot = LeafSlotInParent(bvh->leaf.buf + leaf);
-    ds_Assert(node->child[slot] == (DBVH_WIDE_LEAF | leaf));
+    ds_Assert(node->child[slot] == (DBVH_WIDE_LEAF_MAX_COUNT | leaf));
     const struct aabb sweep = BboxUnion(bvh->leaf.buf[leaf].bbox, *bbox);
     bvh->leaf.buf[leaf].bbox = *bbox;
 
@@ -420,7 +382,7 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
             hit &= hit - 1;
 
             const u32 child = node->child[slot];
-            if (!(child & DBVH_WIDE_LEAF))
+            if (!(child & DBVH_WIDE_LEAF_MAX_COUNT))
             {
                 stack[sc] = next;
                 sc += (next != U32_MAX);
@@ -428,7 +390,7 @@ ds_Array(u32) DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const
                 continue;
             }
 
-            const struct DBVHWideLeaf *l = leaves + (child & ~DBVH_WIDE_LEAF);
+            const struct DBVHWideLeaf *l = leaves + (child & ~DBVH_WIDE_LEAF_MAX_COUNT);
             const u32 accept_filter = (l->group == group && group != 0)
                 ? group > 0
                 : !(l->category & filter);
@@ -518,7 +480,7 @@ ds_Array(u32) DBVHWideSubtreesOnWalk(struct arena *mem, struct DBVHWideWalk *wal
     {
         const u32 slot = (walk->path >> 2*depth) & 3;
         const u32 child = nodes[at].child[slot];
-        if ((child & DBVH_WIDE_LEAF) || nodes[child].count <= subtree_limit)
+        if ((child & DBVH_WIDE_LEAF_MAX_COUNT) || nodes[child].count <= subtree_limit)
         {
             move = slot;
             break;
@@ -548,7 +510,7 @@ ds_Array(u32) DBVHWideSubtreesOnWalk(struct arena *mem, struct DBVHWideWalk *wal
         }
 
         const u32 child = nodes[at].child[move];
-        if (child & DBVH_WIDE_LEAF)
+        if (child & DBVH_WIDE_LEAF_MAX_COUNT)
         {
             move += 1;
             continue;
@@ -748,14 +710,14 @@ void DBVHWideSubtreeRebuild(struct DBVHWide *bvh, const u32 subtree)
         {
             const u32 child = nodes[at].child[Ctz32(allocated)];
             allocated &= allocated - 1;
-            if (!(child & DBVH_WIDE_LEAF))
+            if (!(child & DBVH_WIDE_LEAF_MAX_COUNT))
             {
                 stack[sc] = child;
                 sc += 1;
                 continue;
             }
 
-            const u32 index = child & ~DBVH_WIDE_LEAF;
+            const u32 index = child & ~DBVH_WIDE_LEAF_MAX_COUNT;
             buffer[0][leaf_count] = (struct DBVHWideRebuildLeaf)
             {
                 .min = leaves[index].bbox.min,
@@ -934,18 +896,19 @@ void DBVHWideValidate(const struct DBVHWide *bvh)
 {
     const struct DBVHWideLeaf *leaves = bvh->leaf.buf;
     const struct DBVHWideNode *nodes = bvh->node.buf;
-    ds_Assert(bvh->node.count >= 1 && nodes[DBVH_WIDE_ROOT].parent == U32_MAX);
+    const u32 node_count_max = bvh->node.shared.a_count_max;
+    ds_Assert(node_count_max >= 1 && nodes[DBVH_WIDE_ROOT].parent == U32_MAX);
 
     /* depth first through the links: prev is at's parent on the way down, the child just left on the way up */
     u32 leaf_count = 0;
     u32 node_count = 0;
     u32 prev = U32_MAX;
     u32 at = DBVH_WIDE_ROOT;
-    for (u32 step = 0; at != U32_MAX && step < 3*(bvh->leaf.count + bvh->node.count); ++step)
+    for (u32 step = 0; at != U32_MAX && step < 3*(bvh->leaf.count + node_count_max); ++step)
     {
-        if (at & DBVH_WIDE_LEAF)
+        if (at & DBVH_WIDE_LEAF_MAX_COUNT)
         {
-            const u32 index = at & ~DBVH_WIDE_LEAF;
+            const u32 index = at & ~DBVH_WIDE_LEAF_MAX_COUNT;
             ds_Assert(index < bvh->leaf.count_max && ds_PoolSlotAllocated(leaves + index));
             ds_Assert(leaves[index].parent == prev);
             ds_Assert(nodes[prev].child[LeafSlotInParent(leaves + index)] == at);
@@ -955,7 +918,7 @@ void DBVHWideValidate(const struct DBVHWide *bvh)
             continue;
         }
 
-        ds_Assert(at < bvh->node.count);
+        ds_Assert(at < node_count_max);
         const struct DBVHWideNode *node = nodes + at;
 
         /* the slot to look at next: slot 0 on the way down, the one after prev's on the way up */
@@ -976,16 +939,16 @@ void DBVHWideValidate(const struct DBVHWide *bvh)
                 }
 
                 used |= (u32) 1 << s;
-                if (child & DBVH_WIDE_LEAF)
+                if (child & DBVH_WIDE_LEAF_MAX_COUNT)
                 {
-                    ds_Assert((child & ~DBVH_WIDE_LEAF) < bvh->leaf.count_max);
-                    const struct aabb *leaf_box = &leaves[child & ~DBVH_WIDE_LEAF].bbox;
+                    ds_Assert((child & ~DBVH_WIDE_LEAF_MAX_COUNT) < bvh->leaf.count_max);
+                    const struct aabb *leaf_box = &leaves[child & ~DBVH_WIDE_LEAF_MAX_COUNT].bbox;
                     ds_Assert(AabbContains(leaf_box, &box) && AabbContains(&box, leaf_box));
                     count += 1;
                 }
                 else
                 {
-                    ds_Assert(child < bvh->node.count);
+                    ds_Assert(child < node_count_max);
                     const struct aabb child_box = AABBWideUnion(&nodes[child].box);
                     ds_Assert(AabbContains(&child_box, &box) && AabbContains(&box, &child_box));
                     count += nodes[child].count;
@@ -1022,5 +985,5 @@ void DBVHWideValidate(const struct DBVHWide *bvh)
         }
     }
 
-    ds_Assert(at == U32_MAX && leaf_count == bvh->leaf.count && node_count == bvh->node.count);
+    ds_Assert(at == U32_MAX && leaf_count == bvh->leaf.count && node_count <= node_count_max);
 }

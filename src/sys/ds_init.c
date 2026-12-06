@@ -52,6 +52,7 @@ static struct ds_RuntimeConfig ds_ConfigDefault(void)
     config.vm_commit_chunk_size = 1024*1024;
     config.vm_size_manifold_allocator = (u64) 1024*1024*1024;
     config.vm_size_tri_cache_allocator = (u64) 512*1024*1024;
+    config.vm_size_dbvh_node_allocator = (u64) 128*1024*1024;
     return config;
 }
 
@@ -108,6 +109,7 @@ static const struct
     DS_CONFIG_FIELD(vm_commit_chunk_size, DS_CONFIG_FIELD_U64, 1, 1, U64_MAX, "VMCommit chunk, bytes (rounded up to a power of two >= the VM granularity)"),
     DS_CONFIG_FIELD(vm_size_manifold_allocator, DS_CONFIG_FIELD_U64, 1, 1, U64_MAX, "address space of the manifold slab, bytes"),
     DS_CONFIG_FIELD(vm_size_tri_cache_allocator, DS_CONFIG_FIELD_U64, 1, 1, U64_MAX, "address space of the triangle cache slab, bytes"),
+    DS_CONFIG_FIELD(vm_size_dbvh_node_allocator, DS_CONFIG_FIELD_U64, 1, 1, U64_MAX, "address space of the proxy tree's node slab, bytes"),
 };
 
 #define DS_CONFIG_FIELD_COUNT   (sizeof(g_config_field) / sizeof(g_config_field[0]))

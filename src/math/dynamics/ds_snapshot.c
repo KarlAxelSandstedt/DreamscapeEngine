@@ -2107,7 +2107,13 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 	/* DBVH3 and DBVHWide are not in the stream: fill them from the dynamic tree's leaves */
 	pipeline->dbvh3 = DBVH3Alloc(NULL, pipeline->shape_pool.length, 512, 1, GROWABLE);
 	pipeline->dbvh3_sweep_debt = 0;
-	pipeline->dbvh_wide = DBVHWideAlloc(NULL, pipeline->shape_pool.length, GROWABLE);
+	u64 dbvh_node_slots = g_config->vm_size_dbvh_node_allocator / sizeof(struct DBVHWideNode);
+	if (dbvh_node_slots > DBVH_WIDE_LEAF_MAX_COUNT)
+	{
+		dbvh_node_slots = DBVH_WIDE_LEAF_MAX_COUNT;
+	}
+
+	pipeline->dbvh_wide = DBVHWideAlloc(NULL, pipeline->shape_pool.length, (u32) dbvh_node_slots, g_config->thread_count, GROWABLE);
 	pipeline->dbvh_wide_walk = (struct DBVHWideWalk) { 0 };
 	for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
 	{

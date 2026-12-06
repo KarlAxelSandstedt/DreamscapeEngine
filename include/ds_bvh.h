@@ -47,7 +47,7 @@ struct DBVHWideLeaf
 DEFINE_POOL(DBVHWideLeaf);
 
 #define DBVH_WIDE_ROOT              0
-#define DBVH_WIDE_LEAF              ((u32) 1 << 31)
+#define DBVH_WIDE_LEAF_MAX_COUNT    ((u32) 1 << 31)
 #define DBVH_WIDE_SLOTS_ALLOCATED   ((u32) 0xf)
 #define DBVH_WIDE_PARENT_SLOT_MASK  ((u32) 0x30)
 #define DBVH_WIDE_PARENT_SLOT_SHIFT 4
@@ -60,12 +60,13 @@ struct ds_Align(DS_CACHE_LINE) DBVHWideNode
     u32             count;
     u32             flags;
 };
-DEFINE_CPOOL_STRUCT(DBVHWideNode);
+DEFINE_ARRAY_STRUCT(DBVHWideNode);
+DEFINE_TPOOL(DBVHWideNode);
 
 struct DBVHWide
 {
     ds_Pool(DBVHWideLeaf)   leaf;
-    ds_CPool(DBVHWideNode)  node;
+    ds_TPool(DBVHWideNode)  node;
 };
 
 enum DBVHWideMove
@@ -84,7 +85,7 @@ struct DBVHWideWalk
     enum DBVHWideMove   next;
 };
 
-struct DBVHWide     DBVHWideAlloc(struct arena *mem, const u32 initial_length, const u32 growable);
+struct DBVHWide     DBVHWideAlloc(struct arena *mem, const u32 initial_length, const u32 node_length, const u32 thread_count, const u32 growable);
 void                DBVHWideFree(struct DBVHWide *bvh);
 void                DBVHWideFlush(struct DBVHWide *bvh);
 void                DBVHWideValidate(const struct DBVHWide *bvh);
