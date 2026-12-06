@@ -589,9 +589,344 @@ ds_Array(u32) DBVHWideSubtreesOnWalk(struct arena *mem, struct DBVHWideWalk *wal
     return subtrees;
 }
 
+#define DBVH_WIDE_REBUILD_BINS  8
+
+struct DBVHWideRebuildLeaf
+{
+    v3  min;
+    u32 leaf;
+    v3  max;
+    u32 bin;
+};
+
+struct DBVHWideBin
+{
+    f32 min[4];
+    f32 max[4];
+    u32 low;
+    u32 high;
+    u32 buffer;
+    u32 count;
+};
+
+/*
+ * Map bin[8] to optimal subtree bins 0,1,2,3
+ */
+static void DBVHWideSplitBins(u32 split[8], const struct DBVHWideBin *bin)
+{
+    /* rank[b]: bins with leaves before bin b */
+    u32 rank[DBVH_WIDE_REBUILD_BINS];
+    u32 item_count = 0;
+    for (u32 b = 0; b < DBVH_WIDE_REBUILD_BINS; ++b)
+    {
+        rank[b] = item_count;
+        split[b] = U32Min(item_count, 3);
+        item_count += (bin[b].count != 0);
+    }
+
+    if (item_count <= 4)
+    {
+        return;
+    }
+
+    /* item: a bin with leaves; lane 3 of its box is 0 */
+    const f32 lane_3[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    const f32w128 xyz = F32W128LessEqual(F32W128Load(lane_3), F32W128Broadcast(0.0f));
+    f32w128 item_min[DBVH_WIDE_REBUILD_BINS];
+    f32w128 item_max[DBVH_WIDE_REBUILD_BINS];
+    f32 item_leaves[DBVH_WIDE_REBUILD_BINS];
+    for (u32 b = 0, i = 0; b < DBVH_WIDE_REBUILD_BINS; ++b)
+    {
+        item_min[i] = F32W128And(F32W128Load(bin[b].min), xyz);
+        item_max[i] = F32W128And(F32W128Load(bin[b].max), xyz);
+        item_leaves[i] = (f32) bin[b].count;
+        i += (bin[b].count != 0);
+    }
+
+    /* run_cost[i][j]: area x leaves of items i to j - 1 as one segment, of at most run_max items */
+    const u32 run_max = item_count - 3;
+    f32 run_cost[DBVH_WIDE_REBUILD_BINS][DBVH_WIDE_REBUILD_BINS + 1];
+    for (u32 i = 0; i < item_count; ++i)
+    {
+        f32w128 min = F32W128Broadcast(F32_INFINITY);
+        f32w128 max = F32W128Broadcast(-F32_INFINITY);
+        f32 leaves = 0.0f;
+        const u32 j_max = U32Min(i + run_max, item_count);
+        for (u32 j = i + 1; j <= j_max; ++j)
+        {
+            min = F32W128Min(min, item_min[j - 1]);
+            max = F32W128Max(max, item_max[j - 1]);
+            leaves += item_leaves[j - 1];
+
+            f32 size[4];
+            F32W128Store(size, F32W128Sub(max, min));
+            run_cost[i][j] = (size[0]*(size[1] + size[2]) + size[1]*size[2])*leaves;
+        }
+    }
+
+    /* cost_2[j], cut_2[j]: items 0 to j - 1 as two segments at least cost, the second from item cut_2[j] */
+    f32 cost_2[DBVH_WIDE_REBUILD_BINS];
+    u32 cut_2[DBVH_WIDE_REBUILD_BINS];
+    for (u32 j = 2; j < item_count - 1; ++j)
+    {
+        f32 cost_best = F32_INFINITY;
+        u32 cut_best = 1;
+        for (u32 i = 1; i < j; ++i)
+        {
+            const f32 cost = run_cost[0][i] + run_cost[i][j];
+            if (cost < cost_best)
+            {
+                cost_best = cost;
+                cut_best = i;
+            }
+        }
+        cost_2[j] = cost_best;
+        cut_2[j] = cut_best;
+    }
+
+    /* cost_3[j], cut_3[j]: items 0 to j - 1 as three segments at least cost, the third from item cut_3[j] */
+    f32 cost_3[DBVH_WIDE_REBUILD_BINS];
+    u32 cut_3[DBVH_WIDE_REBUILD_BINS];
+    for (u32 j = 3; j < item_count; ++j)
+    {
+        f32 cost_best = F32_INFINITY;
+        u32 cut_best = 2;
+        for (u32 i = 2; i < j; ++i)
+        {
+            const f32 cost = cost_2[i] + run_cost[i][j];
+            if (cost < cost_best)
+            {
+                cost_best = cost;
+                cut_best = i;
+            }
+        }
+        cost_3[j] = cost_best;
+        cut_3[j] = cut_best;
+    }
+
+    f32 cost_best = F32_INFINITY;
+    u32 b3_best = 3;
+    for (u32 b3 = 3; b3 < item_count; ++b3)
+    {
+        const f32 cost = cost_3[b3] + run_cost[b3][item_count];
+        if (cost < cost_best)
+        {
+            cost_best = cost;
+            b3_best = b3;
+        }
+    }
+    const u32 b2_best = cut_3[b3_best];
+    const u32 b1_best = cut_2[b2_best];
+
+    for (u32 b = 0; b < DBVH_WIDE_REBUILD_BINS; ++b)
+    {
+        split[b] = (u32) (rank[b] >= b1_best) + (u32) (rank[b] >= b2_best) + (u32) (rank[b] >= b3_best);
+    }
+}
+
 void DBVHWideSubtreeRebuild(struct DBVHWide *bvh, const u32 subtree)
 {
     ProfZone;
+
+    const struct DBVHWideLeaf *leaves = bvh->leaf.buf;
+    const struct DBVHWideNode *nodes = bvh->node.buf;
+    const u32 count = nodes[subtree].count;
+
+    struct arena *tmp = ArenaPushScratch();
+    struct DBVHWideRebuildLeaf *buffer[2];
+    buffer[0] = ArenaPush(tmp, count*sizeof(struct DBVHWideRebuildLeaf));
+    buffer[1] = ArenaPush(tmp, count*sizeof(struct DBVHWideRebuildLeaf));
+
+    u32 *stack = ArenaPush(tmp, count*sizeof(u32));
+    u32 leaf_count = 0;
+    u32 sc = 0;
+    u32 at = subtree;
+    while (1)
+    {
+        u32 allocated = nodes[at].flags & DBVH_WIDE_SLOTS_ALLOCATED;
+        while (allocated)
+        {
+            const u32 child = nodes[at].child[Ctz32(allocated)];
+            allocated &= allocated - 1;
+            if (!(child & DBVH_WIDE_LEAF))
+            {
+                stack[sc] = child;
+                sc += 1;
+                continue;
+            }
+
+            const u32 index = child & ~DBVH_WIDE_LEAF;
+            buffer[0][leaf_count] = (struct DBVHWideRebuildLeaf)
+            {
+                .min = leaves[index].bbox.min,
+                .leaf = index,
+                .max = leaves[index].bbox.max,
+                .bin = 0,
+            };
+            leaf_count += 1;
+        }
+
+        if (sc == 0)
+        {
+            break;
+        }
+
+        sc -= 1;
+        at = stack[sc];
+    }
+    ds_Assert(leaf_count == count);
+
+    const struct aabb box = AABBWideUnion(&nodes[subtree].box);
+    struct DBVHWideBin *bin_stack = ArenaPush(tmp, (count + 1)*sizeof(struct DBVHWideBin));
+    bin_stack[0] = (struct DBVHWideBin)
+    {
+        .min = { box.min.x, box.min.y, box.min.z, 0.0f },
+        .max = { box.max.x, box.max.y, box.max.z, 0.0f },
+        .low = 0,
+        .high = count,
+        .buffer = 0,
+        .count = count,
+    };
+
+    u32 bin_sc = 1;
+    if (count <= 4)
+    {
+        //TODO node output: the subtree fits one node
+        bin_sc = 0;
+    }
+
+    while (bin_sc--)
+    {
+        const struct DBVHWideBin bin = bin_stack[bin_sc];
+        struct DBVHWideRebuildLeaf *src = buffer[bin.buffer];
+        struct DBVHWideRebuildLeaf *dst = buffer[bin.buffer ^ 1];
+
+        u32 axis = 0;
+        for (u32 a = 1; a < 3; ++a)
+        {
+            if (bin.max[axis] - bin.min[axis] < bin.max[a] - bin.min[a])
+            {
+                axis = a;
+            }
+        }
+
+        f32 scale = 0.0f;
+        if (bin.max[axis] - bin.min[axis] > 0.0f)
+        {
+            scale = (f32) DBVH_WIDE_REBUILD_BINS / (bin.max[axis] - bin.min[axis]);
+        }
+
+        struct DBVHWideBin sub_bin[DBVH_WIDE_REBUILD_BINS];
+        for (u32 b = 0; b < DBVH_WIDE_REBUILD_BINS; ++b)
+        {
+            F32W128Store(sub_bin[b].min, F32W128Broadcast(F32_INFINITY));
+            F32W128Store(sub_bin[b].max, F32W128Broadcast(-F32_INFINITY));
+            sub_bin[b].count = 0;
+        }
+
+        for (u32 i = bin.low; i < bin.high; ++i)
+        {
+            const f32 center = 0.5f*(src[i].min.buf[axis] + src[i].max.buf[axis]);
+            const f32 bf = ((center - bin.min[axis])*scale);
+            const u32 b = U32Min((u32) bf, DBVH_WIDE_REBUILD_BINS - 1);
+            ds_Assert(bf >= 0.0f);
+
+            sub_bin[b].count += 1;
+            F32W128Store(sub_bin[b].min, F32W128Min(F32W128Load(sub_bin[b].min), F32W128Load(src[i].min.buf)));
+            F32W128Store(sub_bin[b].max, F32W128Max(F32W128Load(sub_bin[b].max), F32W128Load(src[i].max.buf)));
+            //Note: vector code above read .bin through vector op, so ordering here is important for performance
+            src[i].bin = b;
+        }
+
+        u32 force_split = 0;
+        for (u32 b = 0; b < DBVH_WIDE_REBUILD_BINS; ++b)
+        {
+            force_split |= (sub_bin[b].count == bin.count);
+        }
+
+        if (force_split)
+        {
+            u32 at = bin.low;
+            for (u32 n = 0; n < 4; ++n)
+            {
+                const u32 part = bin.count/4 + (n < bin.count % 4);
+                if (part > 4)
+                {
+                    f32w128 min = F32W128Broadcast(F32_INFINITY);
+                    f32w128 max = F32W128Broadcast(-F32_INFINITY);
+                    for (u32 i = at; i < at + part; ++i)
+                    {
+                        min = F32W128Min(min, F32W128Load(src[i].min.buf));
+                        max = F32W128Max(max, F32W128Load(src[i].max.buf));
+                    }
+
+                    F32W128Store(bin_stack[bin_sc].min, min);
+                    F32W128Store(bin_stack[bin_sc].max, max);
+                    bin_stack[bin_sc].low = at;
+                    bin_stack[bin_sc].high = at + part;
+                    bin_stack[bin_sc].buffer = bin.buffer;
+                    bin_stack[bin_sc].count = part;
+                    bin_sc += 1;
+                }
+                //TODO else: part of 1-4 leaves, node output here
+                at += part;
+            }
+
+            continue;
+        }
+
+        /* i -> { 0, 1, 2, 3 } */
+        u32 split[8];
+        DBVHWideSplitBins(split, sub_bin);
+
+        u32 low[4] = { bin.low, bin.low, bin.low, bin.low };
+        for (u32 b = 0; b < 8; ++b)
+        {
+            low[1] += sub_bin[b].count & ((u32) 0 - (u32) (split[b] < 1));
+            low[2] += sub_bin[b].count & ((u32) 0 - (u32) (split[b] < 2));
+            low[3] += sub_bin[b].count & ((u32) 0 - (u32) (split[b] < 3));
+        }
+        u32 high[4] = { low[1], low[2], low[3], bin.high };
+
+        struct DBVHWideBin child[4];
+        for (u32 n = 0; n < 4; ++n)
+        {
+            F32W128Store(child[n].min, F32W128Broadcast(F32_INFINITY));
+            F32W128Store(child[n].max, F32W128Broadcast(-F32_INFINITY));
+        }
+
+        for (u32 b = 0; b < 8; ++b)
+        {
+            const u32 n = split[b];
+            F32W128Store(child[n].min, F32W128Min(F32W128Load(child[n].min), F32W128Load(sub_bin[b].min)));
+            F32W128Store(child[n].max, F32W128Max(F32W128Load(child[n].max), F32W128Load(sub_bin[b].max)));
+        }
+
+        for (u32 n = 0; n < 4; ++n)
+        {
+            if (high[n] - low[n] > 4)
+            {
+                child[n].low = low[n];
+                child[n].high = high[n];
+                child[n].buffer = bin.buffer ^ 1;
+                child[n].count = high[n] - low[n];
+                bin_stack[bin_sc] = child[n];
+                bin_sc += 1;
+            }
+            //TODO else: 0 leaves: nothing; 1-4 leaves: node output here
+        }
+
+        for (u32 i = bin.low; i < bin.high; ++i)
+        {
+            const u32 n = split[src[i].bin];
+            dst[ low[n]++ ] = src[i];
+        }
+
+        ds_Assert(low[0] == high[0] && low[1] == high[1] && low[2] == high[2] && low[3] == high[3]);
+    }
+
+    ArenaPopScratch();
+
     ProfZoneEnd;
 }
 
