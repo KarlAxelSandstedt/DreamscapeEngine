@@ -2374,6 +2374,85 @@ struct test_Output DBVHWideSubtreesOnWalkTest(struct test_Environment *env)
     return output;
 }
 
+/*
+DBVHWideSubtreeRebuild on the subtrees DBVHWideSubtreesOnWalk returns, DBVHWideValidate and DBVHWideTestTreeHolds
+after every rebuild: boxes scattered, crowded, and all the same box (every bin's leaves fall in one sub-bin);
+subtree limits of 4, 16, 64 and every leaf (the root alone is rebuilt); two rounds, the second over the tree the
+first one made. Then every leaf but three is removed and the root is rebuilt: its three leaves take slots 0 to 2.
+*/
+struct test_Output DBVHWideSubtreeRebuildTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    const u32 count = BVH_TEST_LEAF_MAX;
+    const u32 limit[4] = { 4, 16, 64, BVH_TEST_LEAF_MAX };
+    struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
+    u32 ok = 1;
+    for (u32 pass = 0; pass < 3*4; ++pass)
+    {
+        const u32 boxes = pass % 3;
+        struct DBVHWide bvh = DBVHWideAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
+        const struct aabb same = BVHTestRandomBox(10.0f, 1.0f);
+        for (u32 i = 0; i < count; ++i)
+        {
+            leaf[i].box = same;
+            if (boxes == 0)
+            {
+                leaf[i].box = BVHTestRandomBox(50.0f, 1.0f);
+            }
+            else if (boxes == 1)
+            {
+                leaf[i].box = BVHTestRandomBox(2.0f, 2.0f);
+            }
+
+            leaf[i].body = (u32) RngU64Range(0, 63);
+            leaf[i].node = DBVHWideInsert(&bvh, leaf[i].body, i, DBVH3TestCategory(i), DBVH3TestGroup(i), &leaf[i].box);
+        }
+
+        struct DBVHWideWalk walk = { 0 };
+        for (u32 round = 0; round < 2; ++round)
+        {
+            ArenaPushRecord(env->mem_1);
+            const ds_Array(u32) subtrees = DBVHWideSubtreesOnWalk(env->mem_1, &walk, &bvh, limit[pass / 3], count);
+            if (subtrees.length == 0)
+            {
+                fprintf(stderr, "rebuild: pass %u, round %u: the walk returned no subtree\n", pass, round);
+                ok = 0;
+            }
+
+            for (u32 s = 0; s < subtrees.length; ++s)
+            {
+                DBVHWideSubtreeRebuild(&bvh, subtrees.buf[s]);
+                DBVHWideValidate(&bvh);
+                ok = ok && DBVHWideTestTreeHolds(&bvh, leaf, count);
+            }
+            ArenaPopRecord(env->mem_1);
+        }
+
+        for (u32 i = 3; i < count; ++i)
+        {
+            DBVHWideRemove(&bvh, leaf[i].node);
+            leaf[i].node = U32_MAX;
+        }
+
+        DBVHWideSubtreeRebuild(&bvh, DBVH_WIDE_ROOT);
+        DBVHWideValidate(&bvh);
+        ok = ok && DBVHWideTestTreeHolds(&bvh, leaf, count);
+        const struct DBVHWideNode *root = bvh.node.buf + DBVH_WIDE_ROOT;
+        if (root->count != 3 || (root->flags & DBVH_WIDE_SLOTS_ALLOCATED) != 0x7)
+        {
+            const u32 slots = root->flags & DBVH_WIDE_SLOTS_ALLOCATED;
+            fprintf(stderr, "rebuild: pass %u: a root of three leaves holds %u leaves in slots %x\n", pass, root->count, slots);
+            ok = 0;
+        }
+
+        DBVHWideFree(&bvh);
+    }
+    TEST_TRUE(ok);
+
+    return output;
+}
+
 struct test_Output DBVHWidePerfQueryInputsTest(struct test_Environment *env);
 
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
@@ -2393,6 +2472,7 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVHWideQueryTest,
     DBVHWideQueryOnGreaterBodyTest,
     DBVHWideSubtreesOnWalkTest,
+    DBVHWideSubtreeRebuildTest,
     DBVHWidePerfQueryInputsTest,
     MeshTest,
     MeshQueryTest,
