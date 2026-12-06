@@ -2713,6 +2713,8 @@ struct DBVHWidePerfQueryInput
     struct aabb         query[DBVH_WIDE_PERF_COUNT];    /* the box of query i */
     u32                 leaf[DBVH_WIDE_PERF_COUNT];     /* the tree's handle of box i */
     u32                 order[DBVH_WIDE_PERF_COUNT];    /* the order the queries run in */
+    u32                 insert[DBVH_WIDE_PERF_COUNT];   /* the order the boxes were inserted in */
+    u32                 moved;                          /* the rebuild tests: the boxes are 0.1 m from their place */
     struct ds_BitSet    dirty;                          /* every shape */
     u64                 checksum;
     u64                 results;
@@ -2749,6 +2751,12 @@ static void *DBVHWidePerfQueryInit(const enum DBVHWidePerfTree tree, const u32 s
     if (shuffled_inserts)
     {
         DBVHWidePerfShuffle(in->order, &rng);
+    }
+
+    in->moved = 0;
+    for (u32 k = 0; k < DBVH_WIDE_PERF_COUNT; ++k)
+    {
+        in->insert[k] = in->order[k];
     }
 
     switch (tree)
@@ -2967,6 +2975,8 @@ static void DBVHWidePerfQueryFree(void *args)
     u64 leaf_boxes_hit = 0;
     u64 levels = 0;
     u32 node_count = 0;
+    /* the boxes of the tree's nodes, each as half its width x height + height x depth + depth x width, summed */
+    f64 area = 0.0;
     switch (in->tree)
     {
         case DBVH_WIDE_PERF_TREE_WIDE:
@@ -3010,6 +3020,9 @@ static void DBVHWidePerfQueryFree(void *args)
             while (sc--)
             {
                 const u32 at = stack[sc];
+                const struct aabb box = AABBWideUnion(&nodes[at].box);
+                const v3 hw = V3Scale(V3Sub(box.max, box.min), 0.5f);
+                area += (f64) (hw.x*(hw.y + hw.z) + hw.y*hw.z);
                 node_count += 1;
                 for (u32 slot = 0; slot < 4; ++slot)
                 {
@@ -3073,6 +3086,11 @@ static void DBVHWidePerfQueryFree(void *args)
                     levels += 1;
                 }
             }
+            for (u32 i = 0; i < in->dbvh3.node.count; ++i)
+            {
+                const v3 hw = V3Scale(V3Sub(nodes[i].bbox.max, nodes[i].bbox.min), 0.5f);
+                area += (f64) (hw.x*(hw.y + hw.z) + hw.y*hw.z);
+            }
             node_count = in->dbvh3.node.count;
             DBVH3Free(&in->dbvh3);
         } break;
@@ -3115,18 +3133,37 @@ static void DBVHWidePerfQueryFree(void *args)
                     levels += 1;
                 }
             }
+            u32 sc = 0;
+            stack[sc] = in->dbvh.bt.root;
+            sc += 1;
+            while (sc--)
+            {
+                const struct BVHNode *n = nodes + stack[sc];
+                if (BTLeafCheck(n))
+                {
+                    continue;
+                }
+
+                const v3 hw = V3Scale(V3Sub(n->bbox.max, n->bbox.min), 0.5f);
+                area += (f64) (hw.x*(hw.y + hw.z) + hw.y*hw.z);
+                stack[sc] = n->bt_child[0];
+                stack[sc + 1] = n->bt_child[1];
+                sc += 2;
+            }
             node_count = DBVH_WIDE_PERF_COUNT - 1;
             BVHFree(&in->dbvh);
         } break;
     }
 
-    fprintf(stdout, "\t\tquery checksum %016llx, %.2f results, %.2f nodes visited, %.2f leaf boxes hit per query; %u nodes, %.2f levels per leaf\n",
+    fprintf(stdout, "\t\tquery checksum %016llx, %.2f results, %.2f nodes visited, %.2f leaf boxes hit per query; "
+        "%u nodes, %.2f levels per leaf, node area %.0f\n",
         (unsigned long long) in->checksum,
         (f64) in->results / (f64) DBVH_WIDE_PERF_COUNT,
         (f64) nodes_visited / (f64) DBVH_WIDE_PERF_COUNT,
         (f64) leaf_boxes_hit / (f64) DBVH_WIDE_PERF_COUNT,
         node_count,
-        (f64) levels / (f64) DBVH_WIDE_PERF_COUNT);
+        (f64) levels / (f64) DBVH_WIDE_PERF_COUNT,
+        area);
 
     ds_Free(stack);
     ds_BitSetDealloc(&in->dirty);
@@ -3148,15 +3185,205 @@ static void *DBVHWidePerfQueryInitDBVH3Nothing(void)    { return DBVHWidePerfQue
 static void *DBVHWidePerfQueryInitDBVHNothing(void)     { return DBVHWidePerfQueryInit(DBVH_WIDE_PERF_TREE_DBVH, 1, 0, 0, 1); }
 
 /*
-The query tests' inputs, each built, queried once and freed as the performance suite does it: the moved DBVHWide
-trees validate, and every tree returns the same shapes for every query (one checksum, one result count), with
-the tree's Query and again on the greater body.
+The rebuild tests, on the query tests' scene and inputs; DBVH_WIDE_PERF_SUBTREE_LIMIT is the config's default
+dynamics_subtree_limit.
+One round of the wide tree: DBVHWideSubtreesOnWalk from a fresh walk with every leaf as its budget, then
+DBVHWideSubtreeRebuild on each subtree it returns, on this thread. One sweep of DBVH3: DBVH3RebuildPartial3 with
+the same leaf limit and one node of budget a call (a call then ends at the first node it arrives at, so the loop
+stops exactly where the sweep count goes up); a tree's first sweep rebuilds subtrees under the limit, its
+second under twice the limit, and so on in turn.
+"After the inserts": a repetition empties the tree, inserts every box and times one round (sweep). "Steady": a
+repetition re-inserts every box 0.1 m along each axis, or back, and times one round (DBVH3: the sweep under the
+limit; when the one under twice the limit is next it runs first, untimed). The tester's size is the leaf count:
+its cycles/B are cycles per leaf of the tree. When a test ends the boxes go back, one more round runs, and the
+query tests' queries run once on the tree that is left: its checksum and its statistics are printed.
+The rebuilt query inputs: the tree of a query test after a number of rounds (sweeps).
+*/
+#define DBVH_WIDE_PERF_SUBTREE_LIMIT    512
+
+static u32 DBVHWidePerfRebuildRound(struct DBVHWidePerfQueryInput *in)
+{
+    struct DBVHWideWalk walk = { 0 };
+    u32 leaves = 0;
+    ArenaPushRecord(&in->mem);
+    const ds_Array(u32) subtrees = DBVHWideSubtreesOnWalk(&in->mem, &walk, &in->wide, DBVH_WIDE_PERF_SUBTREE_LIMIT, U32_MAX);
+    for (u32 i = 0; i < subtrees.length; ++i)
+    {
+        leaves += in->wide.node.buf[subtrees.buf[i]].count;
+        DBVHWideSubtreeRebuild(&in->wide, subtrees.buf[i]);
+    }
+    ArenaPopRecord(&in->mem);
+
+    return leaves;
+}
+
+static void DBVHWidePerfRebuildSweepDBVH3(struct DBVHWidePerfQueryInput *in)
+{
+    const u32 sweep = in->dbvh3.rebuild_sweep;
+    while (in->dbvh3.rebuild_sweep == sweep)
+    {
+        DBVH3RebuildPartial3(&in->dbvh3, DBVH_WIDE_PERF_SUBTREE_LIMIT, 1);
+    }
+}
+
+static void *DBVHWidePerfQueryInitRebuilt(const enum DBVHWidePerfTree tree, const u32 shuffled_inserts, const u32 rounds)
+{
+    ds_Assert(tree != DBVH_WIDE_PERF_TREE_DBVH);
+    struct DBVHWidePerfQueryInput *in = DBVHWidePerfQueryInit(tree, shuffled_inserts, 0, 0, 0);
+    for (u32 r = 0; r < rounds; ++r)
+    {
+        if (tree == DBVH_WIDE_PERF_TREE_WIDE)
+        {
+            DBVHWidePerfRebuildRound(in);
+        }
+        else
+        {
+            DBVHWidePerfRebuildSweepDBVH3(in);
+        }
+    }
+
+    return in;
+}
+
+static void *DBVHWidePerfQueryInitRebuiltScene(void)            { return DBVHWidePerfQueryInitRebuilt(DBVH_WIDE_PERF_TREE_WIDE, 0, 1); }
+static void *DBVHWidePerfQueryInitRebuiltShuffled(void)         { return DBVHWidePerfQueryInitRebuilt(DBVH_WIDE_PERF_TREE_WIDE, 1, 1); }
+static void *DBVHWidePerfQueryInitRebuilt8Shuffled(void)        { return DBVHWidePerfQueryInitRebuilt(DBVH_WIDE_PERF_TREE_WIDE, 1, 8); }
+static void *DBVHWidePerfQueryInitDBVH3RebuiltScene(void)       { return DBVHWidePerfQueryInitRebuilt(DBVH_WIDE_PERF_TREE_DBVH3, 0, 1); }
+static void *DBVHWidePerfQueryInitDBVH3RebuiltShuffled(void)    { return DBVHWidePerfQueryInitRebuilt(DBVH_WIDE_PERF_TREE_DBVH3, 1, 1); }
+static void *DBVHWidePerfQueryInitDBVH3Rebuilt8Scene(void)      { return DBVHWidePerfQueryInitRebuilt(DBVH_WIDE_PERF_TREE_DBVH3, 0, 8); }
+static void *DBVHWidePerfQueryInitDBVH3Rebuilt8Shuffled(void)   { return DBVHWidePerfQueryInitRebuilt(DBVH_WIDE_PERF_TREE_DBVH3, 1, 8); }
+
+static void DBVHWidePerfRebuildResetInserted(void *args)
+{
+    struct DBVHWidePerfQueryInput *in = args;
+    in->results = 0;
+    DBVHWideFlush(&in->wide);
+    for (u32 k = 0; k < DBVH_WIDE_PERF_COUNT; ++k)
+    {
+        const u32 i = in->insert[k];
+        in->leaf[i] = DBVHWideInsert(&in->wide, i, i, 1, 0, in->box + i);
+    }
+}
+
+static void DBVHWidePerfRebuildResetInsertedDBVH3(void *args)
+{
+    struct DBVHWidePerfQueryInput *in = args;
+    in->results = 0;
+    DBVH3Flush(&in->dbvh3);
+    for (u32 k = 0; k < DBVH_WIDE_PERF_COUNT; ++k)
+    {
+        const u32 i = in->insert[k];
+        in->leaf[i] = DBVH3Insert(&in->dbvh3, i, i, 1, 0, in->box + i);
+    }
+}
+
+static void DBVHWidePerfRebuildResetMoved(void *args)
+{
+    struct DBVHWidePerfQueryInput *in = args;
+    in->results = 0;
+    in->moved ^= 1;
+    for (u32 i = 0; i < DBVH_WIDE_PERF_COUNT; ++i)
+    {
+        struct aabb target = in->box[i];
+        if (in->moved)
+        {
+            target.min = V3Add(target.min, V3(0.1f, 0.1f, 0.1f));
+            target.max = V3Add(target.max, V3(0.1f, 0.1f, 0.1f));
+        }
+
+        DBVHWideReinsertGreedy(&in->wide, in->leaf[i], &target);
+    }
+}
+
+static void DBVHWidePerfRebuildResetMovedDBVH3(void *args)
+{
+    struct DBVHWidePerfQueryInput *in = args;
+    in->results = 0;
+    if (in->dbvh3.rebuild_sweep & 1)
+    {
+        DBVHWidePerfRebuildSweepDBVH3(in);
+    }
+
+    in->moved ^= 1;
+    for (u32 i = 0; i < DBVH_WIDE_PERF_COUNT; ++i)
+    {
+        struct aabb target = in->box[i];
+        if (in->moved)
+        {
+            target.min = V3Add(target.min, V3(0.1f, 0.1f, 0.1f));
+            target.max = V3Add(target.max, V3(0.1f, 0.1f, 0.1f));
+        }
+
+        DBVH3Reinsert(&in->dbvh3, in->leaf[i], &target);
+    }
+}
+
+static void DBVHWidePerfRebuildRun(void *args)
+{
+    struct DBVHWidePerfQueryInput *in = args;
+    in->results = DBVHWidePerfRebuildRound(in);
+}
+
+static void DBVHWidePerfRebuildRunDBVH3(void *args)
+{
+    struct DBVHWidePerfQueryInput *in = args;
+    DBVHWidePerfRebuildSweepDBVH3(in);
+}
+
+/*
+The boxes back in their places and one more round, then the query tests' queries once. Returns the leaves in the
+subtrees of the last timed round.
+*/
+static u64 DBVHWidePerfRebuildSettle(struct DBVHWidePerfQueryInput *in)
+{
+    const u64 leaves = in->results;
+    if (in->tree == DBVH_WIDE_PERF_TREE_WIDE)
+    {
+        if (in->moved)
+        {
+            DBVHWidePerfRebuildResetMoved(in);
+            DBVHWidePerfRebuildRound(in);
+        }
+
+        DBVHWidePerfQueryRun(in);
+    }
+    else
+    {
+        if (in->moved)
+        {
+            DBVHWidePerfRebuildResetMovedDBVH3(in);
+            DBVHWidePerfRebuildSweepDBVH3(in);
+        }
+
+        DBVHWidePerfQueryRunDBVH3(in);
+    }
+
+    return leaves;
+}
+
+static void DBVHWidePerfRebuildFree(void *args)
+{
+    struct DBVHWidePerfQueryInput *in = args;
+    const u64 leaves = DBVHWidePerfRebuildSettle(in);
+    if (in->tree == DBVH_WIDE_PERF_TREE_WIDE)
+    {
+        fprintf(stdout, "\t\t%llu leaves in the subtrees of the last round\n", (unsigned long long) leaves);
+    }
+
+    DBVHWidePerfQueryFree(in);
+}
+
+/*
+The query tests' inputs, each built, queried once and freed as the performance suite does it: the moved and the
+rebuilt trees validate, and every tree returns the same shapes for every query (one checksum, one result count),
+with the tree's Query and again on the greater body. Then the rebuild tests, three repetitions each: the tree
+that is left validates and returns the same shapes.
 */
 struct test_Output DBVHWidePerfQueryInputsTest(struct test_Environment *env)
 {
     struct test_Output output = { .success = 1, .id = __func__ };
 
-    void *(*init[9])(void) =
+    void *(*init[16])(void) =
     {
         &DBVHWidePerfQueryInitScene,
         &DBVHWidePerfQueryInitShuffled,
@@ -3167,6 +3394,13 @@ struct test_Output DBVHWidePerfQueryInputsTest(struct test_Environment *env)
         &DBVHWidePerfQueryInitDBVH3Shuffled,
         &DBVHWidePerfQueryInitDBVHScene,
         &DBVHWidePerfQueryInitDBVHShuffled,
+        &DBVHWidePerfQueryInitRebuiltScene,
+        &DBVHWidePerfQueryInitRebuiltShuffled,
+        &DBVHWidePerfQueryInitRebuilt8Shuffled,
+        &DBVHWidePerfQueryInitDBVH3RebuiltScene,
+        &DBVHWidePerfQueryInitDBVH3RebuiltShuffled,
+        &DBVHWidePerfQueryInitDBVH3Rebuilt8Scene,
+        &DBVHWidePerfQueryInitDBVH3Rebuilt8Shuffled,
     };
 
     u32 ok = 1;
@@ -3174,7 +3408,7 @@ struct test_Output DBVHWidePerfQueryInputsTest(struct test_Environment *env)
     u64 results = 0;
     u64 greater_checksum = 0;
     u64 greater_results = 0;
-    for (u32 k = 0; k < 9; ++k)
+    for (u32 k = 0; k < 16; ++k)
     {
         struct DBVHWidePerfQueryInput *in = init[k]();
         DBVHWidePerfQueryReset(in);
@@ -3248,6 +3482,52 @@ struct test_Output DBVHWidePerfQueryInputsTest(struct test_Environment *env)
     }
     TEST_TRUE(ok);
 
+    const struct
+    {
+        void *(*init)(void);
+        void (*reset)(void *);
+        void (*run)(void *);
+    } rebuild[6] =
+    {
+        { .init = &DBVHWidePerfQueryInitScene, .reset = &DBVHWidePerfRebuildResetInserted, .run = &DBVHWidePerfRebuildRun },
+        { .init = &DBVHWidePerfQueryInitShuffled, .reset = &DBVHWidePerfRebuildResetInserted, .run = &DBVHWidePerfRebuildRun },
+        { .init = &DBVHWidePerfQueryInitShuffled, .reset = &DBVHWidePerfRebuildResetMoved, .run = &DBVHWidePerfRebuildRun },
+        { .init = &DBVHWidePerfQueryInitDBVH3Scene, .reset = &DBVHWidePerfRebuildResetInsertedDBVH3, .run = &DBVHWidePerfRebuildRunDBVH3 },
+        { .init = &DBVHWidePerfQueryInitDBVH3Shuffled, .reset = &DBVHWidePerfRebuildResetInsertedDBVH3, .run = &DBVHWidePerfRebuildRunDBVH3 },
+        { .init = &DBVHWidePerfQueryInitDBVH3Shuffled, .reset = &DBVHWidePerfRebuildResetMovedDBVH3, .run = &DBVHWidePerfRebuildRunDBVH3 },
+    };
+
+    for (u32 k = 0; k < 6; ++k)
+    {
+        struct DBVHWidePerfQueryInput *in = rebuild[k].init();
+        for (u32 repetition = 0; repetition < 3; ++repetition)
+        {
+            rebuild[k].reset(in);
+            rebuild[k].run(in);
+        }
+
+        const u64 leaves = DBVHWidePerfRebuildSettle(in);
+        if (in->tree == DBVH_WIDE_PERF_TREE_WIDE)
+        {
+            DBVHWideValidate(&in->wide);
+            TEST_TRUE(0 < leaves && leaves <= DBVH_WIDE_PERF_COUNT);
+        }
+        else
+        {
+            DBVH3Validate(&in->dbvh3);
+        }
+
+        if (in->checksum != checksum || in->results != results)
+        {
+            fprintf(stderr, "rebuild input %u: checksum %016llx, %llu results; query input 0: %016llx, %llu\n", k,
+                (unsigned long long) in->checksum, (unsigned long long) in->results, (unsigned long long) checksum, (unsigned long long) results);
+            ok = 0;
+        }
+
+        DBVHWidePerfQueryFree(in);
+    }
+    TEST_TRUE(ok);
+
     return output;
 }
 
@@ -3279,6 +3559,21 @@ struct test_PerformanceSerial bvh_serial_test[] =
     { .id = "DBVH3QueryOnGreaterBody, inserted shuffled", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfGreaterBodyRunDBVH3, .test_init = &DBVHWidePerfQueryInitDBVH3Shuffled, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
     { .id = "DBVHQueryOnGreaterBody, inserted in scene order", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfGreaterBodyRunDBVH, .test_init = &DBVHWidePerfQueryInitDBVHScene, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
     { .id = "DBVHQueryOnGreaterBody, inserted shuffled", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfGreaterBodyRunDBVH, .test_init = &DBVHWidePerfQueryInitDBVHShuffled, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVHWideQuery, inserted in scene order, one rebuild round", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfQueryRun, .test_init = &DBVHWidePerfQueryInitRebuiltScene, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVHWideQuery, inserted shuffled, one rebuild round", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfQueryRun, .test_init = &DBVHWidePerfQueryInitRebuiltShuffled, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVHWideQuery, inserted shuffled, 8 rebuild rounds", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfQueryRun, .test_init = &DBVHWidePerfQueryInitRebuilt8Shuffled, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVH3Query, inserted in scene order, one rebuild sweep", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfQueryRunDBVH3, .test_init = &DBVHWidePerfQueryInitDBVH3RebuiltScene, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVH3Query, inserted shuffled, one rebuild sweep", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfQueryRunDBVH3, .test_init = &DBVHWidePerfQueryInitDBVH3RebuiltShuffled, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVH3Query, inserted in scene order, 8 rebuild sweeps", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfQueryRunDBVH3, .test_init = &DBVHWidePerfQueryInitDBVH3Rebuilt8Scene, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVH3Query, inserted shuffled, 8 rebuild sweeps", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfQueryRunDBVH3, .test_init = &DBVHWidePerfQueryInitDBVH3Rebuilt8Shuffled, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVHWideQuery on greater body, inserted shuffled, one rebuild round", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfGreaterBodyRun, .test_init = &DBVHWidePerfQueryInitRebuiltShuffled, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVH3QueryOnGreaterBody, inserted shuffled, 8 rebuild sweeps", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfGreaterBodyRunDBVH3, .test_init = &DBVHWidePerfQueryInitDBVH3Rebuilt8Shuffled, .test_reset = &DBVHWidePerfQueryReset, .test_free = &DBVHWidePerfQueryFree },
+    { .id = "DBVHWide rebuild round, after the inserts in scene order", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfRebuildRun, .test_init = &DBVHWidePerfQueryInitScene, .test_reset = &DBVHWidePerfRebuildResetInserted, .test_free = &DBVHWidePerfRebuildFree },
+    { .id = "DBVHWide rebuild round, after the inserts shuffled", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfRebuildRun, .test_init = &DBVHWidePerfQueryInitShuffled, .test_reset = &DBVHWidePerfRebuildResetInserted, .test_free = &DBVHWidePerfRebuildFree },
+    { .id = "DBVHWide rebuild round, steady", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfRebuildRun, .test_init = &DBVHWidePerfQueryInitShuffled, .test_reset = &DBVHWidePerfRebuildResetMoved, .test_free = &DBVHWidePerfRebuildFree },
+    { .id = "DBVH3 rebuild sweep, after the inserts in scene order", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfRebuildRunDBVH3, .test_init = &DBVHWidePerfQueryInitDBVH3Scene, .test_reset = &DBVHWidePerfRebuildResetInsertedDBVH3, .test_free = &DBVHWidePerfRebuildFree },
+    { .id = "DBVH3 rebuild sweep, after the inserts shuffled", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfRebuildRunDBVH3, .test_init = &DBVHWidePerfQueryInitDBVH3Shuffled, .test_reset = &DBVHWidePerfRebuildResetInsertedDBVH3, .test_free = &DBVHWidePerfRebuildFree },
+    { .id = "DBVH3 rebuild sweep, steady", .size = DBVH_WIDE_PERF_COUNT, .test = &DBVHWidePerfRebuildRunDBVH3, .test_init = &DBVHWidePerfQueryInitDBVH3Shuffled, .test_reset = &DBVHWidePerfRebuildResetMovedDBVH3, .test_free = &DBVHWidePerfRebuildFree },
 };
 
 struct suite_Performance m_bvh_performance_suite =
