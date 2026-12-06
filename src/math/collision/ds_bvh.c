@@ -569,6 +569,7 @@ struct DBVHWideBin
     u32 high;
     u32 buffer;
     u32 count;
+    u32 node;
 };
 
 /*
@@ -700,7 +701,9 @@ void DBVHWideSubtreeRebuild(struct DBVHWide *bvh, const u32 subtree)
     buffer[1] = ArenaPush(tmp, count*sizeof(struct DBVHWideRebuildLeaf));
 
     u32 *stack = ArenaPush(tmp, count*sizeof(u32));
+    u32 *reuse = ArenaPush(tmp, count*sizeof(u32));
     u32 leaf_count = 0;
+    u32 reuse_count = 0;
     u32 sc = 0;
     u32 at = subtree;
     while (1)
@@ -714,6 +717,8 @@ void DBVHWideSubtreeRebuild(struct DBVHWide *bvh, const u32 subtree)
             {
                 stack[sc] = child;
                 sc += 1;
+                reuse[reuse_count] = child;
+                reuse_count += 1;
                 continue;
             }
 
@@ -748,6 +753,7 @@ void DBVHWideSubtreeRebuild(struct DBVHWide *bvh, const u32 subtree)
         .high = count,
         .buffer = 0,
         .count = count,
+        .node = subtree,
     };
 
     u32 bin_sc = 1;
@@ -886,6 +892,8 @@ void DBVHWideSubtreeRebuild(struct DBVHWide *bvh, const u32 subtree)
 
         ds_Assert(low[0] == high[0] && low[1] == high[1] && low[2] == high[2] && low[3] == high[3]);
     }
+
+    //TODO free reuse[0 .. reuse_count), the old nodes not reused: until the node output they are still linked
 
     ArenaPopScratch();
 
