@@ -886,18 +886,18 @@ void DBVHWideSubtreeRebuild(struct DBVHWide *bvh, const u32 subtree)
             F32W128Store(child[n].max, F32W128Max(F32W128Load(child[n].max), F32W128Load(sub_bin[b].max)));
         }
 
+        u32 start[4] = { low[0], low[1], low[2], low[3] };
         for (u32 i = bin.low; i < bin.high; ++i)
         {
             const u32 n = split[src[i].bin];
-            dst[ low[n]++ ] = src[i];
+            dst[ start[n]++ ] = src[i];
         }
 
         struct DBVHWideNode *node = nodes + bin.node;
         u32 used = 0;
-        u32 start = bin.low;
         for (u32 n = 0; n < 4; ++n)
         {
-            const u32 part = high[n] - start;
+            const u32 bin_count = high[n] - low[n];
             const struct aabb box =
             {
                 .min = V3(child[n].min[0], child[n].min[1], child[n].min[2]),
@@ -906,15 +906,15 @@ void DBVHWideSubtreeRebuild(struct DBVHWide *bvh, const u32 subtree)
             AABBWideSet(&node->box, n, &box);
             node->child[n] = U32_MAX;
 
-            if (part == 1)
+            if (bin_count == 1)
             {
-                const u32 leaf = dst[start].leaf;
+                const u32 leaf = dst[low[n]].leaf;
                 node->child[n] = DBVH_WIDE_LEAF_MAX_COUNT | leaf;
                 bvh->leaf.buf[leaf].parent = bin.node;
                 bvh->leaf.buf[leaf].flags = n << DBVH_WIDE_PARENT_SLOT_SHIFT;
                 used |= (u32) 1 << n;
             }
-            else if (part > 1)
+            else if (bin_count > 1)
             {
                 u32 index;
                 if (reuse_count)
@@ -929,27 +929,25 @@ void DBVHWideSubtreeRebuild(struct DBVHWide *bvh, const u32 subtree)
 
                 node->child[n] = index;
                 nodes[index].parent = bin.node;
-                nodes[index].count = part;
+                nodes[index].count = bin_count;
                 nodes[index].flags = n << DBVH_WIDE_PARENT_SLOT_SHIFT;
                 used |= (u32) 1 << n;
 
-                if (part > 4)
+                if (bin_count > 4)
                 {
-                    child[n].low = start;
+                    child[n].low = low[n];
                     child[n].high = high[n];
                     child[n].buffer = bin.buffer ^ 1;
-                    child[n].count = part;
+                    child[n].count = bin_count;
                     child[n].node = index;
                     bin_stack[bin_sc] = child[n];
                     bin_sc += 1;
                 }
                 else
                 {
-                    DBVHWideNodeSetLeaves(bvh, index, dst + start, part);
+                    DBVHWideNodeSetLeaves(bvh, index, dst + low[n], bin_count);
                 }
             }
-
-            start = high[n];
         }
         node->flags = (node->flags & DBVH_WIDE_PARENT_SLOT_MASK) | used;
     }
