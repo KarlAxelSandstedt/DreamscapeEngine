@@ -653,8 +653,6 @@ struct DBVHWideBin
 {
     f32 min[4];
     f32 max[4];
-    f32 center_min[4];
-    f32 center_max[4];
     u32 low;
     u32 high;
     u32 buffer;
@@ -817,25 +815,30 @@ static void DBVHWideNodeSetItems(struct DBVHWide *bvh, const u32 index, const st
 }
 
 /*
-The nodes below root_bin->node rebuilt over the items buffer[0][0 .. root_bin->high). root_bin: low 0, buffer 0,
-the items' leaf count, and the bounds of the items' centers, each center 0.5f*(min + max); its min and max are
-not read. buffer[1] (as many items) and bin_stack (one bin more than the items) are scratch. Nodes come from
-free, then from the pool; the rest of free is removed from the pool.
+The nodes below root rebuilt over the items buffer[0][0 .. line_length); nodes[root].count and the union of its
+slot boxes must be those of the items. buffer[1] (line_length items) and bin_stack (line_length + 1 bins) are
+scratch. Nodes come from free, then from the pool; the rest of free is removed from the pool.
 */
-static void DBVHWideRebuildFromLine(struct DBVHWide *bvh, struct DBVHWideRebuildItem *buffer[2], struct DBVHWideBin *bin_stack, ds_Array(u32) free, const struct DBVHWideBin *root_bin)
+static void DBVHWideRebuildFromLine(struct DBVHWide *bvh, struct DBVHWideRebuildItem *buffer[2], struct DBVHWideBin *bin_stack, ds_Array(u32) free, const u32 root, const u32 line_length)
 {
     struct DBVHWideNode *nodes = bvh->node.buf;
 
-    /* lanes 0-2 set: an item's child and bin words stay out of its center */
-    const f32 lane3[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-    const f32w128 mask = F32W128LessEqual(F32W128Load(lane3), F32W128Broadcast(0.0f));
-    const f32w128 half = F32W128Broadcast(0.5f);
-
-    bin_stack[0] = *root_bin;
-    u32 bin_sc = 1;
-    if (root_bin->high <= 4)
+    const struct aabb box = AABBWideUnion(&nodes[root].box);
+    bin_stack[0] = (struct DBVHWideBin)
     {
-        DBVHWideNodeSetItems(bvh, root_bin->node, buffer[0], root_bin->high);
+        .min = { box.min.x, box.min.y, box.min.z, 0.0f },
+        .max = { box.max.x, box.max.y, box.max.z, 0.0f },
+        .low = 0,
+        .high = line_length,
+        .buffer = 0,
+        .count = nodes[root].count,
+        .node = root,
+    };
+
+    u32 bin_sc = 1;
+    if (line_length <= 4)
+    {
+        DBVHWideNodeSetItems(bvh, root, buffer[0], line_length);
         bin_sc = 0;
     }
 
@@ -848,16 +851,16 @@ static void DBVHWideRebuildFromLine(struct DBVHWide *bvh, struct DBVHWideRebuild
         u32 axis = 0;
         for (u32 a = 1; a < 3; ++a)
         {
-            if (bin.center_max[axis] - bin.center_min[axis] < bin.center_max[a] - bin.center_min[a])
+            if (bin.max[axis] - bin.min[axis] < bin.max[a] - bin.min[a])
             {
                 axis = a;
             }
         }
 
         f32 scale = 0.0f;
-        if (bin.center_max[axis] - bin.center_min[axis] > 0.0f)
+        if (bin.max[axis] - bin.min[axis] > 0.0f)
         {
-            scale = (f32) DBVH_WIDE_REBUILD_BINS / (bin.center_max[axis] - bin.center_min[axis]);
+            scale = (f32) DBVH_WIDE_REBUILD_BINS / (bin.max[axis] - bin.min[axis]);
         }
 
         struct DBVHWideBin sub_bin[DBVH_WIDE_REBUILD_BINS];
@@ -866,8 +869,6 @@ static void DBVHWideRebuildFromLine(struct DBVHWide *bvh, struct DBVHWideRebuild
         {
             F32W128Store(sub_bin[b].min, F32W128Broadcast(F32_INFINITY));
             F32W128Store(sub_bin[b].max, F32W128Broadcast(-F32_INFINITY));
-            F32W128Store(sub_bin[b].center_min, F32W128Broadcast(F32_INFINITY));
-            F32W128Store(sub_bin[b].center_max, F32W128Broadcast(-F32_INFINITY));
             sub_bin[b].count = 0;
             sub_items[b] = 0;
         }
@@ -875,20 +876,14 @@ static void DBVHWideRebuildFromLine(struct DBVHWide *bvh, struct DBVHWideRebuild
         for (u32 i = bin.low; i < bin.high; ++i)
         {
             const f32 center = 0.5f*(src[i].min.buf[axis] + src[i].max.buf[axis]);
-            const f32 bf = ((center - bin.center_min[axis])*scale);
+            const f32 bf = ((center - bin.min[axis])*scale);
             const u32 b = U32Min((u32) bf, DBVH_WIDE_REBUILD_BINS - 1);
             ds_Assert(bf >= 0.0f);
 
-            const f32w128 box_min = F32W128Load(src[i].min.buf);
-            const f32w128 box_max = F32W128Load(src[i].max.buf);
-            const f32w128 box_sum = F32W128Add(F32W128And(box_min, mask), F32W128And(box_max, mask));
-            const f32w128 box_center = F32W128Mul(box_sum, half);
             sub_bin[b].count += src[i].count;
             sub_items[b] += 1;
-            F32W128Store(sub_bin[b].min, F32W128Min(F32W128Load(sub_bin[b].min), box_min));
-            F32W128Store(sub_bin[b].max, F32W128Max(F32W128Load(sub_bin[b].max), box_max));
-            F32W128Store(sub_bin[b].center_min, F32W128Min(F32W128Load(sub_bin[b].center_min), box_center));
-            F32W128Store(sub_bin[b].center_max, F32W128Max(F32W128Load(sub_bin[b].center_max), box_center));
+            F32W128Store(sub_bin[b].min, F32W128Min(F32W128Load(sub_bin[b].min), F32W128Load(src[i].min.buf)));
+            F32W128Store(sub_bin[b].max, F32W128Max(F32W128Load(sub_bin[b].max), F32W128Load(src[i].max.buf)));
             //Note: vector code above read .bin through vector op, so ordering here is important for performance
             src[i].bin = b;
         }
@@ -906,8 +901,6 @@ static void DBVHWideRebuildFromLine(struct DBVHWide *bvh, struct DBVHWideRebuild
             {
                 F32W128Store(sub_bin[b].min, F32W128Broadcast(F32_INFINITY));
                 F32W128Store(sub_bin[b].max, F32W128Broadcast(-F32_INFINITY));
-                F32W128Store(sub_bin[b].center_min, F32W128Broadcast(F32_INFINITY));
-                F32W128Store(sub_bin[b].center_max, F32W128Broadcast(-F32_INFINITY));
                 sub_bin[b].count = 0;
                 sub_items[b] = 0;
             }
@@ -918,14 +911,8 @@ static void DBVHWideRebuildFromLine(struct DBVHWide *bvh, struct DBVHWideRebuild
                 const u32 part = item_count/4 + (b < item_count % 4);
                 for (u32 i = at; i < at + part; ++i)
                 {
-                    const f32w128 box_min = F32W128Load(src[i].min.buf);
-                    const f32w128 box_max = F32W128Load(src[i].max.buf);
-                    const f32w128 box_sum = F32W128Add(F32W128And(box_min, mask), F32W128And(box_max, mask));
-                    const f32w128 box_center = F32W128Mul(box_sum, half);
-                    F32W128Store(sub_bin[b].min, F32W128Min(F32W128Load(sub_bin[b].min), box_min));
-                    F32W128Store(sub_bin[b].max, F32W128Max(F32W128Load(sub_bin[b].max), box_max));
-                    F32W128Store(sub_bin[b].center_min, F32W128Min(F32W128Load(sub_bin[b].center_min), box_center));
-                    F32W128Store(sub_bin[b].center_max, F32W128Max(F32W128Load(sub_bin[b].center_max), box_center));
+                    F32W128Store(sub_bin[b].min, F32W128Min(F32W128Load(sub_bin[b].min), F32W128Load(src[i].min.buf)));
+                    F32W128Store(sub_bin[b].max, F32W128Max(F32W128Load(sub_bin[b].max), F32W128Load(src[i].max.buf)));
                     sub_bin[b].count += src[i].count;
                     src[i].bin = b;
                 }
@@ -953,8 +940,6 @@ static void DBVHWideRebuildFromLine(struct DBVHWide *bvh, struct DBVHWideRebuild
         {
             F32W128Store(child[n].min, F32W128Broadcast(F32_INFINITY));
             F32W128Store(child[n].max, F32W128Broadcast(-F32_INFINITY));
-            F32W128Store(child[n].center_min, F32W128Broadcast(F32_INFINITY));
-            F32W128Store(child[n].center_max, F32W128Broadcast(-F32_INFINITY));
             child[n].count = 0;
         }
 
@@ -963,8 +948,6 @@ static void DBVHWideRebuildFromLine(struct DBVHWide *bvh, struct DBVHWideRebuild
             const u32 n = split[b];
             F32W128Store(child[n].min, F32W128Min(F32W128Load(child[n].min), F32W128Load(sub_bin[b].min)));
             F32W128Store(child[n].max, F32W128Max(F32W128Load(child[n].max), F32W128Load(sub_bin[b].max)));
-            F32W128Store(child[n].center_min, F32W128Min(F32W128Load(child[n].center_min), F32W128Load(sub_bin[b].center_min)));
-            F32W128Store(child[n].center_max, F32W128Max(F32W128Load(child[n].center_max), F32W128Load(sub_bin[b].center_max)));
             child[n].count += sub_bin[b].count;
         }
 
@@ -1051,8 +1034,6 @@ void DBVHWideSubtreeRebuild(struct arena *tmp, struct DBVHWide *bvh, const u32 s
 
     u32 *stack = ArenaPush(tmp, count*sizeof(u32));
     u32 *reuse = ArenaPush(tmp, count*sizeof(u32));
-    v3 center_min = V3(F32_INFINITY, F32_INFINITY, F32_INFINITY);
-    v3 center_max = V3(-F32_INFINITY, -F32_INFINITY, -F32_INFINITY);
     u32 leaf_count = 0;
     u32 reuse_count = 0;
     u32 sc = 0;
@@ -1074,9 +1055,6 @@ void DBVHWideSubtreeRebuild(struct arena *tmp, struct DBVHWide *bvh, const u32 s
             }
 
             const u32 index = child & ~DBVH_WIDE_LEAF;
-            const v3 center = V3Scale(V3Add(leaves[index].bbox.min, leaves[index].bbox.max), 0.5f);
-            center_min = V3Min(center_min, center);
-            center_max = V3Max(center_max, center);
             buffer[0][leaf_count] = (struct DBVHWideRebuildItem)
             {
                 .min = leaves[index].bbox.min,
@@ -1100,17 +1078,7 @@ void DBVHWideSubtreeRebuild(struct arena *tmp, struct DBVHWide *bvh, const u32 s
 
     struct DBVHWideBin *bin_stack = ArenaPush(tmp, (count + 1)*sizeof(struct DBVHWideBin));
     const ds_Array(u32) free = { .buf = reuse, .length = reuse_count, .base = U32_MAX };
-    const struct DBVHWideBin root_bin =
-    {
-        .center_min = { center_min.x, center_min.y, center_min.z, 0.0f },
-        .center_max = { center_max.x, center_max.y, center_max.z, 0.0f },
-        .low = 0,
-        .high = count,
-        .buffer = 0,
-        .count = count,
-        .node = subtree,
-    };
-    DBVHWideRebuildFromLine(bvh, buffer, bin_stack, free, &root_bin);
+    DBVHWideRebuildFromLine(bvh, buffer, bin_stack, free, subtree, count);
 
     ArenaPopRecord(tmp);
 
@@ -1140,8 +1108,6 @@ void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(
         FatalCleanupAndExit();
     }
 
-    v3 center_min = V3(F32_INFINITY, F32_INFINITY, F32_INFINITY);
-    v3 center_max = V3(-F32_INFINITY, -F32_INFINITY, -F32_INFINITY);
     for (u32 i = 0; i < line.length; ++i)
     {
         const u32 child = line.buf[i];
@@ -1161,9 +1127,6 @@ void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(
         }
 
         const struct aabb box = AABBWideGet(&nodes[at].box, slot);
-        const v3 center = V3Scale(V3Add(box.min, box.max), 0.5f);
-        center_min = V3Min(center_min, center);
-        center_max = V3Max(center_max, center);
         buffer[0][i] = (struct DBVHWideRebuildItem)
         {
             .min = box.min,
@@ -1174,17 +1137,7 @@ void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(
         };
     }
 
-    const struct DBVHWideBin root_bin =
-    {
-        .center_min = { center_min.x, center_min.y, center_min.z, 0.0f },
-        .center_max = { center_max.x, center_max.y, center_max.z, 0.0f },
-        .low = 0,
-        .high = line.length,
-        .buffer = 0,
-        .count = nodes[DBVH_WIDE_ROOT].count,
-        .node = DBVH_WIDE_ROOT,
-    };
-    DBVHWideRebuildFromLine(bvh, buffer, bin_stack, free, &root_bin);
+    DBVHWideRebuildFromLine(bvh, buffer, bin_stack, free, DBVH_WIDE_ROOT, line.length);
 
     ArenaPopRecord(tmp);
 
