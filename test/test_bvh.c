@@ -2422,7 +2422,7 @@ struct test_Output DBVHWideSubtreeRebuildTest(struct test_Environment *env)
 
             for (u32 s = 0; s < subtrees.length; ++s)
             {
-                DBVHWideSubtreeRebuild(&bvh, subtrees.buf[s]);
+                DBVHWideSubtreeRebuild(env->mem_1, &bvh, subtrees.buf[s]);
                 DBVHWideValidate(&bvh);
                 ok = ok && DBVHWideTestTreeHolds(&bvh, leaf, count);
             }
@@ -2435,7 +2435,7 @@ struct test_Output DBVHWideSubtreeRebuildTest(struct test_Environment *env)
             leaf[i].node = U32_MAX;
         }
 
-        DBVHWideSubtreeRebuild(&bvh, DBVH_WIDE_ROOT);
+        DBVHWideSubtreeRebuild(env->mem_1, &bvh, DBVH_WIDE_ROOT);
         DBVHWideValidate(&bvh);
         ok = ok && DBVHWideTestTreeHolds(&bvh, leaf, count);
         const struct DBVHWideNode *root = bvh.node.buf + DBVH_WIDE_ROOT;
@@ -3210,7 +3210,7 @@ static u32 DBVHWidePerfRebuildRound(struct DBVHWidePerfQueryInput *in)
     for (u32 i = 0; i < subtrees.length; ++i)
     {
         leaves += in->wide.node.buf[subtrees.buf[i]].count;
-        DBVHWideSubtreeRebuild(&in->wide, subtrees.buf[i]);
+        DBVHWideSubtreeRebuild(&in->mem, &in->wide, subtrees.buf[i]);
     }
     ArenaPopRecord(&in->mem);
 

@@ -1575,12 +1575,13 @@ u32 ds_RebuildJobPhaseDispatch(const ds_JobId job_id)
     struct DBVHWide *bvh = phase->bvh;
     u32 low, high;
 
+    struct arena *frame = g_dynamics_worker[ ds_ThreadSelfIndex() ].frame;
     ds_ParallelFor(pf, range_index)
     {
         ds_ParallelForRange(&low, &high, pf, range_index);
         for (u32 si = low; si < high; ++si)
         {
-            DBVHWideSubtreeRebuild(bvh, phase->subtrees.buf[si]);
+            DBVHWideSubtreeRebuild(frame, bvh, phase->subtrees.buf[si]);
         }
     }
 

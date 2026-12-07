@@ -709,7 +709,7 @@ static void DBVHWideNodeSetLeaves(struct DBVHWide *bvh, const u32 index, const s
     node->flags = (node->flags & DBVH_WIDE_PARENT_SLOT_MASK) | (((u32) 1 << count) - 1);
 }
 
-void DBVHWideSubtreeRebuild(struct DBVHWide *bvh, const u32 subtree)
+void DBVHWideSubtreeRebuild(struct arena *tmp, struct DBVHWide *bvh, const u32 subtree)
 {
     ProfZone;
 
@@ -717,7 +717,7 @@ void DBVHWideSubtreeRebuild(struct DBVHWide *bvh, const u32 subtree)
     struct DBVHWideNode *nodes = bvh->node.buf;
     const u32 count = nodes[subtree].count;
 
-    struct arena *tmp = ArenaPushScratch();
+    ArenaPushRecord(tmp);
     struct DBVHWideRebuildLeaf *buffer[2];
     buffer[0] = ArenaPush(tmp, count*sizeof(struct DBVHWideRebuildLeaf));
     buffer[1] = ArenaPush(tmp, count*sizeof(struct DBVHWideRebuildLeaf));
@@ -957,7 +957,7 @@ void DBVHWideSubtreeRebuild(struct DBVHWide *bvh, const u32 subtree)
         ds_TPoolRemove(bvh->node, reuse[reuse_count]);
     }
 
-    ArenaPopScratch();
+    ArenaPopRecord(tmp);
 
     ProfZoneEnd;
 }
