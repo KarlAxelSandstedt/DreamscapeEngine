@@ -2670,6 +2670,224 @@ struct test_Output DBVHWideSubtreeLineTest(struct test_Environment *env)
     return output;
 }
 
+/* the box of the slot that holds word, a node index or DBVH_WIDE_LEAF | leaf; an empty box if no slot of its parent does */
+static struct aabb DBVHWideTestSlotBox(const struct DBVHWide *bvh, const u32 word)
+{
+    const struct DBVHWideNode *nodes = bvh->node.buf;
+    u32 at = U32_MAX;
+    if (word & DBVH_WIDE_LEAF)
+    {
+        at = bvh->leaf.buf[word & ~DBVH_WIDE_LEAF].parent;
+    }
+    else
+    {
+        at = nodes[word].parent;
+    }
+
+    for (u32 s = 0; s < 4; ++s)
+    {
+        if (nodes[at].child[s] == word)
+        {
+            return AABBWideGet(&nodes[at].box, s);
+        }
+    }
+
+    return (struct aabb)
+    {
+        .min = V3(F32_INFINITY, F32_INFINITY, F32_INFINITY),
+        .max = V3(-F32_INFINITY, -F32_INFINITY, -F32_INFINITY),
+    };
+}
+
+/*
+DBVHWideSubtreeLine at subtree_limit, then DBVHWideTopRebuild on its line and free nodes. 1 if the tree is valid and
+holds its leaves (DBVHWideValidate, DBVHWideTestTreeHolds), every line entry has kept its slot's box, and every
+node below the line is as it was (an entry node but for its parent and its slot in it).
+*/
+static u32 DBVHWideTestTopRebuild(struct arena *mem, struct DBVHWide *bvh, const struct BVHTestLeaf *leaf, const u32 count, const u32 subtree_limit)
+{
+    ArenaPushRecord(mem);
+    ds_Array(u32) line;
+    ds_Array(u32) free;
+    DBVHWideSubtreeLine(mem, &line, &free, bvh, subtree_limit);
+
+    const u32 node_count = bvh->node.shared.a_count_max;
+    struct DBVHWideNode *before = ArenaPushAligned(mem, node_count*sizeof(struct DBVHWideNode), DS_CACHE_LINE);
+    memcpy(before, bvh->node.buf, node_count*sizeof(struct DBVHWideNode));
+    struct aabb *entry_box = ArenaPush(mem, (line.length + 1)*sizeof(struct aabb));
+    for (u32 i = 0; i < line.length; ++i)
+    {
+        entry_box[i] = DBVHWideTestSlotBox(bvh, line.buf[i]);
+    }
+
+    DBVHWideTopRebuild(mem, bvh, line, free);
+    DBVHWideValidate(bvh);
+    u32 ok = DBVHWideTestTreeHolds(bvh, leaf, count);
+
+    const struct DBVHWideNode *nodes = bvh->node.buf;
+    u32 stack[2*BVH_TEST_LEAF_MAX];
+    for (u32 i = 0; ok && i < line.length; ++i)
+    {
+        const u32 entry = line.buf[i];
+        const struct aabb box = DBVHWideTestSlotBox(bvh, entry);
+        if (!AabbContains(&box, entry_box + i) || !AabbContains(entry_box + i, &box))
+        {
+            fprintf(stderr, "top rebuild under a limit of %u: entry %u (%x) has not kept its slot's box\n", subtree_limit, i, entry);
+            ok = 0;
+        }
+
+        if (entry & DBVH_WIDE_LEAF)
+        {
+            continue;
+        }
+
+        u32 sc = 1;
+        stack[0] = entry;
+        while (ok && sc)
+        {
+            sc -= 1;
+            const u32 at = stack[sc];
+            const struct DBVHWideNode *now = nodes + at;
+            const struct DBVHWideNode *was = before + at;
+            u32 same = now->count == was->count && (now->flags & DBVH_WIDE_SLOTS_ALLOCATED) == (was->flags & DBVH_WIDE_SLOTS_ALLOCATED);
+            if (at != entry)
+            {
+                same = same && now->parent == was->parent && now->flags == was->flags;
+            }
+
+            for (u32 s = 0; s < 4; ++s)
+            {
+                const struct aabb box_now = AABBWideGet(&now->box, s);
+                const struct aabb box_was = AABBWideGet(&was->box, s);
+                same = same && now->child[s] == was->child[s] && AabbContains(&box_now, &box_was) && AabbContains(&box_was, &box_now);
+                if (now->child[s] != U32_MAX && !(now->child[s] & DBVH_WIDE_LEAF))
+                {
+                    stack[sc] = now->child[s];
+                    sc += 1;
+                }
+            }
+
+            if (!same)
+            {
+                fprintf(stderr, "top rebuild under a limit of %u: node %u below entry %u (%x) has changed\n", subtree_limit, at, i, entry);
+                ok = 0;
+            }
+        }
+    }
+    ArenaPopRecord(mem);
+
+    return ok;
+}
+
+/*
+DBVHWideTopRebuild on DBVHWideSubtreeLine's line and free nodes (DBVHWideTestTopRebuild):
+    1. trees of 0 to 16 leaves, limit 4: nothing to rebuild up to four leaves, then lines of at most four entries
+       (placed in the root) and of a few more;
+    2. boxes scattered, crowded, and all the same box (every item falls in one sub-bin), limits of 4, 16 and 64:
+       three rebuilds, the second and third over the tree the one before made; the line of every rebuilt tree is
+       DBVHWideTestLine's (DBVHWideTestLineIs);
+    3. nested boxes, limit 4: the tree 84 levels deep comes out with its deepest line entry at most 10 levels down.
+*/
+struct test_Output DBVHWideTopRebuildTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    const u32 count = BVH_TEST_LEAF_MAX;
+    const u32 limit[3] = { 4, 16, 64 };
+    struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
+    u32 deepest = 0;
+    u32 ok = 1;
+
+    for (u32 i = 0; i < count; ++i)
+    {
+        leaf[i].node = U32_MAX;
+    }
+
+    struct DBVHWide few = DBVHWideAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
+    for (u32 i = 0; i < 16; ++i)
+    {
+        ok = ok && DBVHWideTestTopRebuild(env->mem_1, &few, leaf, count, 4);
+        leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
+        leaf[i].body = (u32) RngU64Range(0, 63);
+        leaf[i].node = DBVHWideInsert(&few, leaf[i].body, i, DBVH3TestCategory(i), DBVH3TestGroup(i), &leaf[i].box);
+    }
+    ok = ok && DBVHWideTestTopRebuild(env->mem_1, &few, leaf, count, 4);
+    DBVHWideFree(&few);
+
+    for (u32 pass = 0; pass < 3*3; ++pass)
+    {
+        const u32 boxes = pass % 3;
+        struct DBVHWide bvh = DBVHWideAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
+        const struct aabb same = BVHTestRandomBox(10.0f, 1.0f);
+        for (u32 i = 0; i < count; ++i)
+        {
+            leaf[i].box = same;
+            if (boxes == 0)
+            {
+                leaf[i].box = BVHTestRandomBox(50.0f, 1.0f);
+            }
+            else if (boxes == 1)
+            {
+                leaf[i].box = BVHTestRandomBox(2.0f, 2.0f);
+            }
+
+            leaf[i].body = (u32) RngU64Range(0, 63);
+            leaf[i].node = DBVHWideInsert(&bvh, leaf[i].body, i, DBVH3TestCategory(i), DBVH3TestGroup(i), &leaf[i].box);
+        }
+
+        for (u32 round = 0; round < 3; ++round)
+        {
+            ok = ok && DBVHWideTestTopRebuild(env->mem_1, &bvh, leaf, count, limit[pass / 3]);
+            ok = ok && DBVHWideTestLineIs(env->mem_1, &deepest, &bvh, limit[pass / 3]);
+        }
+        DBVHWideFree(&bvh);
+    }
+
+    /* Box 0 and three small far boxes fill the root; 250 boxes, each inside the one before, go down slot 0, three to a node. */
+    struct DBVHWide deep = DBVHWideAlloc(NULL, 16, 2*BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
+    const v3 far_center[3] = { V3(1000.0f, 0.0f, 0.0f), V3(0.0f, 1000.0f, 0.0f), V3(0.0f, 0.0f, 1000.0f) };
+    for (u32 i = 0; i < count; ++i)
+    {
+        leaf[i].node = U32_MAX;
+    }
+
+    u32 shape = 0;
+    for (u32 i = 0; i < 251; ++i)
+    {
+        const f32 half = 100.0f - 0.25f * (f32) i;
+        leaf[shape].box = (struct aabb) { .min = V3(-half, -half, -half), .max = V3(half, half, half) };
+        leaf[shape].body = shape;
+        leaf[shape].node = DBVHWideInsert(&deep, shape, shape, DBVH3TestCategory(shape), DBVH3TestGroup(shape), &leaf[shape].box);
+        shape += 1;
+        for (u32 k = 0; i == 0 && k < 3; ++k)
+        {
+            leaf[shape].box = (struct aabb)
+            {
+                .min = V3Sub(far_center[k], V3(0.1f, 0.1f, 0.1f)),
+                .max = V3Add(far_center[k], V3(0.1f, 0.1f, 0.1f)),
+            };
+            leaf[shape].body = shape;
+            leaf[shape].node = DBVHWideInsert(&deep, shape, shape, DBVH3TestCategory(shape), DBVH3TestGroup(shape), &leaf[shape].box);
+            shape += 1;
+        }
+    }
+    DBVHWideValidate(&deep);
+
+    ok = ok && DBVHWideTestTopRebuild(env->mem_1, &deep, leaf, count, 4);
+    deepest = 0;
+    ok = ok && DBVHWideTestLineIs(env->mem_1, &deepest, &deep, 4);
+    if (deepest > 10)
+    {
+        fprintf(stderr, "top rebuild: the nested tree's deepest entry is %u levels down after the rebuild, expected at most 10\n", deepest);
+        ok = 0;
+    }
+    DBVHWideFree(&deep);
+
+    TEST_TRUE(ok);
+
+    return output;
+}
+
 struct test_Output DBVHWidePerfQueryInputsTest(struct test_Environment *env);
 
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
@@ -2691,6 +2909,7 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVHWideSubtreesOnWalkTest,
     DBVHWideSubtreeRebuildTest,
     DBVHWideSubtreeLineTest,
+    DBVHWideTopRebuildTest,
     DBVHWidePerfQueryInputsTest,
     MeshTest,
     MeshQueryTest,

@@ -809,6 +809,45 @@ static void DBVHWideNodeSetLeaves(struct DBVHWide *bvh, const u32 index, const s
     node->flags = (node->flags & DBVH_WIDE_PARENT_SLOT_MASK) | (((u32) 1 << count) - 1);
 }
 
+/* node index's slot holds item's child, a leaf or a node; the slot's box is the caller's to set */
+static void DBVHWideNodeSetItem(struct DBVHWide *bvh, const u32 index, const u32 slot, const struct DBVHWideRebuildItem *item)
+{
+    struct DBVHWideNode *nodes = bvh->node.buf;
+    nodes[index].child[slot] = item->child;
+    if (item->child & DBVH_WIDE_LEAF)
+    {
+        struct DBVHWideLeaf *leaf = bvh->leaf.buf + (item->child & ~DBVH_WIDE_LEAF);
+        leaf->parent = index;
+        leaf->flags = slot << DBVH_WIDE_PARENT_SLOT_SHIFT;
+    }
+    else
+    {
+        struct DBVHWideNode *child = nodes + item->child;
+        child->parent = index;
+        child->flags = (child->flags & DBVH_WIDE_SLOTS_ALLOCATED) | (slot << DBVH_WIDE_PARENT_SLOT_SHIFT);
+    }
+}
+
+/* node index's slots: item[0 .. count) in slots 0 .. count - 1, the others empty; count <= 4 */
+static void DBVHWideNodeSetItems(struct DBVHWide *bvh, const u32 index, const struct DBVHWideRebuildItem *item, const u32 count)
+{
+    struct DBVHWideNode *node = bvh->node.buf + index;
+    for (u32 s = 0; s < 4; ++s)
+    {
+        node->child[s] = U32_MAX;
+        AABBWideClear(&node->box, s);
+    }
+
+    for (u32 s = 0; s < count; ++s)
+    {
+        const struct aabb box = { .min = item[s].min, .max = item[s].max };
+        AABBWideSet(&node->box, s, &box);
+        DBVHWideNodeSetItem(bvh, index, s, item + s);
+    }
+
+    node->flags = (node->flags & DBVH_WIDE_PARENT_SLOT_MASK) | (((u32) 1 << count) - 1);
+}
+
 void DBVHWideSubtreeRebuild(struct arena *tmp, struct DBVHWide *bvh, const u32 subtree)
 {
     ProfZone;
@@ -1062,7 +1101,7 @@ void DBVHWideSubtreeRebuild(struct arena *tmp, struct DBVHWide *bvh, const u32 s
     ProfZoneEnd;
 }
 
-void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(u32) line, const ds_Array(u32) free)
+void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(u32) line, ds_Array(u32) free)
 {
     if (line.length == 0)
     {
@@ -1130,7 +1169,7 @@ void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(
     u32 bin_sc = 1;
     if (line.length <= 4)
     {
-        //TODO
+        DBVHWideNodeSetItems(bvh, DBVH_WIDE_ROOT, buffer[0], (u32) line.length);
         bin_sc = 0;
     }
 
@@ -1250,7 +1289,64 @@ void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(
             dst[ start[n]++ ] = src[i];
         }
 
-        //TODO
+        struct DBVHWideNode *node = nodes + bin.node;
+        u32 used = 0;
+        for (u32 n = 0; n < 4; ++n)
+        {
+            const u32 part = high[n] - low[n];
+            const struct aabb box =
+            {
+                .min = V3(child[n].min[0], child[n].min[1], child[n].min[2]),
+                .max = V3(child[n].max[0], child[n].max[1], child[n].max[2]),
+            };
+            AABBWideSet(&node->box, n, &box);
+            node->child[n] = U32_MAX;
+
+            if (part == 1)
+            {
+                DBVHWideNodeSetItem(bvh, bin.node, n, dst + low[n]);
+                used |= (u32) 1 << n;
+            }
+            else if (part > 1)
+            {
+                u32 index;
+                if (free.length)
+                {
+                    free.length -= 1;
+                    index = free.buf[free.length];
+                }
+                else
+                {
+                    index = ds_TPoolAdd(bvh->node).index;
+                }
+
+                node->child[n] = index;
+                nodes[index].parent = bin.node;
+                nodes[index].count = child[n].count;
+                nodes[index].flags = n << DBVH_WIDE_PARENT_SLOT_SHIFT;
+                used |= (u32) 1 << n;
+
+                if (part > 4)
+                {
+                    child[n].low = low[n];
+                    child[n].high = high[n];
+                    child[n].buffer = bin.buffer ^ 1;
+                    child[n].node = index;
+                    bin_stack[bin_sc] = child[n];
+                    bin_sc += 1;
+                }
+                else
+                {
+                    DBVHWideNodeSetItems(bvh, index, dst + low[n], part);
+                }
+            }
+        }
+        node->flags = (node->flags & DBVH_WIDE_PARENT_SLOT_MASK) | used;
+    }
+
+    while (free.length--)
+    {
+        ds_TPoolRemove(bvh->node, free.buf[free.length]);
     }
 
     ArenaPopRecord(tmp);
