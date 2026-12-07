@@ -2453,6 +2453,202 @@ struct test_Output DBVHWideSubtreeRebuildTest(struct test_Environment *env)
     return output;
 }
 
+/*
+The line below node at, slot 0's first, appended to line[count ...]; returns the new count. The line holds every
+child, leaf or node, of at most subtree_limit leaves whose node holds more.
+*/
+static u32 DBVHWideTestLine(u32 *line, const struct DBVHWide *bvh, const u32 subtree_limit, const u32 at, u32 count)
+{
+    const struct DBVHWideNode *node = bvh->node.buf + at;
+    for (u32 s = 0; s < 4; ++s)
+    {
+        const u32 child = node->child[s];
+        if (child == U32_MAX)
+        {
+            continue;
+        }
+
+        if (!(child & DBVH_WIDE_LEAF) && bvh->node.buf[child].count > subtree_limit)
+        {
+            count = DBVHWideTestLine(line, bvh, subtree_limit, child, count);
+            continue;
+        }
+
+        line[count] = child;
+        count += 1;
+    }
+
+    return count;
+}
+
+/*
+1 if DBVHWideSubtreeLine returns DBVHWideTestLine's entries in its order (nothing for a root of at most
+subtree_limit leaves), every entry of at most subtree_limit leaves in a node that holds more, and the entries'
+leaves add up to the tree's. deepest: the deepest entry's depth, if deeper.
+*/
+static u32 DBVHWideTestLineIs(struct arena *mem, u32 *deepest, const struct DBVHWide *bvh, const u32 subtree_limit)
+{
+    u32 expected[2*BVH_TEST_LEAF_MAX];
+    const struct DBVHWideNode *nodes = bvh->node.buf;
+    const u32 leaf_count = nodes[DBVH_WIDE_ROOT].count;
+    u32 expected_count = 0;
+    if (leaf_count > subtree_limit)
+    {
+        expected_count = DBVHWideTestLine(expected, bvh, subtree_limit, DBVH_WIDE_ROOT, 0);
+    }
+
+    ArenaPushRecord(mem);
+    const ds_Array(u32) line = DBVHWideSubtreeLine(mem, bvh, subtree_limit);
+    u32 ok = 1;
+    if (line.length != expected_count)
+    {
+        fprintf(stderr, "line under a limit of %u: %u entries, expected %u\n", subtree_limit, (u32) line.length, expected_count);
+        ok = 0;
+    }
+
+    u32 leaves = 0;
+    for (u32 i = 0; ok && i < expected_count; ++i)
+    {
+        const u32 entry = line.buf[i];
+        if (entry != expected[i])
+        {
+            fprintf(stderr, "line under a limit of %u: entry %u is %x, expected %x\n", subtree_limit, i, entry, expected[i]);
+            ok = 0;
+            continue;
+        }
+
+        u32 below = 1;
+        u32 at = U32_MAX;
+        if (entry & DBVH_WIDE_LEAF)
+        {
+            at = bvh->leaf.buf[entry & ~DBVH_WIDE_LEAF].parent;
+        }
+        else
+        {
+            below = nodes[entry].count;
+            at = nodes[entry].parent;
+        }
+
+        if (below > subtree_limit || nodes[at].count <= subtree_limit)
+        {
+            fprintf(stderr, "line under a limit of %u: entry %u holds %u leaves, its node %u\n", subtree_limit, i, below, nodes[at].count);
+            ok = 0;
+        }
+
+        leaves += below;
+        u32 depth = 1;
+        while (at != DBVH_WIDE_ROOT)
+        {
+            at = nodes[at].parent;
+            depth += 1;
+        }
+        *deepest = U32Max(*deepest, depth);
+    }
+
+    if (ok && expected_count && leaves != leaf_count)
+    {
+        fprintf(stderr, "line under a limit of %u: its entries hold %u leaves, the tree %u\n", subtree_limit, leaves, leaf_count);
+        ok = 0;
+    }
+    ArenaPopRecord(mem);
+
+    return ok;
+}
+
+/*
+DBVHWideSubtreeLine (DBVHWideTestLineIs):
+    1. the empty tree and a tree at or under the limit return nothing;
+    2. random leaves, limits of 4, 8, 64 and every leaf (nothing);
+    3. eight rounds: half of the leaves removed (free slots above the line), then inserted again elsewhere;
+    4. nested boxes, limit 4: a tree 84 levels deep, the line's deepest entry more than 32 levels down.
+*/
+struct test_Output DBVHWideSubtreeLineTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    const u32 count = BVH_TEST_LEAF_MAX;
+    const u32 limit[4] = { 4, 8, 64, BVH_TEST_LEAF_MAX };
+    struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
+    u32 deepest = 0;
+    u32 ok = 1;
+
+    struct DBVHWide bvh = DBVHWideAlloc(NULL, 16, BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (i <= 4)
+        {
+            ok = ok && DBVHWideTestLineIs(env->mem_1, &deepest, &bvh, 4);
+        }
+
+        leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
+        leaf[i].node = DBVHWideInsert(&bvh, i, i, 0, 0, &leaf[i].box);
+    }
+    DBVHWideValidate(&bvh);
+
+    for (u32 round = 0; round < 8; ++round)
+    {
+        for (u32 l = 0; l < 4; ++l)
+        {
+            ok = ok && DBVHWideTestLineIs(env->mem_1, &deepest, &bvh, limit[l]);
+        }
+
+        for (u32 k = round % 2; k < count; k += 2)
+        {
+            DBVHWideRemove(&bvh, leaf[k].node);
+        }
+        DBVHWideValidate(&bvh);
+
+        for (u32 l = 0; l < 4; ++l)
+        {
+            ok = ok && DBVHWideTestLineIs(env->mem_1, &deepest, &bvh, limit[l]);
+        }
+
+        for (u32 k = round % 2; k < count; k += 2)
+        {
+            leaf[k].box = BVHTestRandomBox(10.0f, 1.0f);
+            leaf[k].node = DBVHWideInsert(&bvh, k, k, 0, 0, &leaf[k].box);
+        }
+        DBVHWideValidate(&bvh);
+    }
+    DBVHWideFree(&bvh);
+
+    /* Box 0 and three small far boxes fill the root; 250 boxes, each inside the one before, go down slot 0, three to a node. */
+    struct DBVHWide deep = DBVHWideAlloc(NULL, 16, 2*BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
+    const v3 far_center[3] = { V3(1000.0f, 0.0f, 0.0f), V3(0.0f, 1000.0f, 0.0f), V3(0.0f, 0.0f, 1000.0f) };
+    u32 shape = 0;
+    for (u32 i = 0; i < 251; ++i)
+    {
+        const f32 half = 100.0f - 0.25f * (f32) i;
+        const struct aabb box = { .min = V3(-half, -half, -half), .max = V3(half, half, half) };
+        DBVHWideInsert(&deep, shape, shape, 0, 0, &box);
+        shape += 1;
+        for (u32 k = 0; i == 0 && k < 3; ++k)
+        {
+            const struct aabb small =
+            {
+                .min = V3Sub(far_center[k], V3(0.1f, 0.1f, 0.1f)),
+                .max = V3Add(far_center[k], V3(0.1f, 0.1f, 0.1f)),
+            };
+            DBVHWideInsert(&deep, shape, shape, 0, 0, &small);
+            shape += 1;
+        }
+    }
+    DBVHWideValidate(&deep);
+
+    deepest = 0;
+    ok = ok && DBVHWideTestLineIs(env->mem_1, &deepest, &deep, 4);
+    if (deepest <= 32)
+    {
+        fprintf(stderr, "line: the nested tree's deepest entry is %u levels down, expected more than 32\n", deepest);
+        ok = 0;
+    }
+    DBVHWideFree(&deep);
+
+    TEST_TRUE(ok);
+
+    return output;
+}
+
 struct test_Output DBVHWidePerfQueryInputsTest(struct test_Environment *env);
 
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
@@ -2473,6 +2669,7 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVHWideQueryOnGreaterBodyTest,
     DBVHWideSubtreesOnWalkTest,
     DBVHWideSubtreeRebuildTest,
+    DBVHWideSubtreeLineTest,
     DBVHWidePerfQueryInputsTest,
     MeshTest,
     MeshQueryTest,
