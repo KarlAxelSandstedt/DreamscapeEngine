@@ -95,6 +95,7 @@ struct ds_RuntimeConfig
     u64             dynamics_worker_framesize; /* per dynamics worker: the pipeline's double-buffered frame arenas, bytes */
     u32             dynamics_subtree_limit; /* the proxy tree's partial rebuild: the leaves a subtree holds at most; at least 4 */
     u32             dynamics_leaf_rebuild_budget; /* the proxy tree's partial rebuild: the least number of leaves rebuilt per tick */
+    u32             dynamics_top_rebuild_limit; /* the proxy tree's top rebuild: the leaves a subtree on its line holds at most; at least 4 */
     u64             server_framesize;       /* the server's frame arena: the arrivals and the ticks' scratch memory, bytes */
     u64             vm_commit_chunk_size;   /* VMCommit commits in chunks of this many bytes (rounded up to a power of two
                                                of at least the VM granularity)                                            */

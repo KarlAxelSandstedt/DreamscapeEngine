@@ -551,6 +551,16 @@ ds_Array(u32) DBVHWideSubtreesOnWalk(struct arena *mem, struct DBVHWideWalk *wal
     return subtrees;
 }
 
+ds_Array(u32) DBVHWideSubtreeLine(struct arena *mem, const struct DBVHWide *bvh, const u32 subtree_limit)
+{
+    ProfZone;
+
+    //TODO
+
+    ProfZoneEnd;
+    return (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX };
+}
+
 #define DBVH_WIDE_REBUILD_BINS  8
 
 struct DBVHWideRebuildLeaf
@@ -958,6 +968,15 @@ void DBVHWideSubtreeRebuild(struct arena *tmp, struct DBVHWide *bvh, const u32 s
     }
 
     ArenaPopRecord(tmp);
+
+    ProfZoneEnd;
+}
+
+void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(u32) line)
+{
+    ProfZone;
+
+    //TODO
 
     ProfZoneEnd;
 }
