@@ -572,7 +572,6 @@ void DBVHWideSubtreeLine(struct arena *mem, ds_Array(u32) *line, ds_Array(u32) *
     struct arena *scratch = ArenaPushScratch();
     struct memArray scratch_arr = ArenaPushAlignedAll(scratch, sizeof(u32), sizeof(u32));
     u32 *scratch_free = scratch_arr.addr;
-    u32 free_count = 0;
 
     u32 at = DBVH_WIDE_ROOT;
     enum DBVHWideMove move = DBVH_WIDE_DOWN_0;
@@ -585,14 +584,14 @@ void DBVHWideSubtreeLine(struct arena *mem, ds_Array(u32) *line, ds_Array(u32) *
                 break;
             }
 
-            if (free_count == scratch_arr.len)
+            if (free->length == scratch_arr.len)
             {
                 LogString(T_PHYSICS, S_FATAL, "out-of-memory in subtree line's free nodes, increase thread_scratchsize!");
                 FatalCleanupAndExit();
             }
 
-            scratch_free[free_count] = at;
-            free_count += 1;
+            scratch_free[free->length] = at;
+            free->length += 1;
             move = NodeSlotInParent(nodes + at) + 1;
             at = nodes[at].parent;
             continue;
@@ -625,17 +624,14 @@ void DBVHWideSubtreeLine(struct arena *mem, ds_Array(u32) *line, ds_Array(u32) *
 
     ArenaPopPacked(mem, (mem_arr.len - line->length)*sizeof(u32));
 
-    if (free_count)
+    if (free->length)
     {
-        free->buf = ArenaPush(mem, free_count*sizeof(u32));
+        free->buf = ArenaPushMemcpy(mem, scratch_free, free->length*sizeof(u32));
         if (!free->buf)
         {
             LogString(T_PHYSICS, S_FATAL, "out-of-memory in subtree line's free nodes, increase arena size!");
             FatalCleanupAndExit();
         }
-
-        memcpy(free->buf, scratch_free, free_count*sizeof(u32));
-        free->length = free_count;
     }
     ArenaPopScratch();
 
@@ -1127,14 +1123,13 @@ void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(
     for (u32 i = 0; i < line.length; ++i)
     {
         const u32 child = line.buf[i];
-        u32 count = 1;
-        u32 at;
-        u32 slot;
+        u32 count, at, slot;
         if (child & DBVH_WIDE_LEAF)
         {
             const struct DBVHWideLeaf *leaf = leaves + (child & ~DBVH_WIDE_LEAF);
             at = leaf->parent;
             slot = LeafSlotInParent(leaf);
+            count = 1;
         }
         else
         {
