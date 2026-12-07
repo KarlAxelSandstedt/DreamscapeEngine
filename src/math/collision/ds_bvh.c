@@ -640,14 +640,6 @@ void DBVHWideSubtreeLine(struct arena *mem, ds_Array(u32) *line, ds_Array(u32) *
 
 #define DBVH_WIDE_REBUILD_BINS  8
 
-struct DBVHWideRebuildLeaf
-{
-    v3  min;
-    u32 leaf;
-    v3  max;
-    u32 bin;
-};
-
 struct DBVHWideRebuildItem
 {
     v3  min;
@@ -783,28 +775,6 @@ static void DBVHWideSplitBins(u32 split[8], const struct DBVHWideBin *bin)
     }
 }
 
-/* node index's slots: leaf[0 .. count) in slots 0 .. count - 1, the others empty; count <= 4 */
-static void DBVHWideNodeSetLeaves(struct DBVHWide *bvh, const u32 index, const struct DBVHWideRebuildLeaf *leaf, const u32 count)
-{
-    struct DBVHWideNode *node = bvh->node.buf + index;
-    for (u32 s = 0; s < 4; ++s)
-    {
-        node->child[s] = U32_MAX;
-        AABBWideClear(&node->box, s);
-    }
-
-    for (u32 s = 0; s < count; ++s)
-    {
-        const struct aabb box = { .min = leaf[s].min, .max = leaf[s].max };
-        node->child[s] = DBVH_WIDE_LEAF | leaf[s].leaf;
-        AABBWideSet(&node->box, s, &box);
-        bvh->leaf.buf[leaf[s].leaf].parent = index;
-        bvh->leaf.buf[leaf[s].leaf].flags = s << DBVH_WIDE_PARENT_SLOT_SHIFT;
-    }
-
-    node->flags = (node->flags & DBVH_WIDE_PARENT_SLOT_MASK) | (((u32) 1 << count) - 1);
-}
-
 /* node index's slot holds item's child, a leaf or a node; the slot's box is the caller's to set */
 static void DBVHWideNodeSetItem(struct DBVHWide *bvh, const u32 index, const u32 slot, const struct DBVHWideRebuildItem *item)
 {
@@ -844,327 +814,31 @@ static void DBVHWideNodeSetItems(struct DBVHWide *bvh, const u32 index, const st
     node->flags = (node->flags & DBVH_WIDE_PARENT_SLOT_MASK) | (((u32) 1 << count) - 1);
 }
 
-void DBVHWideSubtreeRebuild(struct arena *tmp, struct DBVHWide *bvh, const u32 subtree)
+/*
+The nodes below root rebuilt over the items buffer[0][0 .. line_length); nodes[root].count and the union of its
+slot boxes must be those of the items. buffer[1] (line_length items) and bin_stack (line_length + 1 bins) are
+scratch. Nodes come from free, then from the pool; the rest of free is removed from the pool.
+*/
+static void DBVHWideRebuildFromLine(struct DBVHWide *bvh, struct DBVHWideRebuildItem *buffer[2], struct DBVHWideBin *bin_stack, ds_Array(u32) free, const u32 root, const u32 line_length)
 {
-    ProfZone;
-
-    const struct DBVHWideLeaf *leaves = bvh->leaf.buf;
     struct DBVHWideNode *nodes = bvh->node.buf;
-    const u32 count = nodes[subtree].count;
 
-    ArenaPushRecord(tmp);
-    struct DBVHWideRebuildLeaf *buffer[2];
-    buffer[0] = ArenaPush(tmp, count*sizeof(struct DBVHWideRebuildLeaf));
-    buffer[1] = ArenaPush(tmp, count*sizeof(struct DBVHWideRebuildLeaf));
-
-    u32 *stack = ArenaPush(tmp, count*sizeof(u32));
-    u32 *reuse = ArenaPush(tmp, count*sizeof(u32));
-    u32 leaf_count = 0;
-    u32 reuse_count = 0;
-    u32 sc = 0;
-    u32 at = subtree;
-    while (1)
-    {
-        u32 allocated = nodes[at].flags & DBVH_WIDE_SLOTS_ALLOCATED;
-        while (allocated)
-        {
-            const u32 child = nodes[at].child[Ctz32(allocated)];
-            allocated &= allocated - 1;
-            if (!(child & DBVH_WIDE_LEAF))
-            {
-                stack[sc] = child;
-                sc += 1;
-                reuse[reuse_count] = child;
-                reuse_count += 1;
-                continue;
-            }
-
-            const u32 index = child & ~DBVH_WIDE_LEAF;
-            buffer[0][leaf_count] = (struct DBVHWideRebuildLeaf)
-            {
-                .min = leaves[index].bbox.min,
-                .leaf = index,
-                .max = leaves[index].bbox.max,
-                .bin = 0,
-            };
-            leaf_count += 1;
-        }
-
-        if (sc == 0)
-        {
-            break;
-        }
-
-        sc -= 1;
-        at = stack[sc];
-    }
-    ds_Assert(leaf_count == count);
-
-    const struct aabb box = AABBWideUnion(&nodes[subtree].box);
-    struct DBVHWideBin *bin_stack = ArenaPush(tmp, (count + 1)*sizeof(struct DBVHWideBin));
+    const struct aabb box = AABBWideUnion(&nodes[root].box);
     bin_stack[0] = (struct DBVHWideBin)
     {
         .min = { box.min.x, box.min.y, box.min.z, 0.0f },
         .max = { box.max.x, box.max.y, box.max.z, 0.0f },
         .low = 0,
-        .high = count,
+        .high = line_length,
         .buffer = 0,
-        .count = count,
-        .node = subtree,
+        .count = nodes[root].count,
+        .node = root,
     };
 
     u32 bin_sc = 1;
-    if (count <= 4)
+    if (line_length <= 4)
     {
-        DBVHWideNodeSetLeaves(bvh, subtree, buffer[0], count);
-        bin_sc = 0;
-    }
-
-    while (bin_sc--)
-    {
-        const struct DBVHWideBin bin = bin_stack[bin_sc];
-        struct DBVHWideRebuildLeaf *src = buffer[bin.buffer];
-        struct DBVHWideRebuildLeaf *dst = buffer[bin.buffer ^ 1];
-
-        u32 axis = 0;
-        for (u32 a = 1; a < 3; ++a)
-        {
-            if (bin.max[axis] - bin.min[axis] < bin.max[a] - bin.min[a])
-            {
-                axis = a;
-            }
-        }
-
-        f32 scale = 0.0f;
-        if (bin.max[axis] - bin.min[axis] > 0.0f)
-        {
-            scale = (f32) DBVH_WIDE_REBUILD_BINS / (bin.max[axis] - bin.min[axis]);
-        }
-
-        struct DBVHWideBin sub_bin[DBVH_WIDE_REBUILD_BINS];
-        for (u32 b = 0; b < DBVH_WIDE_REBUILD_BINS; ++b)
-        {
-            F32W128Store(sub_bin[b].min, F32W128Broadcast(F32_INFINITY));
-            F32W128Store(sub_bin[b].max, F32W128Broadcast(-F32_INFINITY));
-            sub_bin[b].count = 0;
-        }
-
-        for (u32 i = bin.low; i < bin.high; ++i)
-        {
-            const f32 center = 0.5f*(src[i].min.buf[axis] + src[i].max.buf[axis]);
-            const f32 bf = ((center - bin.min[axis])*scale);
-            const u32 b = U32Min((u32) bf, DBVH_WIDE_REBUILD_BINS - 1);
-            ds_Assert(bf >= 0.0f);
-
-            sub_bin[b].count += 1;
-            F32W128Store(sub_bin[b].min, F32W128Min(F32W128Load(sub_bin[b].min), F32W128Load(src[i].min.buf)));
-            F32W128Store(sub_bin[b].max, F32W128Max(F32W128Load(sub_bin[b].max), F32W128Load(src[i].max.buf)));
-            //Note: vector code above read .bin through vector op, so ordering here is important for performance
-            src[i].bin = b;
-        }
-
-        u32 force_split = 0;
-        for (u32 b = 0; b < DBVH_WIDE_REBUILD_BINS; ++b)
-        {
-            force_split |= (sub_bin[b].count == bin.count);
-        }
-
-        if (force_split)
-        {
-            for (u32 b = 0; b < DBVH_WIDE_REBUILD_BINS; ++b)
-            {
-                F32W128Store(sub_bin[b].min, F32W128Broadcast(F32_INFINITY));
-                F32W128Store(sub_bin[b].max, F32W128Broadcast(-F32_INFINITY));
-                sub_bin[b].count = 0;
-            }
-
-            u32 at = bin.low;
-            for (u32 b = 0; b < 4; ++b)
-            {
-                const u32 part = bin.count/4 + (b < bin.count % 4);
-                for (u32 i = at; i < at + part; ++i)
-                {
-                    F32W128Store(sub_bin[b].min, F32W128Min(F32W128Load(sub_bin[b].min), F32W128Load(src[i].min.buf)));
-                    F32W128Store(sub_bin[b].max, F32W128Max(F32W128Load(sub_bin[b].max), F32W128Load(src[i].max.buf)));
-                    src[i].bin = b;
-                }
-
-                sub_bin[b].count = part;
-                at += part;
-            }
-        }
-
-        /* i -> { 0, 1, 2, 3 } */
-        u32 split[8];
-        DBVHWideSplitBins(split, sub_bin);
-
-        u32 low[4] = { bin.low, bin.low, bin.low, bin.low };
-        for (u32 b = 0; b < 8; ++b)
-        {
-            low[1] += sub_bin[b].count & ((u32) 0 - (u32) (split[b] < 1));
-            low[2] += sub_bin[b].count & ((u32) 0 - (u32) (split[b] < 2));
-            low[3] += sub_bin[b].count & ((u32) 0 - (u32) (split[b] < 3));
-        }
-        u32 high[4] = { low[1], low[2], low[3], bin.high };
-
-        struct DBVHWideBin child[4];
-        for (u32 n = 0; n < 4; ++n)
-        {
-            F32W128Store(child[n].min, F32W128Broadcast(F32_INFINITY));
-            F32W128Store(child[n].max, F32W128Broadcast(-F32_INFINITY));
-        }
-
-        for (u32 b = 0; b < 8; ++b)
-        {
-            const u32 n = split[b];
-            F32W128Store(child[n].min, F32W128Min(F32W128Load(child[n].min), F32W128Load(sub_bin[b].min)));
-            F32W128Store(child[n].max, F32W128Max(F32W128Load(child[n].max), F32W128Load(sub_bin[b].max)));
-        }
-
-        u32 start[4] = { low[0], low[1], low[2], low[3] };
-        for (u32 i = bin.low; i < bin.high; ++i)
-        {
-            const u32 n = split[src[i].bin];
-            dst[ start[n]++ ] = src[i];
-        }
-
-        struct DBVHWideNode *node = nodes + bin.node;
-        u32 used = 0;
-        for (u32 n = 0; n < 4; ++n)
-        {
-            const u32 bin_count = high[n] - low[n];
-            const struct aabb box =
-            {
-                .min = V3(child[n].min[0], child[n].min[1], child[n].min[2]),
-                .max = V3(child[n].max[0], child[n].max[1], child[n].max[2]),
-            };
-            AABBWideSet(&node->box, n, &box);
-            node->child[n] = U32_MAX;
-
-            if (bin_count == 1)
-            {
-                const u32 leaf = dst[low[n]].leaf;
-                node->child[n] = DBVH_WIDE_LEAF | leaf;
-                bvh->leaf.buf[leaf].parent = bin.node;
-                bvh->leaf.buf[leaf].flags = n << DBVH_WIDE_PARENT_SLOT_SHIFT;
-                used |= (u32) 1 << n;
-            }
-            else if (bin_count > 1)
-            {
-                u32 index;
-                if (reuse_count)
-                {
-                    reuse_count -= 1;
-                    index = reuse[reuse_count];
-                }
-                else
-                {
-                    index = ds_TPoolAdd(bvh->node).index;
-                }
-
-                node->child[n] = index;
-                nodes[index].parent = bin.node;
-                nodes[index].count = bin_count;
-                nodes[index].flags = n << DBVH_WIDE_PARENT_SLOT_SHIFT;
-                used |= (u32) 1 << n;
-
-                if (bin_count > 4)
-                {
-                    child[n].low = low[n];
-                    child[n].high = high[n];
-                    child[n].buffer = bin.buffer ^ 1;
-                    child[n].count = bin_count;
-                    child[n].node = index;
-                    bin_stack[bin_sc] = child[n];
-                    bin_sc += 1;
-                }
-                else
-                {
-                    DBVHWideNodeSetLeaves(bvh, index, dst + low[n], bin_count);
-                }
-            }
-        }
-        node->flags = (node->flags & DBVH_WIDE_PARENT_SLOT_MASK) | used;
-    }
-
-    while (reuse_count--)
-    {
-        ds_TPoolRemove(bvh->node, reuse[reuse_count]);
-    }
-
-    ArenaPopRecord(tmp);
-
-    ProfZoneEnd;
-}
-
-void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(u32) line, ds_Array(u32) free)
-{
-    if (line.length == 0)
-    {
-        return;
-    }
-
-    ProfZone;
-
-    const struct DBVHWideLeaf *leaves = bvh->leaf.buf;
-    struct DBVHWideNode *nodes = bvh->node.buf;
-
-    ArenaPushRecord(tmp);
-    struct DBVHWideRebuildItem *buffer[2];
-    buffer[0] = ArenaPush(tmp, line.length*sizeof(struct DBVHWideRebuildItem));
-    buffer[1] = ArenaPush(tmp, line.length*sizeof(struct DBVHWideRebuildItem));
-    struct DBVHWideBin *bin_stack = ArenaPush(tmp, (line.length + 1)*sizeof(struct DBVHWideBin));
-    if (!buffer[0] || !buffer[1] || !bin_stack)
-    {
-        LogString(T_PHYSICS, S_FATAL, "out-of-memory in top rebuild, increase arena size!");
-        FatalCleanupAndExit();
-    }
-
-    for (u32 i = 0; i < line.length; ++i)
-    {
-        const u32 child = line.buf[i];
-        u32 count, at, slot;
-        if (child & DBVH_WIDE_LEAF)
-        {
-            const struct DBVHWideLeaf *leaf = leaves + (child & ~DBVH_WIDE_LEAF);
-            at = leaf->parent;
-            slot = LeafSlotInParent(leaf);
-            count = 1;
-        }
-        else
-        {
-            at = nodes[child].parent;
-            slot = NodeSlotInParent(nodes + child);
-            count = nodes[child].count;
-        }
-
-        const struct aabb box = AABBWideGet(&nodes[at].box, slot);
-        buffer[0][i] = (struct DBVHWideRebuildItem)
-        {
-            .min = box.min,
-            .child = child,
-            .max = box.max,
-            .bin = 0,
-            .count = count,
-        };
-    }
-
-    const struct aabb box = AABBWideUnion(&nodes[DBVH_WIDE_ROOT].box);
-    bin_stack[0] = (struct DBVHWideBin)
-    {
-        .min = { box.min.x, box.min.y, box.min.z, 0.0f },
-        .max = { box.max.x, box.max.y, box.max.z, 0.0f },
-        .low = 0,
-        .high = (u32) line.length,
-        .buffer = 0,
-        .count = nodes[DBVH_WIDE_ROOT].count,
-        .node = DBVH_WIDE_ROOT,
-    };
-
-    u32 bin_sc = 1;
-    if (line.length <= 4)
-    {
-        DBVHWideNodeSetItems(bvh, DBVH_WIDE_ROOT, buffer[0], (u32) line.length);
+        DBVHWideNodeSetItems(bvh, root, buffer[0], line_length);
         bin_sc = 0;
     }
 
@@ -1343,6 +1017,127 @@ void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(
     {
         ds_TPoolRemove(bvh->node, free.buf[free.length]);
     }
+}
+
+void DBVHWideSubtreeRebuild(struct arena *tmp, struct DBVHWide *bvh, const u32 subtree)
+{
+    ProfZone;
+
+    const struct DBVHWideLeaf *leaves = bvh->leaf.buf;
+    struct DBVHWideNode *nodes = bvh->node.buf;
+    const u32 count = nodes[subtree].count;
+
+    ArenaPushRecord(tmp);
+    struct DBVHWideRebuildItem *buffer[2];
+    buffer[0] = ArenaPush(tmp, count*sizeof(struct DBVHWideRebuildItem));
+    buffer[1] = ArenaPush(tmp, count*sizeof(struct DBVHWideRebuildItem));
+
+    u32 *stack = ArenaPush(tmp, count*sizeof(u32));
+    u32 *reuse = ArenaPush(tmp, count*sizeof(u32));
+    u32 leaf_count = 0;
+    u32 reuse_count = 0;
+    u32 sc = 0;
+    u32 at = subtree;
+    while (1)
+    {
+        u32 allocated = nodes[at].flags & DBVH_WIDE_SLOTS_ALLOCATED;
+        while (allocated)
+        {
+            const u32 child = nodes[at].child[Ctz32(allocated)];
+            allocated &= allocated - 1;
+            if (!(child & DBVH_WIDE_LEAF))
+            {
+                stack[sc] = child;
+                sc += 1;
+                reuse[reuse_count] = child;
+                reuse_count += 1;
+                continue;
+            }
+
+            const u32 index = child & ~DBVH_WIDE_LEAF;
+            buffer[0][leaf_count] = (struct DBVHWideRebuildItem)
+            {
+                .min = leaves[index].bbox.min,
+                .child = child,
+                .max = leaves[index].bbox.max,
+                .bin = 0,
+                .count = 1,
+            };
+            leaf_count += 1;
+        }
+
+        if (sc == 0)
+        {
+            break;
+        }
+
+        sc -= 1;
+        at = stack[sc];
+    }
+    ds_Assert(leaf_count == count);
+
+    struct DBVHWideBin *bin_stack = ArenaPush(tmp, (count + 1)*sizeof(struct DBVHWideBin));
+    const ds_Array(u32) free = { .buf = reuse, .length = reuse_count, .base = U32_MAX };
+    DBVHWideRebuildFromLine(bvh, buffer, bin_stack, free, subtree, count);
+
+    ArenaPopRecord(tmp);
+
+    ProfZoneEnd;
+}
+
+void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(u32) line, ds_Array(u32) free)
+{
+    if (line.length == 0)
+    {
+        return;
+    }
+
+    ProfZone;
+
+    const struct DBVHWideLeaf *leaves = bvh->leaf.buf;
+    struct DBVHWideNode *nodes = bvh->node.buf;
+
+    ArenaPushRecord(tmp);
+    struct DBVHWideRebuildItem *buffer[2];
+    buffer[0] = ArenaPush(tmp, line.length*sizeof(struct DBVHWideRebuildItem));
+    buffer[1] = ArenaPush(tmp, line.length*sizeof(struct DBVHWideRebuildItem));
+    struct DBVHWideBin *bin_stack = ArenaPush(tmp, (line.length + 1)*sizeof(struct DBVHWideBin));
+    if (!buffer[0] || !buffer[1] || !bin_stack)
+    {
+        LogString(T_PHYSICS, S_FATAL, "out-of-memory in top rebuild, increase arena size!");
+        FatalCleanupAndExit();
+    }
+
+    for (u32 i = 0; i < line.length; ++i)
+    {
+        const u32 child = line.buf[i];
+        u32 count, at, slot;
+        if (child & DBVH_WIDE_LEAF)
+        {
+            const struct DBVHWideLeaf *leaf = leaves + (child & ~DBVH_WIDE_LEAF);
+            at = leaf->parent;
+            slot = LeafSlotInParent(leaf);
+            count = 1;
+        }
+        else
+        {
+            at = nodes[child].parent;
+            slot = NodeSlotInParent(nodes + child);
+            count = nodes[child].count;
+        }
+
+        const struct aabb box = AABBWideGet(&nodes[at].box, slot);
+        buffer[0][i] = (struct DBVHWideRebuildItem)
+        {
+            .min = box.min,
+            .child = child,
+            .max = box.max,
+            .bin = 0,
+            .count = count,
+        };
+    }
+
+    DBVHWideRebuildFromLine(bvh, buffer, bin_stack, free, DBVH_WIDE_ROOT, line.length);
 
     ArenaPopRecord(tmp);
 
