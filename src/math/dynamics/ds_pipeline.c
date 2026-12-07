@@ -2092,8 +2092,10 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         ArenaPopRecord(pipeline->runtime.mem_tick);
 
         ArenaPushRecord(pipeline->runtime.mem_tick);
-        const ds_Array(u32) line = DBVHWideSubtreeLine(pipeline->runtime.mem_tick, &pipeline->dbvh_wide, g_config->dynamics_top_rebuild_limit);
-        DBVHWideTopRebuild(pipeline->runtime.mem_tick, &pipeline->dbvh_wide, line);
+        ds_Array(u32) line;
+        ds_Array(u32) free;
+        DBVHWideSubtreeLine(pipeline->runtime.mem_tick, &line, &free, &pipeline->dbvh_wide, g_config->dynamics_top_rebuild_limit);
+        DBVHWideTopRebuild(pipeline->runtime.mem_tick, &pipeline->dbvh_wide, line, free);
         ArenaPopRecord(pipeline->runtime.mem_tick);
 
         RebuildSubtrees(pipeline, &pipeline->dbvh_wide, &pipeline->dbvh_wide_walk, g_config->dynamics_subtree_limit, g_config->dynamics_leaf_rebuild_budget);

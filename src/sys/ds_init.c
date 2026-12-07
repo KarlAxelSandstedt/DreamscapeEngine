@@ -40,9 +40,9 @@ static u32 g_init_called = 0;
 static struct ds_RuntimeConfig ds_ConfigDefault(void)
 {
     struct ds_RuntimeConfig config = { 0 };
-    config.persistent_size = 256*1024*1024;
+    config.persistent_size = 512*1024*1024;
     config.thread_count = 0;
-    config.thread_scratchsize = 1*1024*1024;
+    config.thread_scratchsize = 2*1024*1024;
     config.thread_scratch_count = 5;
     config.headless = 0;
     config.dynamics_worker_framesize = 8*1024*1024;

@@ -128,8 +128,8 @@ void                DBVHWideReinsertGreedy(struct DBVHWide *bvh, const u32 leaf,
 ds_Array(u32)       DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const struct aabb *bbox, const u32 filter, const i32 group, const u32 body, const struct ds_BitSet *dirty, const u32 filter_on_canonical_body_ordering);
 ds_Array(u32)       DBVHWideSubtreesOnWalk(struct arena *mem, struct DBVHWideWalk *walk, const struct DBVHWide *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget);
 void                DBVHWideSubtreeRebuild(struct arena *tmp, struct DBVHWide *bvh, const u32 subtree);
-ds_Array(u32)       DBVHWideSubtreeLine(struct arena *mem, const struct DBVHWide *bvh, const u32 subtree_limit);
-void                DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(u32) line);
+void                DBVHWideSubtreeLine(struct arena *mem, ds_Array(u32) *line, ds_Array(u32) *free, const struct DBVHWide *bvh, const u32 subtree_limit);
+void                DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(u32) line, const ds_Array(u32) free);
 
 #ifdef __cplusplus
 }

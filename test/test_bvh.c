@@ -2455,9 +2455,10 @@ struct test_Output DBVHWideSubtreeRebuildTest(struct test_Environment *env)
 
 /*
 The line below node at, slot 0's first, appended to line[count ...]; returns the new count. The line holds every
-child, leaf or node, of at most subtree_limit leaves whose node holds more.
+child, leaf or node, of at most subtree_limit leaves whose node holds more. free[*free_count ...]: the nodes
+that hold more, below at and at itself unless it is the root, a node after the nodes below it.
 */
-static u32 DBVHWideTestLine(u32 *line, const struct DBVHWide *bvh, const u32 subtree_limit, const u32 at, u32 count)
+static u32 DBVHWideTestLine(u32 *line, u32 *free, u32 *free_count, const struct DBVHWide *bvh, const u32 subtree_limit, const u32 at, u32 count)
 {
     const struct DBVHWideNode *node = bvh->node.buf + at;
     for (u32 s = 0; s < 4; ++s)
@@ -2470,7 +2471,7 @@ static u32 DBVHWideTestLine(u32 *line, const struct DBVHWide *bvh, const u32 sub
 
         if (!(child & DBVH_WIDE_LEAF) && bvh->node.buf[child].count > subtree_limit)
         {
-            count = DBVHWideTestLine(line, bvh, subtree_limit, child, count);
+            count = DBVHWideTestLine(line, free, free_count, bvh, subtree_limit, child, count);
             continue;
         }
 
@@ -2478,32 +2479,52 @@ static u32 DBVHWideTestLine(u32 *line, const struct DBVHWide *bvh, const u32 sub
         count += 1;
     }
 
+    if (at != DBVH_WIDE_ROOT)
+    {
+        free[*free_count] = at;
+        *free_count += 1;
+    }
+
     return count;
 }
 
 /*
-1 if DBVHWideSubtreeLine returns DBVHWideTestLine's entries in its order (nothing for a root of at most
-subtree_limit leaves), every entry of at most subtree_limit leaves in a node that holds more, and the entries'
-leaves add up to the tree's. deepest: the deepest entry's depth, if deeper.
+1 if DBVHWideSubtreeLine returns DBVHWideTestLine's entries and free nodes in its order (nothing for a root of
+at most subtree_limit leaves), every entry of at most subtree_limit leaves in a node that holds more, and the
+entries' leaves add up to the tree's. deepest: the deepest entry's depth, if deeper.
 */
 static u32 DBVHWideTestLineIs(struct arena *mem, u32 *deepest, const struct DBVHWide *bvh, const u32 subtree_limit)
 {
     u32 expected[2*BVH_TEST_LEAF_MAX];
+    u32 expected_free[2*BVH_TEST_LEAF_MAX];
     const struct DBVHWideNode *nodes = bvh->node.buf;
     const u32 leaf_count = nodes[DBVH_WIDE_ROOT].count;
     u32 expected_count = 0;
+    u32 expected_free_count = 0;
     if (leaf_count > subtree_limit)
     {
-        expected_count = DBVHWideTestLine(expected, bvh, subtree_limit, DBVH_WIDE_ROOT, 0);
+        expected_count = DBVHWideTestLine(expected, expected_free, &expected_free_count, bvh, subtree_limit, DBVH_WIDE_ROOT, 0);
     }
 
     ArenaPushRecord(mem);
-    const ds_Array(u32) line = DBVHWideSubtreeLine(mem, bvh, subtree_limit);
+    ds_Array(u32) line;
+    ds_Array(u32) free;
+    DBVHWideSubtreeLine(mem, &line, &free, bvh, subtree_limit);
     u32 ok = 1;
-    if (line.length != expected_count)
+    if (line.length != expected_count || free.length != expected_free_count)
     {
-        fprintf(stderr, "line under a limit of %u: %u entries, expected %u\n", subtree_limit, (u32) line.length, expected_count);
+        fprintf(stderr, "line under a limit of %u: %u entries and %u free nodes, expected %u and %u\n",
+                subtree_limit, (u32) line.length, (u32) free.length, expected_count, expected_free_count);
         ok = 0;
+    }
+
+    for (u32 i = 0; ok && i < expected_free_count; ++i)
+    {
+        if (free.buf[i] != expected_free[i])
+        {
+            fprintf(stderr, "line under a limit of %u: free node %u is %u, expected %u\n", subtree_limit, i, free.buf[i], expected_free[i]);
+            ok = 0;
+        }
     }
 
     u32 leaves = 0;
@@ -2556,7 +2577,7 @@ static u32 DBVHWideTestLineIs(struct arena *mem, u32 *deepest, const struct DBVH
 }
 
 /*
-DBVHWideSubtreeLine (DBVHWideTestLineIs):
+DBVHWideSubtreeLine, its line and its free nodes (DBVHWideTestLineIs):
     1. the empty tree and a tree at or under the limit return nothing;
     2. random leaves, limits of 4, 8, 64 and every leaf (nothing);
     3. eight rounds: half of the leaves removed (free slots above the line), then inserted again elsewhere;

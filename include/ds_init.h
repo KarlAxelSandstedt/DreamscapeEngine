@@ -42,8 +42,8 @@ Description:
     as the defaults below; the config file then sets the fields it has valid lines for (an unreadable,
     empty or missing file sets none). Programs take key=value arguments (ds_ArgvParse, g_argv):
     ./Executable [config=path] [log=path] [record=path + OPTIONAL(duration)=seconds | replay=path] [hash=path] [headless].
-    Defaults: system rng_seed, 256 MiB persistent arena, thread_count 0 (logical cores - 2),
-    5 x 1 MiB scratch arenas per thread, headless 0.
+    Defaults: system rng_seed, 512 MiB persistent arena, thread_count 0 (logical cores - 2),
+    5 x 2 MiB scratch arenas per thread, headless 0.
     Rules for the program:
     1. ds_Init and ds_Shutdown run once per process, on the same thread. That thread becomes thread
        index 0 and scheduler worker 0 for the rest of the program.

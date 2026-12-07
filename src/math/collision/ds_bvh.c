@@ -551,25 +551,28 @@ ds_Array(u32) DBVHWideSubtreesOnWalk(struct arena *mem, struct DBVHWideWalk *wal
     return subtrees;
 }
 
-ds_Array(u32) DBVHWideSubtreeLine(struct arena *mem, const struct DBVHWide *bvh, const u32 subtree_limit)
+void DBVHWideSubtreeLine(struct arena *mem, ds_Array(u32) *line, ds_Array(u32) *free, const struct DBVHWide *bvh, const u32 subtree_limit)
 {
     ds_Assert(subtree_limit >= 4);
+
+    *line = (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX };
+    *free = (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX };
 
     const struct DBVHWideNode *nodes = bvh->node.buf;
     if (nodes[DBVH_WIDE_ROOT].count <= subtree_limit)
     {
-        return (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX };
+        return;
     }
 
     ProfZone;
 
     struct memArray mem_arr = ArenaPushAlignedAll(mem, sizeof(u32), sizeof(u32));
-    ds_Array(u32) line =
-    {
-        .buf = mem_arr.addr,
-        .length = 0,
-        .base = U32_MAX,
-    };
+    line->buf = mem_arr.addr;
+
+    struct arena *scratch = ArenaPushScratch();
+    struct memArray scratch_arr = ArenaPushAlignedAll(scratch, sizeof(u32), sizeof(u32));
+    u32 *scratch_free = scratch_arr.addr;
+    u32 free_count = 0;
 
     u32 at = DBVH_WIDE_ROOT;
     enum DBVHWideMove move = DBVH_WIDE_DOWN_0;
@@ -582,6 +585,14 @@ ds_Array(u32) DBVHWideSubtreeLine(struct arena *mem, const struct DBVHWide *bvh,
                 break;
             }
 
+            if (free_count == scratch_arr.len)
+            {
+                LogString(T_PHYSICS, S_FATAL, "out-of-memory in subtree line's free nodes, increase thread_scratchsize!");
+                FatalCleanupAndExit();
+            }
+
+            scratch_free[free_count] = at;
+            free_count += 1;
             move = NodeSlotInParent(nodes + at) + 1;
             at = nodes[at].parent;
             continue;
@@ -601,21 +612,34 @@ ds_Array(u32) DBVHWideSubtreeLine(struct arena *mem, const struct DBVHWide *bvh,
             continue;
         }
 
-        if (line.length == mem_arr.len)
+        if (line->length == mem_arr.len)
         {
             LogString(T_PHYSICS, S_FATAL, "out-of-memory in subtree line, increase arena size!");
             FatalCleanupAndExit();
         }
 
-        line.buf[line.length] = child;
-        line.length += 1;
+        line->buf[line->length] = child;
+        line->length += 1;
         move += 1;
     }
 
-    ArenaPopPacked(mem, (mem_arr.len - line.length)*sizeof(u32));
+    ArenaPopPacked(mem, (mem_arr.len - line->length)*sizeof(u32));
+
+    if (free_count)
+    {
+        free->buf = ArenaPush(mem, free_count*sizeof(u32));
+        if (!free->buf)
+        {
+            LogString(T_PHYSICS, S_FATAL, "out-of-memory in subtree line's free nodes, increase arena size!");
+            FatalCleanupAndExit();
+        }
+
+        memcpy(free->buf, scratch_free, free_count*sizeof(u32));
+        free->length = free_count;
+    }
+    ArenaPopScratch();
 
     ProfZoneEnd;
-    return line;
 }
 
 #define DBVH_WIDE_REBUILD_BINS  8
@@ -1029,7 +1053,7 @@ void DBVHWideSubtreeRebuild(struct arena *tmp, struct DBVHWide *bvh, const u32 s
     ProfZoneEnd;
 }
 
-void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(u32) line)
+void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(u32) line, const ds_Array(u32) free)
 {
     ProfZone;
 
