@@ -652,6 +652,15 @@ struct DBVHWideRebuildLeaf
     u32 bin;
 };
 
+struct DBVHWideRebuildItem
+{
+    v3  min;
+    u32 child;
+    v3  max;
+    u32 bin;
+    u32 count;
+};
+
 struct DBVHWideBin
 {
     f32 min[4];
@@ -1055,9 +1064,125 @@ void DBVHWideSubtreeRebuild(struct arena *tmp, struct DBVHWide *bvh, const u32 s
 
 void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(u32) line, const ds_Array(u32) free)
 {
+    if (line.length == 0)
+    {
+        return;
+    }
+
     ProfZone;
 
-    //TODO
+    const struct DBVHWideLeaf *leaves = bvh->leaf.buf;
+    struct DBVHWideNode *nodes = bvh->node.buf;
+
+    ArenaPushRecord(tmp);
+    struct DBVHWideRebuildItem *buffer[2];
+    buffer[0] = ArenaPush(tmp, line.length*sizeof(struct DBVHWideRebuildItem));
+    buffer[1] = ArenaPush(tmp, line.length*sizeof(struct DBVHWideRebuildItem));
+    struct DBVHWideBin *bin_stack = ArenaPush(tmp, (line.length + 1)*sizeof(struct DBVHWideBin));
+    if (!buffer[0] || !buffer[1] || !bin_stack)
+    {
+        LogString(T_PHYSICS, S_FATAL, "out-of-memory in top rebuild, increase arena size!");
+        FatalCleanupAndExit();
+    }
+
+    for (u32 i = 0; i < line.length; ++i)
+    {
+        const u32 child = line.buf[i];
+        u32 count = 1;
+        u32 at;
+        u32 slot;
+        if (child & DBVH_WIDE_LEAF)
+        {
+            const struct DBVHWideLeaf *leaf = leaves + (child & ~DBVH_WIDE_LEAF);
+            at = leaf->parent;
+            slot = LeafSlotInParent(leaf);
+        }
+        else
+        {
+            at = nodes[child].parent;
+            slot = NodeSlotInParent(nodes + child);
+            count = nodes[child].count;
+        }
+
+        const struct aabb box = AABBWideGet(&nodes[at].box, slot);
+        buffer[0][i] = (struct DBVHWideRebuildItem)
+        {
+            .min = box.min,
+            .child = child,
+            .max = box.max,
+            .bin = 0,
+            .count = count,
+        };
+    }
+
+    const struct aabb box = AABBWideUnion(&nodes[DBVH_WIDE_ROOT].box);
+    bin_stack[0] = (struct DBVHWideBin)
+    {
+        .min = { box.min.x, box.min.y, box.min.z, 0.0f },
+        .max = { box.max.x, box.max.y, box.max.z, 0.0f },
+        .low = 0,
+        .high = (u32) line.length,
+        .buffer = 0,
+        .count = nodes[DBVH_WIDE_ROOT].count,
+        .node = DBVH_WIDE_ROOT,
+    };
+
+    u32 bin_sc = 1;
+    if (line.length <= 4)
+    {
+        //TODO
+        bin_sc = 0;
+    }
+
+    while (bin_sc--)
+    {
+        const struct DBVHWideBin bin = bin_stack[bin_sc];
+        struct DBVHWideRebuildItem *src = buffer[bin.buffer];
+
+        u32 axis = 0;
+        for (u32 a = 1; a < 3; ++a)
+        {
+            if (bin.max[axis] - bin.min[axis] < bin.max[a] - bin.min[a])
+            {
+                axis = a;
+            }
+        }
+
+        f32 scale = 0.0f;
+        if (bin.max[axis] - bin.min[axis] > 0.0f)
+        {
+            scale = (f32) DBVH_WIDE_REBUILD_BINS / (bin.max[axis] - bin.min[axis]);
+        }
+
+        struct DBVHWideBin sub_bin[DBVH_WIDE_REBUILD_BINS];
+        u32 sub_items[DBVH_WIDE_REBUILD_BINS];
+        for (u32 b = 0; b < DBVH_WIDE_REBUILD_BINS; ++b)
+        {
+            F32W128Store(sub_bin[b].min, F32W128Broadcast(F32_INFINITY));
+            F32W128Store(sub_bin[b].max, F32W128Broadcast(-F32_INFINITY));
+            sub_bin[b].count = 0;
+            sub_items[b] = 0;
+        }
+
+        for (u32 i = bin.low; i < bin.high; ++i)
+        {
+            const f32 center = 0.5f*(src[i].min.buf[axis] + src[i].max.buf[axis]);
+            const f32 bf = ((center - bin.min[axis])*scale);
+            const u32 b = U32Min((u32) bf, DBVH_WIDE_REBUILD_BINS - 1);
+            ds_Assert(bf >= 0.0f);
+
+            sub_bin[b].count += src[i].count;
+            sub_items[b] += 1;
+            F32W128Store(sub_bin[b].min, F32W128Min(F32W128Load(sub_bin[b].min), F32W128Load(src[i].min.buf)));
+            F32W128Store(sub_bin[b].max, F32W128Max(F32W128Load(sub_bin[b].max), F32W128Load(src[i].max.buf)));
+            //Note: vector code above read .bin through vector op, so ordering here is important for performance
+            src[i].bin = b;
+        }
+
+        //TODO
+    }
+
+    ArenaPopRecord(tmp);
 
     ProfZoneEnd;
 }
