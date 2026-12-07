@@ -2888,6 +2888,113 @@ struct test_Output DBVHWideTopRebuildTest(struct test_Environment *env)
     return output;
 }
 
+/*
+A row of 64 unit boxes 3 m apart and four boxes thousands of metres wide centered inside the row, inserted in a
+scattered order, then rebuilt: by DBVHWideSubtreeRebuild on the root (pass 0), and by that followed by the top
+rebuild at limit 4 (pass 1). The sub-bin range is the bounds of the items' centers, so the wide boxes do not
+stretch it: the root's four slots are used, the deepest leaf has at most four nodes above it (five in pass 1),
+and the unit boxes below each root slot are neighbours in the row (the four stretches of the row add up to no
+more than its length).
+*/
+struct test_Output DBVHWideRebuildWideBoxesTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    const u32 small = 64;
+    const u32 count = small + 4;
+    struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
+    for (u32 i = 0; i < small; ++i)
+    {
+        const v3 center = V3(3.0f * (f32) i, 0.0f, 0.0f);
+        leaf[i].box = (struct aabb) { .min = V3Sub(center, V3(0.5f, 0.5f, 0.5f)), .max = V3Add(center, V3(0.5f, 0.5f, 0.5f)) };
+    }
+
+    for (u32 k = 0; k < 4; ++k)
+    {
+        const v3 center = V3(94.5f + 3.0f * (f32) k, 0.0f, 0.0f);
+        const f32 half = 4000.0f + 1000.0f * (f32) k;
+        leaf[small + k].box = (struct aabb) { .min = V3Sub(center, V3(half, half, half)), .max = V3Add(center, V3(half, half, half)) };
+    }
+
+    u32 ok = 1;
+    for (u32 pass = 0; pass < 2; ++pass)
+    {
+        struct DBVHWide bvh = DBVHWideAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
+        for (u32 i = 0; i < count; ++i)
+        {
+            /* 37 and 68 share no factor: every box once, neighbours in the row far apart in the order */
+            const u32 at = (37 * i) % count;
+            leaf[at].body = at;
+            leaf[at].node = DBVHWideInsert(&bvh, at, at, DBVH3TestCategory(at), DBVH3TestGroup(at), &leaf[at].box);
+        }
+
+        DBVHWideSubtreeRebuild(env->mem_1, &bvh, DBVH_WIDE_ROOT);
+        DBVHWideValidate(&bvh);
+        ok = ok && DBVHWideTestTreeHolds(&bvh, leaf, count);
+        if (pass == 1)
+        {
+            ok = ok && DBVHWideTestTopRebuild(env->mem_1, &bvh, leaf, count, 4);
+        }
+
+        /* per root slot: the stretch of the row its unit boxes cover */
+        const struct DBVHWideNode *root = bvh.node.buf + DBVH_WIDE_ROOT;
+        f32 low[4] = { F32_INFINITY, F32_INFINITY, F32_INFINITY, F32_INFINITY };
+        f32 high[4] = { -F32_INFINITY, -F32_INFINITY, -F32_INFINITY, -F32_INFINITY };
+        u32 deepest = 0;
+        u32 found = 1;
+        for (u32 i = 0; i < count; ++i)
+        {
+            u32 word = DBVH_WIDE_LEAF | leaf[i].node;
+            u32 depth = 1;
+            for (u32 at = bvh.leaf.buf[leaf[i].node].parent; at != DBVH_WIDE_ROOT; at = bvh.node.buf[at].parent)
+            {
+                word = at;
+                depth += 1;
+            }
+            deepest = U32Max(deepest, depth);
+
+            u32 slot = 0;
+            while (slot < 4 && root->child[slot] != word)
+            {
+                slot += 1;
+            }
+
+            if (slot == 4)
+            {
+                found = 0;
+            }
+            else if (i < small)
+            {
+                low[slot] = F32Min(low[slot], 3.0f * (f32) i);
+                high[slot] = F32Max(high[slot], 3.0f * (f32) i);
+            }
+        }
+
+        f32 stretch = 0.0f;
+        for (u32 slot = 0; slot < 4; ++slot)
+        {
+            if (low[slot] <= high[slot])
+            {
+                stretch += high[slot] - low[slot];
+            }
+        }
+
+        const u32 slots = root->flags & DBVH_WIDE_SLOTS_ALLOCATED;
+        const f32 row = 3.0f * (f32) (small - 1);
+        if (!found || slots != 0xf || deepest > 4 + pass || stretch > row)
+        {
+            fprintf(stderr, "wide boxes: pass %u: root slots %x, deepest leaf %u nodes down, stretches %.1f m of a %.1f m row", pass, slots, deepest, stretch, row);
+            fprintf(stderr, " (expected: slots f, at most %u nodes, at most the row); every leaf under a root slot: %u\n", 4 + pass, found);
+            ok = 0;
+        }
+
+        DBVHWideFree(&bvh);
+    }
+    TEST_TRUE(ok);
+
+    return output;
+}
+
 struct test_Output DBVHWidePerfQueryInputsTest(struct test_Environment *env);
 
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
@@ -2910,6 +3017,7 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVHWideSubtreeRebuildTest,
     DBVHWideSubtreeLineTest,
     DBVHWideTopRebuildTest,
+    DBVHWideRebuildWideBoxesTest,
     DBVHWidePerfQueryInputsTest,
     MeshTest,
     MeshQueryTest,
