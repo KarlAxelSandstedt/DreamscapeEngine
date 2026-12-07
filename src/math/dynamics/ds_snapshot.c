@@ -2108,9 +2108,9 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 	pipeline->dbvh3 = DBVH3Alloc(NULL, pipeline->shape_pool.length, 512, 1, GROWABLE);
 	pipeline->dbvh3_sweep_debt = 0;
 	u64 dbvh_node_slots = g_config->vm_size_dbvh_node_allocator / sizeof(struct DBVHWideNode);
-	if (dbvh_node_slots > DBVH_WIDE_LEAF_MAX_COUNT)
+	if (dbvh_node_slots > DBVH_WIDE_LEAF)
 	{
-		dbvh_node_slots = DBVH_WIDE_LEAF_MAX_COUNT;
+		dbvh_node_slots = DBVH_WIDE_LEAF;
 	}
 
 	pipeline->dbvh_wide = DBVHWideAlloc(NULL, pipeline->shape_pool.length, (u32) dbvh_node_slots, g_config->thread_count, GROWABLE);

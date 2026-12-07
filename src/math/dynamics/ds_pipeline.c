@@ -262,9 +262,9 @@ struct ds_Dynamics ds_DynamicsAlloc(const struct ds_DynamicsConfig *config, cons
 	pipeline.bvh[DS_MOTION_KINEMATIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
     pipeline.dbvh3 = DBVH3Alloc(NULL, initial_size, 512, 1, GROWABLE);
     u64 dbvh_node_slots = g_config->vm_size_dbvh_node_allocator / sizeof(struct DBVHWideNode);
-    if (dbvh_node_slots > DBVH_WIDE_LEAF_MAX_COUNT)
+    if (dbvh_node_slots > DBVH_WIDE_LEAF)
     {
-        dbvh_node_slots = DBVH_WIDE_LEAF_MAX_COUNT;
+        dbvh_node_slots = DBVH_WIDE_LEAF;
     }
 
     pipeline.dbvh_wide = DBVHWideAlloc(NULL, initial_size, (u32) dbvh_node_slots, g_config->thread_count, GROWABLE);

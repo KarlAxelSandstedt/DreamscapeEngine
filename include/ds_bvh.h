@@ -34,30 +34,63 @@ extern "C" {
 #include "ds_math.h"
 #include "ds_bitset.h"
 
+/*
+DBVHWideLeaf
+============
+Leaf with stable index
+*/
+
+//TODO docs
+#define DBVH_WIDE_ROOT              0               
+#define DBVH_WIDE_LEAF              ((u32) 1 << 31) /* node->child[i] uppermost bit if leaf */
+#define DBVH_WIDE_SLOTS_ALLOCATED   ((u32) 0xf)     /* node->child[] allocation mask        */
+#define DBVH_WIDE_PARENT_SLOT_MASK  ((u32) 0x30)    /* node's index in parent->child[] mask */
+#define DBVH_WIDE_PARENT_SLOT_SHIFT 4
+
 struct DBVHWideLeaf
 {
-    u32         pool_flags;
+    u32         pool_flags; /* TODO: used? */
     struct aabb bbox;
-    u32         parent;
-    u32         category;
-    i32         group;
-    u32         shape;
-    u32         flags;
+    u32         parent;     /* Internal dbvh node parent                        */
+    u32         category;   /* Categories leaf is part of and may filtered by   */
+
+    /* Group leaf is part of.   
+     *   0 => ignored
+     * < 0 => skip queries between others of same group, regardless of category and filter 
+     * > 0 => accept queries between others of same group, regardless of category and filter 
+     */
+    i32         group;      
+
+    u32         shape;      
+
+    /*
+     * TODO anything else?
+     *
+     * 4-5: index of node or leaf in parent->child[]
+     */
+    u32         flags;      /* TODO: why flags and pool_flags? is it necessary? */
 };
 DEFINE_POOL(DBVHWideLeaf);
-
-#define DBVH_WIDE_ROOT              0
-#define DBVH_WIDE_LEAF_MAX_COUNT    ((u32) 1 << 31)
-#define DBVH_WIDE_SLOTS_ALLOCATED   ((u32) 0xf)
-#define DBVH_WIDE_PARENT_SLOT_MASK  ((u32) 0x30)
-#define DBVH_WIDE_PARENT_SLOT_SHIFT 4
 
 struct ds_Align(DS_CACHE_LINE) DBVHWideNode
 {
     struct AABBWide box;
-    u32             child[4];
-    u32             parent;
-    u32             count;
+
+    /* Dbvh node or leaf child indices, which one is determined by
+     *
+     */
+    u32             child[4];   
+    u32             parent;     /* Internal dbvh node parent    */
+    u32             count;      /* Subtree leaf ount            */
+
+    /*
+     * TODO anything else?
+     *
+     * TODO: do we want leaf bits in flags or stay in child as uppermost bit?
+     *
+     * 0-3: i is set if child[i] is allocated and used 
+     * 4-5: index of node or leaf in parent->child[]
+     */
     u32             flags;
 };
 DEFINE_ARRAY_STRUCT(DBVHWideNode);

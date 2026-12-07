@@ -1511,7 +1511,7 @@ static u32 DBVHWideTestTreeHolds(const struct DBVHWide *bvh, const struct BVHTes
             continue;
         }
 
-        u32 below = DBVH_WIDE_LEAF_MAX_COUNT | leaf[i].node;
+        u32 below = DBVH_WIDE_LEAF | leaf[i].node;
         u32 at = l->parent;
         for (u32 step = 0; at < bvh->node.shared.a_count_max && step < bvh->node.shared.a_count_max; ++step)
         {
@@ -1599,7 +1599,7 @@ struct test_Output DBVHWideInsertTest(struct test_Environment *env)
             ok = ok && DBVHWideTestTreeHolds(&bvh, leaf, count);
             if (i < 4)
             {
-                ok = ok && bvh.node.shared.a_count_max == 1 && bvh.node.buf[DBVH_WIDE_ROOT].child[i] == (DBVH_WIDE_LEAF_MAX_COUNT | leaf[i].node);
+                ok = ok && bvh.node.shared.a_count_max == 1 && bvh.node.buf[DBVH_WIDE_ROOT].child[i] == (DBVH_WIDE_LEAF | leaf[i].node);
             }
         }
 
@@ -1738,7 +1738,7 @@ struct test_Output DBVHWideReinsertGreedyTest(struct test_Environment *env)
         for (u32 step = 0; step < 200 && ok; ++step)
         {
             const u32 i = (u32) RngU64Range(0, count - 1);
-            const u32 word = DBVH_WIDE_LEAF_MAX_COUNT | leaf[i].node;
+            const u32 word = DBVH_WIDE_LEAF | leaf[i].node;
             u32 slot = 0;
             while (slot < 4 && bvh.node.buf[DBVH_WIDE_ROOT].child[slot] != word)
             {
@@ -2161,7 +2161,7 @@ static u32 DBVHWideTestSubtrees(u32 *subtree, u32 *deepest, const struct DBVHWid
 
     for (u32 s = 0; s < 4; ++s)
     {
-        if (!(node->child[s] & DBVH_WIDE_LEAF_MAX_COUNT))
+        if (!(node->child[s] & DBVH_WIDE_LEAF))
         {
             count = DBVHWideTestSubtrees(subtree, deepest, bvh, subtree_limit, node->child[s], depth + 1, count);
         }
@@ -2990,7 +2990,7 @@ static void DBVHWidePerfQueryFree(void *args)
                 while (sc--)
                 {
                     const u32 at = stack[sc];
-                    if (at & DBVH_WIDE_LEAF_MAX_COUNT)
+                    if (at & DBVH_WIDE_LEAF)
                     {
                         leaf_boxes_hit += 1;
                         continue;
@@ -3027,7 +3027,7 @@ static void DBVHWidePerfQueryFree(void *args)
                 for (u32 slot = 0; slot < 4; ++slot)
                 {
                     const u32 child = nodes[at].child[slot];
-                    if (child != U32_MAX && !(child & DBVH_WIDE_LEAF_MAX_COUNT))
+                    if (child != U32_MAX && !(child & DBVH_WIDE_LEAF))
                     {
                         stack[sc] = child;
                         sc += 1;
