@@ -1138,6 +1138,7 @@ void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(
     {
         const struct DBVHWideBin bin = bin_stack[bin_sc];
         struct DBVHWideRebuildItem *src = buffer[bin.buffer];
+        struct DBVHWideRebuildItem *dst = buffer[bin.buffer ^ 1];
 
         u32 axis = 0;
         for (u32 a = 1; a < 3; ++a)
@@ -1177,6 +1178,76 @@ void DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(
             F32W128Store(sub_bin[b].max, F32W128Max(F32W128Load(sub_bin[b].max), F32W128Load(src[i].max.buf)));
             //Note: vector code above read .bin through vector op, so ordering here is important for performance
             src[i].bin = b;
+        }
+
+        const u32 item_count = bin.high - bin.low;
+        u32 force_split = 0;
+        for (u32 b = 0; b < DBVH_WIDE_REBUILD_BINS; ++b)
+        {
+            force_split |= (sub_items[b] == item_count);
+        }
+
+        if (force_split)
+        {
+            for (u32 b = 0; b < DBVH_WIDE_REBUILD_BINS; ++b)
+            {
+                F32W128Store(sub_bin[b].min, F32W128Broadcast(F32_INFINITY));
+                F32W128Store(sub_bin[b].max, F32W128Broadcast(-F32_INFINITY));
+                sub_bin[b].count = 0;
+                sub_items[b] = 0;
+            }
+
+            u32 at = bin.low;
+            for (u32 b = 0; b < 4; ++b)
+            {
+                const u32 part = item_count/4 + (b < item_count % 4);
+                for (u32 i = at; i < at + part; ++i)
+                {
+                    F32W128Store(sub_bin[b].min, F32W128Min(F32W128Load(sub_bin[b].min), F32W128Load(src[i].min.buf)));
+                    F32W128Store(sub_bin[b].max, F32W128Max(F32W128Load(sub_bin[b].max), F32W128Load(src[i].max.buf)));
+                    sub_bin[b].count += src[i].count;
+                    src[i].bin = b;
+                }
+
+                sub_items[b] = part;
+                at += part;
+            }
+        }
+
+        /* i -> { 0, 1, 2, 3 } */
+        u32 split[8];
+        DBVHWideSplitBins(split, sub_bin);
+
+        u32 low[4] = { bin.low, bin.low, bin.low, bin.low };
+        for (u32 b = 0; b < 8; ++b)
+        {
+            low[1] += sub_items[b] & ((u32) 0 - (u32) (split[b] < 1));
+            low[2] += sub_items[b] & ((u32) 0 - (u32) (split[b] < 2));
+            low[3] += sub_items[b] & ((u32) 0 - (u32) (split[b] < 3));
+        }
+        u32 high[4] = { low[1], low[2], low[3], bin.high };
+
+        struct DBVHWideBin child[4];
+        for (u32 n = 0; n < 4; ++n)
+        {
+            F32W128Store(child[n].min, F32W128Broadcast(F32_INFINITY));
+            F32W128Store(child[n].max, F32W128Broadcast(-F32_INFINITY));
+            child[n].count = 0;
+        }
+
+        for (u32 b = 0; b < 8; ++b)
+        {
+            const u32 n = split[b];
+            F32W128Store(child[n].min, F32W128Min(F32W128Load(child[n].min), F32W128Load(sub_bin[b].min)));
+            F32W128Store(child[n].max, F32W128Max(F32W128Load(child[n].max), F32W128Load(sub_bin[b].max)));
+            child[n].count += sub_bin[b].count;
+        }
+
+        u32 start[4] = { low[0], low[1], low[2], low[3] };
+        for (u32 i = bin.low; i < bin.high; ++i)
+        {
+            const u32 n = split[src[i].bin];
+            dst[ start[n]++ ] = src[i];
         }
 
         //TODO
