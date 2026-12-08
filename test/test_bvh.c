@@ -2176,7 +2176,7 @@ of the call before, in DBVHTestSubtrees's order; the first call's may be any of 
 the last subtree leaves the walk at the root moving up; the next call returns none and so does one more; the walk
 is then started again ({ 0 }) and the next call returns the first subtree.
 */
-static u32 DBVHTestWalk(struct arena *mem, struct DBVHWalk *walk, const struct BVH *bvh, const u32 subtree_limit, const u32 calls)
+static u32 DBVHTestWalk(struct arena *mem, struct BVHWalk *walk, const struct BVH *bvh, const u32 subtree_limit, const u32 calls)
 {
     u32 subtree[2*BVH_TEST_LEAF_MAX];
     u32 deepest = 0;
@@ -2190,14 +2190,14 @@ static u32 DBVHTestWalk(struct arena *mem, struct DBVHWalk *walk, const struct B
         if (set.length == 0)
         {
             const ds_Array(u32) again = DBVHSubtreesOnWalk(mem, walk, bvh, subtree_limit, 1);
-            if ((expected != U32_MAX && expected != subtree_count) || again.length != 0 || walk->depth != 0 || walk->next != DBVH_UP)
+            if ((expected != U32_MAX && expected != subtree_count) || again.length != 0 || walk->depth != 0 || walk->next != BVH_UP)
             {
                 fprintf(stderr, "walk call %u: no subtree before subtree number %u of %u, then %u; the walk at depth %u, next %u\n",
                     call, expected, subtree_count, (u32) again.length, walk->depth, (u32) walk->next);
                 ok = 0;
             }
 
-            *walk = (struct DBVHWalk) { 0 };
+            *walk = (struct BVHWalk) { 0 };
             expected = 0;
         }
         else
@@ -2223,7 +2223,7 @@ static u32 DBVHTestWalk(struct arena *mem, struct DBVHWalk *walk, const struct B
             }
 
             expected += 1;
-            if (ok && expected == subtree_count && (walk->depth != 0 || walk->next != DBVH_UP))
+            if (ok && expected == subtree_count && (walk->depth != 0 || walk->next != BVH_UP))
             {
                 fprintf(stderr, "walk call %u: the last subtree returned, the walk at depth %u, next %u, expected the root, moving up\n",
                     call, walk->depth, (u32) walk->next);
@@ -2272,7 +2272,7 @@ struct test_Output DBVHSubtreesOnWalkTest(struct test_Environment *env)
     struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
     u32 subtree[2*BVH_TEST_LEAF_MAX];
     u32 deepest = 0;
-    struct DBVHWalk walk = { 0 };
+    struct BVHWalk walk = { 0 };
     u32 ok = 1;
 
     struct BVH bvh = DBVHAlloc(NULL, 16, BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
@@ -2281,7 +2281,7 @@ struct test_Output DBVHSubtreesOnWalkTest(struct test_Environment *env)
         ArenaPushRecord(env->mem_1);
         const ds_Array(u32) none = DBVHSubtreesOnWalk(env->mem_1, &walk, &bvh, 3, 100);
         const ds_Array(u32) root = DBVHSubtreesOnWalk(env->mem_1, &walk, &bvh, 8, 100);
-        if (none.length != 0 || root.length != 1 || root.buf[0] != BVH_ROOT || walk.path != 0 || walk.depth != 0 || walk.next != DBVH_DOWN_0)
+        if (none.length != 0 || root.length != 1 || root.buf[0] != BVH_ROOT || walk.path != 0 || walk.depth != 0 || walk.next != BVH_DOWN_0)
         {
             fprintf(stderr, "walk on a tree of %u leaves: %u subtrees under a limit of 3, %u under a limit of 8, expected 0 and the root\n", i, (u32) none.length, (u32) root.length);
             ok = 0;
@@ -2310,7 +2310,7 @@ struct test_Output DBVHSubtreesOnWalkTest(struct test_Environment *env)
     }
 
     ArenaPushRecord(env->mem_1);
-    struct DBVHWalk fresh = { 0 };
+    struct BVHWalk fresh = { 0 };
     const ds_Array(u32) hundred = DBVHSubtreesOnWalk(env->mem_1, &fresh, &bvh, 8, 100);
     if (!DBVHTestWalkSetIs(hundred, subtree, subtree_count, 0, reached))
     {
@@ -2322,12 +2322,12 @@ struct test_Output DBVHSubtreesOnWalkTest(struct test_Environment *env)
     for (u32 round = 0; round < 2; ++round)
     {
         ArenaPushRecord(env->mem_1);
-        fresh = (struct DBVHWalk) { 0 };
+        fresh = (struct BVHWalk) { 0 };
         const ds_Array(u32) all = DBVHSubtreesOnWalk(env->mem_1, &fresh, &bvh, 8, U32_MAX);
         const u32 every_one = DBVHTestWalkSetIs(all, subtree, subtree_count, 0, subtree_count);
-        const u32 at_root = (fresh.depth == 0 && fresh.next == DBVH_UP);
+        const u32 at_root = (fresh.depth == 0 && fresh.next == BVH_UP);
         const ds_Array(u32) none = DBVHSubtreesOnWalk(env->mem_1, &fresh, &bvh, 8, U32_MAX);
-        if (!every_one || !at_root || none.length != 0 || fresh.depth != 0 || fresh.next != DBVH_UP)
+        if (!every_one || !at_root || none.length != 0 || fresh.depth != 0 || fresh.next != BVH_UP)
         {
             fprintf(stderr, "walk with a budget above every leaf, round %u: %u subtrees, then %u, expected every one of %u once, then none\n",
                 round, (u32) all.length, (u32) none.length, subtree_count);
@@ -2393,7 +2393,7 @@ struct test_Output DBVHSubtreesOnWalkTest(struct test_Environment *env)
         ok = 0;
     }
 
-    walk = (struct DBVHWalk) { 0 };
+    walk = (struct BVHWalk) { 0 };
     ok = ok && DBVHTestWalk(env->mem_1, &walk, &deep, 4, 9);
     BVHFree(&deep);
 
@@ -2440,7 +2440,7 @@ struct test_Output DBVHSubtreeRebuildTest(struct test_Environment *env)
         for (u32 round = 0; round < 2; ++round)
         {
             ArenaPushRecord(env->mem_1);
-            struct DBVHWalk walk = { 0 };
+            struct BVHWalk walk = { 0 };
             const ds_Array(u32) subtrees = DBVHSubtreesOnWalk(env->mem_1, &walk, &bvh, limit[pass / 3], count);
             if (subtrees.length == 0)
             {
@@ -2916,6 +2916,106 @@ struct test_Output DBVHTopRebuildTest(struct test_Environment *env)
     return output;
 }
 
+/* the area of node's box, box, and of every node box below it, by recursion */
+static f64 BVHTestCostBelow(const struct BVH *bvh, const u32 node, const struct aabb *box)
+{
+    const struct BVHNode *n = bvh->node.buf + node;
+    const v3 size = V3Sub(box->max, box->min);
+    f64 cost = 2.0f*(size.x*(size.y + size.z) + size.y*size.z);
+    for (u32 s = 0; s < 4; ++s)
+    {
+        if ((n->flags & ((u32) 1 << s)) && !(n->child[s] & BVH_LEAF))
+        {
+            const struct aabb child_box = AABBWideGet(&n->box, s);
+            cost += BVHTestCostBelow(bvh, n->child[s], &child_box);
+        }
+    }
+
+    return cost;
+}
+
+/*
+BVHCost, BVHCostRelativeBaseline; every box is on a grid of quarters, so every area and sum is exact:
+    1. an empty tree costs 0, relative 1; one point box costs 0, relative 1 (the rebuilt tree costs 0 too); one
+       unit cube costs its area, 6;
+    2. four unit cubes in a row, 10 apart, cost the root's area, 126; a fifth beside the second turns that slot
+       into a node of area 10: 136. A whole rebuild of the five makes the same tree: relative 1;
+    3. a 6x6x6 lattice of boxes inserted in a scattered order, every fifth removed again: the cost is the
+       recursion's, the relative cost is the cost over the cost after DBVHSubtreeRebuild from the root, and 1 after
+       that rebuild. (Lattice boxes of one node never fall in a single sub-bin, so the rebuilt tree's nodes do not
+       depend on the order its leaves are gathered in.)
+*/
+struct test_Output BVHCostTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+    u32 ok = 1;
+
+    struct BVH point = DBVHAlloc(NULL, 4, 8, g_config->thread_count, GROWABLE);
+    ok = ok && BVHCost(&point) == 0.0f && BVHCostRelativeBaseline(env->mem_1, &point) == 1.0f;
+    const struct aabb point_box = { .min = V3(1.0f, 2.0f, 3.0f), .max = V3(1.0f, 2.0f, 3.0f) };
+    DBVHInsert(&point, 0, 0, 0, 0, &point_box);
+    ok = ok && BVHCost(&point) == 0.0f && BVHCostRelativeBaseline(env->mem_1, &point) == 1.0f;
+    BVHFree(&point);
+
+    struct BVH row = DBVHAlloc(NULL, 4, 8, g_config->thread_count, GROWABLE);
+    for (u32 i = 0; i < 4; ++i)
+    {
+        const f32 x = 10.0f*(f32) i;
+        const struct aabb box = { .min = V3(x - 0.5f, -0.5f, -0.5f), .max = V3(x + 0.5f, 0.5f, 0.5f) };
+        DBVHInsert(&row, i, i, 0, 0, &box);
+        ok = ok && (i != 0 || BVHCost(&row) == 6.0f);
+    }
+    ok = ok && BVHCost(&row) == 126.0f;
+
+    const struct aabb fifth = { .min = V3(10.5f, -0.5f, -0.5f), .max = V3(11.5f, 0.5f, 0.5f) };
+    DBVHInsert(&row, 4, 4, 0, 0, &fifth);
+    BVHValidate(&row);
+    ok = ok && BVHCost(&row) == 136.0f && BVHCostRelativeBaseline(env->mem_1, &row) == 1.0f;
+    BVHFree(&row);
+
+    /* lattice point (77*i) % 216 is the i'th inserted: 77 and 216 are coprime */
+    u32 node[6*6*6];
+    const u32 side = 6;
+    const u32 count = sizeof(node) / sizeof(node[0]);
+    const v3 hw = V3(0.25f, 0.25f, 0.25f);
+    struct BVH bvh = DBVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
+    for (u32 i = 0; i < count; ++i)
+    {
+        const u32 at = (77*i) % count;
+        const v3 c = V3((f32) (at % side), (f32) ((at / side) % side), (f32) (at / (side*side)));
+        const struct aabb box = { .min = V3Sub(c, hw), .max = V3Add(c, hw) };
+        node[i] = DBVHInsert(&bvh, i, i, 0, 0, &box);
+    }
+
+    for (u32 i = 0; i < count; i += 5)
+    {
+        DBVHRemove(&bvh, node[i]);
+    }
+    BVHValidate(&bvh);
+
+    const struct aabb maintained_box = AABBWideUnion(&bvh.node.buf[BVH_ROOT].box);
+    const f32 maintained = BVHCost(&bvh);
+    const f32 relative = BVHCostRelativeBaseline(env->mem_1, &bvh);
+    ok = ok && maintained == (f32) BVHTestCostBelow(&bvh, BVH_ROOT, &maintained_box);
+
+    DBVHSubtreeRebuild(env->mem_1, &bvh, BVH_ROOT);
+    BVHValidate(&bvh);
+    const struct aabb rebuilt_box = AABBWideUnion(&bvh.node.buf[BVH_ROOT].box);
+    const f32 rebuilt = BVHCost(&bvh);
+    const f32 after = BVHCostRelativeBaseline(env->mem_1, &bvh);
+    ok = ok && rebuilt == (f32) BVHTestCostBelow(&bvh, BVH_ROOT, &rebuilt_box);
+    if (rebuilt <= 0.0f || relative != maintained / rebuilt || after != 1.0f)
+    {
+        fprintf(stderr, "cost: %f, rebuilt %f, relative %f, then %f\n", maintained, rebuilt, relative, after);
+        ok = 0;
+    }
+    BVHFree(&bvh);
+
+    TEST_TRUE(ok);
+
+    return output;
+}
+
 struct test_Output DBVHPerfQueryInputsTest(struct test_Environment *env);
 
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
@@ -2938,6 +3038,7 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVHSubtreeRebuildTest,
     DBVHSubtreeLineTest,
     DBVHTopRebuildTest,
+    BVHCostTest,
     DBVHPerfQueryInputsTest,
     MeshTest,
     MeshQueryTest,
@@ -3667,7 +3768,7 @@ The rebuilt query inputs: the tree of a query test after a number of rounds (swe
 
 static u32 DBVHPerfRebuildRound(struct DBVHPerfQueryInput *in)
 {
-    struct DBVHWalk walk = { 0 };
+    struct BVHWalk walk = { 0 };
     u32 leaves = 0;
     ArenaPushRecord(&in->mem);
     const ds_Array(u32) subtrees = DBVHSubtreesOnWalk(&in->mem, &walk, &in->wide, DBVH_PERF_SUBTREE_LIMIT, U32_MAX);

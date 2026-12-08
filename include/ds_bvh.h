@@ -80,10 +80,7 @@ struct ds_Align(DS_CACHE_LINE) BVHNode
     u32             count;      /* Subtree leaf ount            */
 
     /*
-     * TODO anything else?
-     *
      * TODO: do we want leaf bits in flags or stay in child as uppermost bit?
-     *
      * 0-3: i is set if child[i] is allocated and used 
      * 4-5: index of node or leaf in parent->child[]
      */
@@ -98,20 +95,20 @@ struct BVH
     ds_TPool(BVHNode)  node;
 };
 
-enum DBVHMove
+enum BVHMove
 {
-    DBVH_DOWN_0 = 0,
-    DBVH_DOWN_1 = 1,
-    DBVH_DOWN_2 = 2,
-    DBVH_DOWN_3 = 3,
-    DBVH_UP = 4,
+    BVH_DOWN_0 = 0,
+    BVH_DOWN_1 = 1,
+    BVH_DOWN_2 = 2,
+    BVH_DOWN_3 = 3,
+    BVH_UP = 4,
 };
 
-struct DBVHWalk
+struct BVHWalk
 {
     u64                 path;   /* TODO Limited to depth 32 for now (why not just use an array?) */
     u32                 depth;
-    enum DBVHMove       next;
+    enum BVHMove        next;
 };
 
 /* Free allocated resources */
@@ -130,22 +127,19 @@ void                BVHSerialize(struct SS *ss, const struct BVH *bvh);
 u32                 BVHTryDeserialize(struct arena *mem, struct SS *ss, struct BVH *bvh, const u32 growable);
 
 
-//TODO implement
 /* Return the tree's quality measure (lower is better) */
 f32 		        BVHCost(const struct BVH *bvh);
-//TODO implement
 /* Return BVHCost(bvh) / BVHCost(bvh_rebuilt_from_root) */
-f32                 BVHCostRelativeBaseline(const struct BVH *bvh);
+f32                 BVHCostRelativeBaseline(struct arena *tmp, const struct BVH *bvh);
 
 /*
- * TODO
- * category: Given a query, group and filter, overlap will be reported if 
- *           (leaf.category & filter) AND (leaf.group >= 0 || leaf.group != group)
- * group: Overrides filter/categories, and is provided in queries;
- *        == 0 is ignored and overrides nothing.
- *         > 0 then any overlap with leaf.group == group is reported, regardless of filtering
- *         < 0 then any overlap with leaf.group == group is ignored, regardless of filtering
- */ 
+ * Return filtered shapes overlapping the provided bounding box.
+ *
+ * filter: Leaf with (category & filter) != 0 is not reported.
+ *  group: Override filter where leaf.group == group and group != 0:
+ *          > 0 leaf is reported, no matter its category
+ *          < 0 leaf is NOT reported, no matter its category
+ */  
 ds_Array(u32)       BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 filter, const i32 group);
 
 
@@ -169,7 +163,7 @@ void                DBVHReinsertGreedy(struct BVH *bvh, const u32 leaf, const st
 ds_Array(u32)       DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, const struct BVHLeaf *leaf, const struct ds_BitSet *dirty, const u32 filter);
 
 //TODO
-ds_Array(u32)       DBVHSubtreesOnWalk(struct arena *mem, struct DBVHWalk *walk, const struct BVH *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget);
+ds_Array(u32)       DBVHSubtreesOnWalk(struct arena *mem, struct BVHWalk *walk, const struct BVH *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget);
 //TODO
 void                DBVHSubtreeRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree);
 //TODO

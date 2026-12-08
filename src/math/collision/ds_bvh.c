@@ -449,7 +449,7 @@ ds_Array(u32) DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, c
     return BVHQueryInternal(mem, bvh, &leaf->bbox, filter, leaf->group, leaf->body, dirty, 1);
 }
 
-ds_Array(u32) DBVHSubtreesOnWalk(struct arena *mem, struct DBVHWalk *walk, const struct BVH *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget)
+ds_Array(u32) DBVHSubtreesOnWalk(struct arena *mem, struct BVHWalk *walk, const struct BVH *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget)
 {
     ProfZone;
 
@@ -486,7 +486,7 @@ ds_Array(u32) DBVHSubtreesOnWalk(struct arena *mem, struct DBVHWalk *walk, const
 
     u32 at = BVH_ROOT;
     u32 depth = 0;
-    enum DBVHMove move = walk->next;
+    enum BVHMove move = walk->next;
     while (depth < walk->depth)
     {
         const u32 slot = (walk->path >> 2*depth) & 3;
@@ -505,7 +505,7 @@ ds_Array(u32) DBVHSubtreesOnWalk(struct arena *mem, struct DBVHWalk *walk, const
     u32 leaves_rebuilt = 0;
     while (1)
     {
-        if (move == DBVH_UP)
+        if (move == BVH_UP)
         {
             /* back at the root: the walk stays here, moving up, whatever is left of the budget */
             if (at == BVH_ROOT)
@@ -550,7 +550,7 @@ ds_Array(u32) DBVHSubtreesOnWalk(struct arena *mem, struct DBVHWalk *walk, const
         path = (path & ~((u64) 3 << 2*depth)) | ((u64) move << 2*depth);
         at = child;
         depth += 1;
-        move = DBVH_DOWN_0;
+        move = BVH_DOWN_0;
     }
 
     walk->path = path;
@@ -585,10 +585,10 @@ void DBVHSubtreeLine(struct arena *mem, ds_Array(u32) *line, ds_Array(u32) *free
     u32 *scratch_free = scratch_arr.addr;
 
     u32 at = BVH_ROOT;
-    enum DBVHMove move = DBVH_DOWN_0;
+    enum BVHMove move = BVH_DOWN_0;
     while (1)
     {
-        if (move == DBVH_UP)
+        if (move == BVH_UP)
         {
             if (at == BVH_ROOT)
             {
@@ -618,7 +618,7 @@ void DBVHSubtreeLine(struct arena *mem, ds_Array(u32) *line, ds_Array(u32) *free
         if (!(child & BVH_LEAF) && nodes[child].count > subtree_limit)
         {
             at = child;
-            move = DBVH_DOWN_0;
+            move = BVH_DOWN_0;
             continue;
         }
 
@@ -1249,4 +1249,88 @@ void BVHValidate(const struct BVH *bvh)
     }
 
     ds_Assert(at == U32_MAX && leaf_count == bvh->leaf.count && node_count <= node_count_max);
+}
+
+f32 BVHCost(const struct BVH *bvh)
+{
+    const struct BVHNode *nodes = bvh->node.buf;
+    if (nodes[BVH_ROOT].count == 0)
+    {
+        return 0.0f;
+    }
+
+    const struct aabb root_box = AABBWideUnion(&nodes[BVH_ROOT].box);
+    const v3 size = V3Sub(root_box.max, root_box.min);
+    f64 cost = 2.0f*(size.x*(size.y + size.z) + size.y*size.z);
+
+    /* depth first through the links in slot order: the sum's order is the tree's, not the node indices' */
+    u32 at = BVH_ROOT;
+    u32 slot = 0;
+    while (1)
+    {
+        const struct BVHNode *node = nodes + at;
+
+        /* the next child node from slot on; an empty slot holds U32_MAX, which carries BVH_LEAF */
+        while (slot < 4 && (node->child[slot] & BVH_LEAF))
+        {
+            slot += 1;
+        }
+
+        if (slot < 4)
+        {
+            f32 area[4];
+            AABBWideArea(area, &node->box);
+            cost += area[slot];
+            at = node->child[slot];
+            slot = 0;
+        }
+        else if (at != BVH_ROOT)
+        {
+            slot = NodeSlotInParent(node) + 1;
+            at = node->parent;
+        }
+        else
+        {
+            break;
+        }
+    }
+
+    return (f32) cost;
+}
+
+f32 BVHCostRelativeBaseline(struct arena *tmp, const struct BVH *bvh)
+{
+    const u32 count = bvh->leaf.count;
+    if (count == 0)
+    {
+        return 1.0f;
+    }
+
+    ProfZone;
+
+    /* a tree of count leaves holds at most count nodes */
+    ArenaPushRecord(tmp);
+    struct BVH rebuilt = DBVHAlloc(tmp, count, count, bvh->node.shared.magazine.thread_count, NOT_GROWABLE);
+    for (u32 i = 0; i < bvh->leaf.count_max; ++i)
+    {
+        const struct BVHLeaf *leaf = bvh->leaf.buf + i;
+        if (ds_PoolSlotAllocated(leaf))
+        {
+            DBVHInsert(&rebuilt, leaf->body, leaf->shape, leaf->category, leaf->group, &leaf->bbox);
+        }
+    }
+    DBVHSubtreeRebuild(tmp, &rebuilt, BVH_ROOT);
+    const f32 baseline = BVHCost(&rebuilt);
+    BVHFree(&rebuilt);
+    ArenaPopRecord(tmp);
+
+    f32 relative = 1.0f;
+    if (baseline > 0.0f)
+    {
+        relative = BVHCost(bvh) / baseline;
+    }
+
+    ProfZoneEnd;
+
+    return relative;
 }

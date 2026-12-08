@@ -2361,7 +2361,7 @@ struct ds_Dynamics
     struct DBVH3                    dbvh3;
     u32                             dbvh3_sweep_debt;
     struct BVH                      dbvh_wide;
-    struct DBVHWalk                 dbvh_wide_walk;
+    struct BVHWalk                  dbvh_wide_walk;
 
     struct ds_BitSet                shape_dirty_set;        /* the shapes whose proxy box changed since the last broadphase: they query for pairs, then the set is cleared */
     ds_CPool(ds_ProxyQuery)         dirty_shape_query;      /* per shape index: the broadphase's new pairs of the frame */

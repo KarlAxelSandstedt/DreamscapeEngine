@@ -2114,7 +2114,7 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 	}
 
 	pipeline->dbvh_wide = DBVHAlloc(NULL, pipeline->shape_pool.length, (u32) dbvh_node_slots, g_config->thread_count, GROWABLE);
-	pipeline->dbvh_wide_walk = (struct DBVHWalk) { .next = DBVH_UP };
+	pipeline->dbvh_wide_walk = (struct BVHWalk) { .next = BVH_UP };
 	for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
 	{
 		struct ds_Shape *shape = pipeline->shape_pool.buf + i;

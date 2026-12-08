@@ -208,7 +208,7 @@ struct World
 
     struct BVH         tree;
     struct BVH         reference;
-    struct DBVHWalk     walk;
+    struct BVHWalk     walk;
     struct arena            mem;
 
     u64                     items[WORLD_TIMER_COUNT];
@@ -572,7 +572,7 @@ static void WorldTick(struct World *w, const u32 tick)
     w->reinserts += dirty_count;
 
     ArenaPushRecord(&w->mem);
-    if (w->walk.depth == 0 && w->walk.next == DBVH_UP)
+    if (w->walk.depth == 0 && w->walk.next == BVH_UP)
     {
         ds_Array(u32) line;
         ds_Array(u32) free;
@@ -582,7 +582,7 @@ static void WorldTick(struct World *w, const u32 tick)
         DBVHTopRebuild(&w->mem, &w->tree, line, free);
         WorldTimeEnd(w, WORLD_TIMER_TOP);
         w->items[WORLD_TIMER_TOP] += entries;
-        w->walk = (struct DBVHWalk) { 0 };
+        w->walk = (struct BVHWalk) { 0 };
     }
     else
     {
@@ -1402,7 +1402,7 @@ static void W04BurstStep(struct World *w, const u32 tick)
     if ((tick == w->event[0] && (w->run->variant & 1)) || (tick == w->event[2] && (w->run->variant & 2)))
     {
         WorldBuild(w, tick);
-        w->walk = (struct DBVHWalk) { 0 };
+        w->walk = (struct BVHWalk) { 0 };
     }
 
     if (tick == w->event[0] + w->event[1] + 2)
@@ -2396,7 +2396,7 @@ static void WorldReset(struct World *w)
 {
     DBVHFlush(&w->tree);
     DBVHFlush(&w->reference);
-    w->walk = (struct DBVHWalk) { .next = DBVH_UP };
+    w->walk = (struct BVHWalk) { .next = BVH_UP };
     memset(w->leaf, 0xff, w->capacity*sizeof(u32));
     memset(w->reference_leaf, 0xff, w->capacity*sizeof(u32));
     memset(w->rebuilt, 0, w->capacity*sizeof(u32));

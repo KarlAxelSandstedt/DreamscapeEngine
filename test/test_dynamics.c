@@ -10414,9 +10414,9 @@ static struct test_Output DynamicsProxyTreeRoundTest(struct test_Environment *en
     struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
     ds_DynamicsConfigPush(&pipeline);
 
-    const struct DBVHWalk *walk = &pipeline.dbvh_wide_walk;
+    const struct BVHWalk *walk = &pipeline.dbvh_wide_walk;
     u32 ok = 1;
-    if (walk->depth != 0 || walk->next != DBVH_UP)
+    if (walk->depth != 0 || walk->next != BVH_UP)
     {
         fprintf(stderr, "proxy tree rounds: a new pipeline's walk is at depth %u, next %u, expected the root, moving up\n",
             walk->depth, (u32) walk->next);
@@ -10436,13 +10436,13 @@ static struct test_Output DynamicsProxyTreeRoundTest(struct test_Environment *en
     u32 top_ticks = 0;
     for (u32 tick = 0; ok && tick < PROXY_TREE_ROUND_TEST_TICKS; ++tick)
     {
-        const struct DBVHWalk before = *walk;
+        const struct BVHWalk before = *walk;
         ds_DynamicsTick(DynamicsTestTickArena(), &pipeline, NSEC_PER_SEC / 60);
-        if (before.depth == 0 && before.next == DBVH_UP)
+        if (before.depth == 0 && before.next == BVH_UP)
         {
             top_ticks += 1;
             walk_ticks = 0;
-            if (walk->path != 0 || walk->depth != 0 || walk->next != DBVH_DOWN_0)
+            if (walk->path != 0 || walk->depth != 0 || walk->next != BVH_DOWN_0)
             {
                 fprintf(stderr, "proxy tree rounds: tick %u rebuilt the top and left the walk at depth %u, next %u, expected { 0 }\n",
                     tick, walk->depth, (u32) walk->next);
