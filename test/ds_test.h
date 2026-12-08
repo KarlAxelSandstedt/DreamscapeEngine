@@ -146,6 +146,9 @@ extern struct suite_Performance *memory_performance_suite;
 extern struct suite_Performance *dynamics_performance_suite;
 extern struct suite_Performance *bvh_performance_suite;
 
+/* the DBVHWide stress worlds (test_bvh_worlds.c): the runs bvh_worlds.txt in the working directory selects */
+void BVHWorldsRun(void);
+
 extern struct suite_Correctness *allocator_correctness_suite;
 extern struct suite_Correctness *kas_string_correctness_suite;
 extern struct suite_Correctness *serialize_correctness_suite;
@@ -167,6 +170,7 @@ extern struct suite_Correctness *asset_correctness_suite;
 extern struct suite_Correctness *shape_correctness_suite;
 extern struct suite_Correctness *raycast_correctness_suite;
 extern struct suite_Correctness *bvh_correctness_suite;
+extern struct suite_Correctness *bvh_worlds_correctness_suite;
 extern struct suite_Correctness *renderer_correctness_suite;
 extern struct suite_Correctness *ui_correctness_suite;
 extern struct suite_Correctness *simulation_correctness_suite;

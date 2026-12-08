@@ -8,6 +8,7 @@ add_library(DreamscapeTestAPI
 	test_shape.c
 	test_raycast.c
 	test_bvh.c
+	test_bvh_worlds.c
 	test_renderer.c
 	test_ui.c
 	test_cmd.c

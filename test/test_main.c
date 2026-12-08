@@ -342,6 +342,7 @@ void ds_TestMainCorrectness(void)
     run_suite(shape_correctness_suite, &env, 1);
     run_suite(raycast_correctness_suite, &env, 1);
     run_suite(bvh_correctness_suite, &env, 1);
+    run_suite(bvh_worlds_correctness_suite, &env, 1);
     run_suite(renderer_correctness_suite, &env, 1);
     run_suite(ui_correctness_suite, &env, 1);
     run_suite(cmd_correctness_suite, &env, 1);
@@ -379,6 +380,7 @@ void ds_TestMainPerformance(void)
 	run_performance_suite(memory_performance_suite);
 	run_performance_suite(dynamics_performance_suite);
 	run_performance_suite(bvh_performance_suite);
+	BVHWorldsRun();
 }
 
 #else
