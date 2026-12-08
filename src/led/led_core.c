@@ -1667,7 +1667,7 @@ void led_SensorSetup(struct led *led)
     {
         struct mesh *mesh = ArenaPush(&led->mem_persistent, sizeof(struct mesh));
         *mesh = TriMeshHeightfield(&led->mem_persistent, 13, 6.0f, patch_kind[i]);
-        MeshConstruct(&led->mem_persistent, mesh, 8);
+        MeshConstruct(&led->mem_persistent, mesh);
         led_CollisionMeshAdd(led, Utf8Cstr(sys_win->ui->mem_frame, patch[i]), mesh);
     }
 
@@ -1841,7 +1841,7 @@ static void led_MeshSceneShapeAdd(struct led *led, const char *id, const enum le
 	struct ds_Window *sys_win = ds_WindowAddress(g_editor->window);
 	struct mesh *mesh = ArenaPush(&led->mem_persistent, sizeof(struct mesh));
 	*mesh = TriMeshHeightfield(&led->mem_persistent, 32, 20.0f, kind);
-	MeshConstruct(&led->mem_persistent, mesh, 8);
+	MeshConstruct(&led->mem_persistent, mesh);
 	led_CollisionMeshAdd(led, Utf8Cstr(sys_win->ui->mem_frame, id), mesh);
 }
 
@@ -2427,21 +2427,7 @@ void led_WallSmashSimulationSetup(struct led *led)
 
 	struct mesh *mesh = ArenaPush(&led->mem_persistent, sizeof(struct mesh));
 	*mesh = TriMeshPerlinNoise(&led->mem_persistent, 64, 200.0f);
-	f32 best_cost = F32_INFINITY;
-	u32 best_bin_count = 8;
-	for (u32 i = 8; i < 16; ++i)
-	{
-		ArenaPushRecord(&led->mem_persistent);
-		MeshConstruct(&led->mem_persistent, mesh, i);
-		const f32 cost = BVHCost(&mesh->bvh);
-		if (cost < best_cost)
-		{
-			best_cost = cost;
-			best_bin_count = i;
-		}
-		ArenaPopRecord(&led->mem_persistent);
-	}
-	MeshConstruct(&led->mem_persistent, mesh, best_bin_count);
+	MeshConstruct(&led->mem_persistent, mesh);
 	id = Utf8Cstr(sys_win->ui->mem_frame, "c_mesh");
     led_CollisionMeshAdd(led, id, mesh);
 

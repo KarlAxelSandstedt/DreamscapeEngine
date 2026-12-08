@@ -5,5 +5,4 @@
 #include "c_hull.c"
 #include "c_contact.c"
 #include "c_raycast.c"
-#include "bvh.c"
 #include "ds_bvh.c"

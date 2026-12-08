@@ -502,7 +502,7 @@ static struct c_Shape RcTerrain(struct arena *mem, const u32 cells, const f32 ce
             mesh->tri[t++] = (v3u32) { .buf = { b, c, d } };
         }
     }
-    MeshConstruct(mem, mesh, 8);
+    MeshConstruct(mem, mesh);
     return shape;
 }
 

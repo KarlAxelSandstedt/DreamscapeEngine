@@ -790,7 +790,7 @@ static void ToiTestRoom(struct c_Shape *shape, struct arena *mem, const u32 wall
         mesh->tri[2*i + 1] = (v3u32) { .buf = { 4*i + 0, 4*i + 2, 4*i + 3 } };
     }
 
-    MeshConstruct(mem, mesh, 8);
+    MeshConstruct(mem, mesh);
 }
 
 #define TOI_TEST_TERRAIN_CELLS 6
@@ -835,7 +835,7 @@ static void ToiTestTerrain(struct c_Shape *shape, struct arena *mem, const f32 h
         }
     }
 
-    MeshConstruct(mem, mesh, 8);
+    MeshConstruct(mem, mesh);
 }
 
 /*

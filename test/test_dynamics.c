@@ -4528,7 +4528,7 @@ static struct c_Shape SensorMeshTestGrid(struct arena *mem, const u32 n, const f
         }
     }
 
-    MeshConstruct(mem, mesh, 8);
+    MeshConstruct(mem, mesh);
     return shape;
 }
 
@@ -4565,7 +4565,7 @@ static struct c_Shape SensorMeshTestBox(struct arena *mem, const v3 hw)
         mesh->tri[2*f + 1] = (v3u32) { .buf = { quad[f][0], quad[f][2], quad[f][3] } };
     }
 
-    MeshConstruct(mem, mesh, 8);
+    MeshConstruct(mem, mesh);
     return shape;
 }
 

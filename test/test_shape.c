@@ -742,7 +742,7 @@ static struct test_Output ShapeDatabaseTest(struct test_Environment *env)
     const struct c_Shape empty_hull = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelEmpty() };
     TEST_EQUAL(SDB_STUB, c_ShapeDBAdd(&db, Utf8Inline("empty_hull"), &empty_hull).index);
     struct c_Shape empty_mesh = { .type = C_SHAPE_TRI_MESH };
-    MeshConstruct(env->mem_1, &empty_mesh.mesh, 8);
+    MeshConstruct(env->mem_1, &empty_mesh.mesh);
     TEST_EQUAL(SDB_STUB, c_ShapeDBAdd(&db, Utf8Inline("empty_mesh"), &empty_mesh).index);
     TEST_EQUAL(2, db.sdb.pool.count);
 
@@ -791,7 +791,7 @@ static struct test_Output ShapeDatabaseTest(struct test_Environment *env)
     quad.mesh.tri = ArenaPush(env->mem_1, sizeof(quad_tri));
     memcpy(quad.mesh.v, quad_v, sizeof(quad_v));
     memcpy(quad.mesh.tri, quad_tri, sizeof(quad_tri));
-    MeshConstruct(env->mem_1, &quad.mesh, 8);
+    MeshConstruct(env->mem_1, &quad.mesh);
     const u32 quad_index = c_ShapeDBAdd(&db, Utf8Inline("quad"), &quad).index;
     TEST_TRUE(quad_index != SDB_STUB);
     memset(quad.mesh.v, 0xff, sizeof(quad_v));
@@ -813,6 +813,47 @@ static struct test_Output ShapeDatabaseTest(struct test_Environment *env)
     BVHValidate(&copy->bvh);
     const struct aabb root = AABBWideUnion(&copy->bvh.node.buf[BVH_ROOT].box);
     TEST_TRUE(root.min.x == 0.0f && root.min.z == 0.0f && root.max.x == 1.0f && root.max.z == 1.0f);
+
+    /* a mesh copy's node slab holds the tree's nodes and no more: a 16 x 16 grid, 512 triangles */
+    const u32 cells = 16;
+    const u32 side = cells + 1;
+    struct c_Shape grid = { .type = C_SHAPE_TRI_MESH, .mesh = { .v_count = side*side, .tri_count = 2*cells*cells } };
+    grid.mesh.v = ArenaPush(env->mem_1, grid.mesh.v_count*sizeof(v3));
+    grid.mesh.tri = ArenaPush(env->mem_1, grid.mesh.tri_count*sizeof(v3u32));
+    for (u32 i = 0; i < side; ++i)
+    {
+        for (u32 j = 0; j < side; ++j)
+        {
+            grid.mesh.v[i*side + j] = V3((f32) i, 0.0f, (f32) j);
+        }
+    }
+
+    for (u32 i = 0; i < cells; ++i)
+    {
+        for (u32 j = 0; j < cells; ++j)
+        {
+            const u32 a = i*side + j;
+            const u32 b = (i + 1)*side + j;
+            grid.mesh.tri[2*(i*cells + j)] = (v3u32) { .buf = { a, a + 1, b } };
+            grid.mesh.tri[2*(i*cells + j) + 1] = (v3u32) { .buf = { b, a + 1, b + 1 } };
+        }
+    }
+
+    MeshConstruct(env->mem_1, &grid.mesh);
+    TEST_NOT_ZERO(grid.mesh.bvh.leaf.buf);
+    const u32 grid_nodes = BVHNodeCount(&grid.mesh.bvh);
+    TEST_TRUE(1 < grid_nodes);
+    const u32 grid_index = c_ShapeDBAdd(&db, Utf8Inline("grid"), &grid).index;
+    TEST_TRUE(grid_index != SDB_STUB);
+    const struct mesh *grid_copy = &c_ShapeDBShape(&db, grid_index)->mesh;
+    BVHValidate(&grid_copy->bvh);
+    TEST_EQUAL(grid.mesh.tri_count, grid_copy->bvh.leaf.count);
+    TEST_EQUAL(grid_nodes, grid_copy->bvh.node.shared.length);
+    TEST_EQUAL(grid_nodes, BVHNodeCount(&grid_copy->bvh));
+    const struct aabb grid_box = MeshBbox(&grid.mesh);
+    ArenaPushRecord(env->mem_1);
+    TEST_EQUAL(grid.mesh.tri_count, BVHQuery(env->mem_1, &grid_copy->bvh, &grid_box, 0, 0).length);
+    ArenaPopRecord(env->mem_1);
 
     c_ShapeDBDealloc(&db);
 	return output;

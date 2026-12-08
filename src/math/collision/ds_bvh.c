@@ -1140,6 +1140,359 @@ u32 DBVHTopRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree_limit)
     return line_length;
 }
 
+/*
+The tree below BVH_ROOT built over the items buffer[0][0 .. item_count). nodes[BVH_ROOT].count and the union of its
+slot boxes must be those of the items; buffer[1] (item_count items) and bin_stack (item_count + 1 bins) are scratch.
+Nodes come from the pool.
+
+A node's items are sub-binned by box centre on all three axes. Every axis that separates them (not all in one
+sub-bin) is cut into up to four runs by DBVHSplitBins, and the axis whose runs sum to the least area x leaves is
+kept. Items no axis separates are cut in four by count, in buffer order.
+*/
+static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2], struct DBVHBin *bin_stack, const u32 item_count)
+{
+    struct BVHNode *nodes = bvh->node.buf;
+
+    const struct aabb box = AABBWideUnion(&nodes[BVH_ROOT].box);
+    bin_stack[0] = (struct DBVHBin)
+    {
+        .min = { box.min.x, box.min.y, box.min.z, 0.0f },
+        .max = { box.max.x, box.max.y, box.max.z, 0.0f },
+        .low = 0,
+        .high = item_count,
+        .buffer = 0,
+        .count = nodes[BVH_ROOT].count,
+        .node = BVH_ROOT,
+    };
+
+    u32 bin_sc = 1;
+    if (item_count <= 4)
+    {
+        DBVHNodeSetItems(bvh, BVH_ROOT, buffer[0], item_count);
+        bin_sc = 0;
+    }
+
+    while (bin_sc--)
+    {
+        const struct DBVHBin bin = bin_stack[bin_sc];
+        struct DBVHRebuildItem *src = buffer[bin.buffer];
+        struct DBVHRebuildItem *dst = buffer[bin.buffer ^ 1];
+        const u32 bin_items = bin.high - bin.low;
+
+        f32 scale[3];
+        struct DBVHBin sub_bin[3][DBVH_REBUILD_BINS];
+        u32 sub_items[3][DBVH_REBUILD_BINS];
+        for (u32 a = 0; a < 3; ++a)
+        {
+            scale[a] = 0.0f;
+            if (bin.max[a] - bin.min[a] > 0.0f)
+            {
+                scale[a] = (f32) DBVH_REBUILD_BINS / (bin.max[a] - bin.min[a]);
+            }
+
+            for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+            {
+                F32W128Store(sub_bin[a][b].min, F32W128Broadcast(F32_INFINITY));
+                F32W128Store(sub_bin[a][b].max, F32W128Broadcast(-F32_INFINITY));
+                sub_bin[a][b].count = 0;
+                sub_items[a][b] = 0;
+            }
+        }
+
+        /* item.bin: the item's sub-bin on axis a in byte a */
+        for (u32 i = bin.low; i < bin.high; ++i)
+        {
+            const f32w128 item_min = F32W128Load(src[i].min.buf);
+            const f32w128 item_max = F32W128Load(src[i].max.buf);
+            u32 item_bin = 0;
+            for (u32 a = 0; a < 3; ++a)
+            {
+                const f32 center = 0.5f*(src[i].min.buf[a] + src[i].max.buf[a]);
+                const f32 bf = ((center - bin.min[a])*scale[a]);
+                const u32 b = U32Min((u32) bf, DBVH_REBUILD_BINS - 1);
+                ds_Assert(bf >= 0.0f);
+
+                sub_bin[a][b].count += src[i].count;
+                sub_items[a][b] += 1;
+                F32W128Store(sub_bin[a][b].min, F32W128Min(F32W128Load(sub_bin[a][b].min), item_min));
+                F32W128Store(sub_bin[a][b].max, F32W128Max(F32W128Load(sub_bin[a][b].max), item_max));
+                item_bin |= b << (8*a);
+            }
+            src[i].bin = item_bin;
+        }
+
+        /* axis 3: no axis separates the items */
+        u32 axis = 3;
+        u32 split[DBVH_REBUILD_BINS];
+        f32 cost_best = F32_INFINITY;
+        for (u32 a = 0; a < 3; ++a)
+        {
+            u32 separated = 1;
+            for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+            {
+                separated &= (u32) (sub_items[a][b] != bin_items);
+            }
+
+            if (!separated)
+            {
+                continue;
+            }
+
+            u32 axis_split[DBVH_REBUILD_BINS];
+            DBVHSplitBins(axis_split, sub_bin[a]);
+
+            f32w128 run_min[4];
+            f32w128 run_max[4];
+            f32 run_leaves[4];
+            for (u32 n = 0; n < 4; ++n)
+            {
+                run_min[n] = F32W128Broadcast(F32_INFINITY);
+                run_max[n] = F32W128Broadcast(-F32_INFINITY);
+                run_leaves[n] = 0.0f;
+            }
+
+            for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+            {
+                const u32 n = axis_split[b];
+                run_min[n] = F32W128Min(run_min[n], F32W128Load(sub_bin[a][b].min));
+                run_max[n] = F32W128Max(run_max[n], F32W128Load(sub_bin[a][b].max));
+                run_leaves[n] += (f32) sub_bin[a][b].count;
+            }
+
+            /* a cost of Inf or NaN (boxes beyond f32's range) is never the cheapest */
+            f32 cost = 0.0f;
+            for (u32 n = 0; n < 4; ++n)
+            {
+                if (run_leaves[n] > 0.0f)
+                {
+                    f32 size[4];
+                    F32W128Store(size, F32W128Sub(run_max[n], run_min[n]));
+                    cost += (size[0]*(size[1] + size[2]) + size[1]*size[2])*run_leaves[n];
+                }
+            }
+
+            if (cost < cost_best)
+            {
+                cost_best = cost;
+                axis = a;
+                for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+                {
+                    split[b] = axis_split[b];
+                }
+            }
+        }
+
+        if (axis == 3)
+        {
+            /* four parts by count, as sub-bins 0 to 3 of axis 0 */
+            axis = 0;
+            for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+            {
+                F32W128Store(sub_bin[0][b].min, F32W128Broadcast(F32_INFINITY));
+                F32W128Store(sub_bin[0][b].max, F32W128Broadcast(-F32_INFINITY));
+                sub_bin[0][b].count = 0;
+                sub_items[0][b] = 0;
+            }
+
+            u32 at = bin.low;
+            for (u32 b = 0; b < 4; ++b)
+            {
+                const u32 part = bin_items/4 + (b < bin_items % 4);
+                struct DBVHBin *quarter = sub_bin[0] + b;
+                for (u32 i = at; i < at + part; ++i)
+                {
+                    const f32w128 item_min = F32W128Load(src[i].min.buf);
+                    const f32w128 item_max = F32W128Load(src[i].max.buf);
+                    F32W128Store(quarter->min, F32W128Min(F32W128Load(quarter->min), item_min));
+                    F32W128Store(quarter->max, F32W128Max(F32W128Load(quarter->max), item_max));
+                    quarter->count += src[i].count;
+                    src[i].bin = b;
+                }
+
+                sub_items[0][b] = part;
+                at += part;
+            }
+
+            DBVHSplitBins(split, sub_bin[0]);
+        }
+
+        u32 low[4] = { bin.low, bin.low, bin.low, bin.low };
+        for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+        {
+            low[1] += sub_items[axis][b] & ((u32) 0 - (u32) (split[b] < 1));
+            low[2] += sub_items[axis][b] & ((u32) 0 - (u32) (split[b] < 2));
+            low[3] += sub_items[axis][b] & ((u32) 0 - (u32) (split[b] < 3));
+        }
+        u32 high[4] = { low[1], low[2], low[3], bin.high };
+
+        struct DBVHBin child[4];
+        for (u32 n = 0; n < 4; ++n)
+        {
+            F32W128Store(child[n].min, F32W128Broadcast(F32_INFINITY));
+            F32W128Store(child[n].max, F32W128Broadcast(-F32_INFINITY));
+            child[n].count = 0;
+        }
+
+        for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+        {
+            const u32 n = split[b];
+            const struct DBVHBin *from = sub_bin[axis] + b;
+            F32W128Store(child[n].min, F32W128Min(F32W128Load(child[n].min), F32W128Load(from->min)));
+            F32W128Store(child[n].max, F32W128Max(F32W128Load(child[n].max), F32W128Load(from->max)));
+            child[n].count += from->count;
+        }
+
+        const u32 shift = 8*axis;
+        u32 start[4] = { low[0], low[1], low[2], low[3] };
+        for (u32 i = bin.low; i < bin.high; ++i)
+        {
+            const u32 n = split[(src[i].bin >> shift) & 0xff];
+            dst[ start[n] ] = src[i];
+            start[n] += 1;
+        }
+
+        struct BVHNode *node = nodes + bin.node;
+        u32 used = 0;
+        for (u32 n = 0; n < 4; ++n)
+        {
+            const u32 part = high[n] - low[n];
+            const struct aabb run_box =
+            {
+                .min = V3(child[n].min[0], child[n].min[1], child[n].min[2]),
+                .max = V3(child[n].max[0], child[n].max[1], child[n].max[2]),
+            };
+            AABBWideSet(&node->box, n, &run_box);
+            node->child[n] = U32_MAX;
+
+            if (part == 1)
+            {
+                DBVHNodeSetItem(bvh, bin.node, n, dst + low[n]);
+                used |= (u32) 1 << n;
+            }
+            else if (part > 1)
+            {
+                const u32 index = DBVHNodeAdd(bvh);
+                node->child[n] = index;
+                nodes[index].parent = bin.node;
+                nodes[index].count = child[n].count;
+                nodes[index].flags = n << BVH_PARENT_SLOT_SHIFT;
+                used |= (u32) 1 << n;
+
+                if (part > 4)
+                {
+                    child[n].low = low[n];
+                    child[n].high = high[n];
+                    child[n].buffer = bin.buffer ^ 1;
+                    child[n].node = index;
+                    bin_stack[bin_sc] = child[n];
+                    bin_sc += 1;
+                }
+                else
+                {
+                    DBVHNodeSetItems(bvh, index, dst + low[n], part);
+                }
+            }
+        }
+        node->flags = (node->flags & BVH_PARENT_SLOT_MASK) | used;
+    }
+}
+
+void MeshConstruct(struct arena *mem, struct mesh *mesh)
+{
+    ProfZone;
+
+    const u32 count = mesh->tri_count;
+    const u32 leaf_length = U32Max(count, 1);
+    /* a node other than the root holds two children or more: at most count - 1 nodes */
+    const u32 node_length = U32Max(count, 2) - 1;
+    const u64 item_size = (u64) count*sizeof(struct DBVHRebuildItem);
+    const u64 bin_size = ((u64) count + 1)*sizeof(struct DBVHBin);
+
+    /* built on the heap: the slab of mesh->bvh takes the built tree's node count */
+    const u64 built_size = DBVHAllocMemoryRequirement(leaf_length, node_length, 1);
+    struct arena heap = ArenaAlloc(NULL, built_size + 2*item_size + bin_size + 4*DS_CACHE_LINE);
+    if (!heap.stack_ptr)
+    {
+        LogString(T_SYSTEM, S_FATAL, "out-of-memory in mesh construct");
+        FatalCleanupAndExit();
+    }
+
+    struct BVH built = DBVHAlloc(&heap, leaf_length, node_length, 1, NOT_GROWABLE);
+    if (count)
+    {
+        struct DBVHRebuildItem *buffer[2];
+        buffer[0] = ArenaPush(&heap, item_size);
+        buffer[1] = ArenaPush(&heap, item_size);
+        struct DBVHBin *bin_stack = ArenaPush(&heap, bin_size);
+
+        const u32 *first = mesh->tri[0].buf;
+        struct aabb box = BboxTriangle(mesh->v[first[0]], mesh->v[first[1]], mesh->v[first[2]]);
+        for (u32 i = 0; i < count; ++i)
+        {
+            const u32 *v = mesh->tri[i].buf;
+            const struct aabb tri_box = BboxTriangle(mesh->v[v[0]], mesh->v[v[1]], mesh->v[v[2]]);
+            box = BboxUnion(box, tri_box);
+
+            /* a new pool's adds return 0, 1, 2, ... */
+            const struct slot leaf = ds_PoolAdd(built.leaf);
+            ds_Assert(leaf.index == i);
+            built.leaf.buf[i] = (struct BVHLeaf)
+            {
+                .bbox = tri_box,
+                .parent = U32_MAX,
+                .category = 0,
+                .group = 0,
+                .shape = i,
+                .body = U32_MAX,
+            };
+
+            buffer[0][i] = (struct DBVHRebuildItem)
+            {
+                .min = tri_box.min,
+                .child = BVH_LEAF | i,
+                .max = tri_box.max,
+                .bin = 0,
+                .count = 1,
+            };
+        }
+
+        struct BVHNode *root = built.node.buf + BVH_ROOT;
+        root->count = count;
+        AABBWideSet(&root->box, 0, &box);
+        SBVHBuildFromItems(&built, buffer, bin_stack, count);
+    }
+
+    struct SS ss = SSAlloc(NULL, BVHSerializeSize(&built));
+    if (!ss.buf)
+    {
+        LogString(T_SYSTEM, S_FATAL, "out-of-memory in mesh construct");
+        FatalCleanupAndExit();
+    }
+
+    BVHSerialize(&ss, &built);
+    SSFlush(&ss);
+    const u32 node_count = BVHNodeCount(&built);
+    if (BVHTryDeserialize(mem, &ss, &mesh->bvh, node_count, 1, NOT_GROWABLE))
+    {
+        BVHValidate(&mesh->bvh);
+    }
+    else
+    {
+        const u64 size_required = DBVHAllocMemoryRequirement(leaf_length, node_count, 1);
+        Log(T_SYSTEM, S_ERROR, "Failed to allocate bvh from triangle mesh, minimum size required: %lu", size_required);
+    }
+
+    SSDealloc(&ss);
+    ArenaFree(&heap);
+
+    ProfZoneEnd;
+}
+
+struct aabb MeshBbox(const struct mesh *mesh)
+{
+	return BboxVertexSet(mesh->v, mesh->v_count);
+}
+
 void BVHValidate(const struct BVH *bvh)
 {
     const struct BVHLeaf *leaves = bvh->leaf.buf;
@@ -1530,6 +1883,11 @@ static u32 BVHSerializeNodes(struct SS *ss, const struct BVH *bvh)
     }
 
     return node_count;
+}
+
+u32 BVHNodeCount(const struct BVH *bvh)
+{
+    return BVHSerializeNodes(NULL, bvh);
 }
 
 u64 BVHSerializeSize(const struct BVH *bvh)

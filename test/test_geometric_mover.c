@@ -159,7 +159,7 @@ static void MoverTestGrid(struct mover_TestWorld *world, const u32 n, const f32 
         }
     }
 
-    MeshConstruct(&world->mem, mesh, 8);
+    MeshConstruct(&world->mem, mesh);
     MoverTestAdd(world, &src, position, rotation, 0);
 }
 

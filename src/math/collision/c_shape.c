@@ -468,7 +468,7 @@ static u64 c_ShapeBlockSizeRequired(const utf8 id, const struct c_Shape *src)
             const struct mesh *mesh = &src->mesh;
             size += c_ShapeBlockOffset(size, mesh->v_count*sizeof(v3));
             size += c_ShapeBlockOffset(size, mesh->tri_count*sizeof(v3u32));
-            size += DBVHAllocMemoryRequirement(mesh->bvh.leaf.length, mesh->bvh.node.shared.length, 1);
+            size += DBVHAllocMemoryRequirement(mesh->bvh.leaf.length, BVHNodeCount(&mesh->bvh), 1);
         } break;
 
         default: break;
@@ -501,13 +501,19 @@ static void c_ShapeCopy(struct arena *block, struct c_Shape *shape, const struct
             shape->mesh.v = ArenaPushMemcpy(block, s->v, s->v_count*sizeof(v3));
             shape->mesh.tri = ArenaPushMemcpy(block, s->tri, s->tri_count*sizeof(v3u32));
 
-            struct arena *tmp = ArenaPushScratch();
-            struct SS ss = SSAlloc(tmp, BVHSerializeSize(&s->bvh));
+            struct SS ss = SSAlloc(NULL, BVHSerializeSize(&s->bvh));
+            if (!ss.buf)
+            {
+                LogString(T_PHYSICS, S_FATAL, "out-of-memory in the shape database's mesh copy");
+                FatalCleanupAndExit();
+            }
+
             BVHSerialize(&ss, &s->bvh);
             SSFlush(&ss);
-            const u32 copied = BVHTryDeserialize(block, &ss, &shape->mesh.bvh, s->bvh.node.shared.length, 1, NOT_GROWABLE);
+            const u32 node_count = BVHNodeCount(&s->bvh);
+            const u32 copied = BVHTryDeserialize(block, &ss, &shape->mesh.bvh, node_count, 1, NOT_GROWABLE);
             ds_Assert(copied);
-            ArenaPopScratch();
+            SSDealloc(&ss);
         } break;
 
         default: { ds_Assert(0); } break;

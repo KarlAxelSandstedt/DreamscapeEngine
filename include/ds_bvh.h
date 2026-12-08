@@ -115,6 +115,8 @@ struct BVHWalk
 void                BVHFree(struct BVH *bvh);
 /* Assert internal coherence of bvh */
 void                BVHValidate(const struct BVH *bvh);
+//TODO
+u32                 BVHNodeCount(const struct BVH *bvh);
 
 /* Return the required size when serializing the bvh. */
 u64                 BVHSerializeSize(const struct BVH *bvh);

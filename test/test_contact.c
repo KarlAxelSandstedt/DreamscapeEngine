@@ -3365,7 +3365,7 @@ struct c_Shape McTerrain(struct arena *mem, const f32 cell, const f32 relief, co
         }
     }
 
-    MeshConstruct(mem, mesh, 8);
+    MeshConstruct(mem, mesh);
     return shape;
 }
 
@@ -3383,7 +3383,7 @@ static struct c_Shape McOneTriangle(struct arena *mem, const v3 t0, const v3 t1,
     mesh->v[2] = t2;
     mesh->tri[0] = (v3u32) { .buf = { 0, 1, 2 } };
 
-    MeshConstruct(mem, mesh, 8);
+    MeshConstruct(mem, mesh);
     return shape;
 }
 
@@ -5063,7 +5063,7 @@ static struct c_Shape McBox(struct arena *mem, const v3 hw)
         mesh->tri[2*f + 1] = (v3u32) { .buf = { quad[f][0], quad[f][2], quad[f][3] } };
     }
 
-    MeshConstruct(mem, mesh, 8);
+    MeshConstruct(mem, mesh);
     return shape;
 }
 
@@ -5108,7 +5108,7 @@ struct test_Output MeshOverlapCasesTest(struct test_Environment *env)
     mesh[0] = McSingleTriangle(env->mem_2, 1.0f);
     mesh[1] = McBox(env->mem_2, V3(2.0f, 2.0f, 2.0f));
     mesh[2] = (struct c_Shape) { .type = C_SHAPE_TRI_MESH };
-    MeshConstruct(env->mem_2, &mesh[2].mesh, 8);
+    MeshConstruct(env->mem_2, &mesh[2].mesh);
 
     const struct mc_OverlapCase cases[] =
     {

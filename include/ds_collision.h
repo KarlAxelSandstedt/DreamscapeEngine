@@ -49,61 +49,6 @@ extern "C" {
 
 DEFINE_ARRAY_STRUCT(plane);
 
-/********************************** BVHOld **********************************/
-
-/*
-A struct BVHOld is a binary tree of boxes; a leaf holds a shape index and a body index (struct BVHOldNode).
-    DBVHOld*                dynamic: leaves are inserted and removed one at a time
-*/
-
-struct BVHOldNode
-{
-    /* If leaf, bt_right == body_index, bt_left == shape index */
-	BT_NODE;
-    u32 pool_flags;     /* If leaf, pool_flags == DBVHOldInsert's filtered_by */
-	struct aabb bbox;
-};
-DEFINE_POOL(BVHOldNode);
-
-struct BVHOld
-{
-    struct BT        bt;  
-    struct ds_BitSet    leaf_set;       /* dynamic specific */
-    struct ds_BitSet    internal_set;   /* dynamic specific */
-    ds_Pool(BVHOldNode)  pool;
-	struct MQA	    cost_queue;	    /* dynamic specific */
-	u32			        heap_allocated;
-};
-
-/* free allocated resources */
-void 		        BVHOldFree(struct BVHOld *tree);
-/* Return the required size when serializing the bvh. */
-u64                 BVHOldSerializeSize(const struct BVHOld *bvh);
-/* Serialize the bvh (aligned). WARNING: Assumes bvh fits in the stream. */
-void                BVHOldSerialize(struct SS *ss, const struct BVHOld *bvh);
-/* Returns 1 on success and 0 on failure. Part of the bvh is always heap allocated: free it with BVHOldFree. */
-u32                 BVHOldTryDeserialize(struct arena *mem, struct SS *ss, struct BVHOld *bvh, const u32 growable);
-/* Derive all internal bounding boxes from the leaves' bounding boxes */
-void                BVHPropagateBoundingBoxesFromLeaves(struct BVHOld *bvh);
-/* validate (ds_Assert) internal coherence of bvh */
-void 		        BVHOldValidate(const struct BVHOld *bvh);
-/* return the tree's cost, a quality measure (lower is better) */
-f32 		        BVHOldCost(const struct BVHOld *bvh);
-/* the shapes whose leaf boxes overlap bbox, without the leaves whose filtered_by shares a bit with filter */
-ds_Array(u32)       BVHOldQuery(struct arena *mem, const struct BVHOld *bvh, const struct aabb *bbox, const u32 filter);
-
-/* an empty dynamic bvh */
-struct BVHOld		    DBVHOldAlloc(struct arena *mem, const u32 initial_length, const u32 growable);
-/* flush / reset the hierarchy  */
-void 			    DBVHOldFlush(struct BVHOld *bvh);
-/*
- * insert a leaf for (body, shape) with box bbox; return its node index (the handle for DBVHOldRemove). A query
- * whose filter shares a bit with filtered_by (bits 0-30) leaves it out.
- */
-u32 			    DBVHOldInsert(struct BVHOld *bvh, const u32 body, const u32 shape, const u32 filtered_by, const struct aabb *bbox);
-/* remove the leaf at node index index (DBVHOldInsert's return) */
-void 			    DBVHOldRemove(struct BVHOld *bvh, const u32 index);
-
 /********************************** DBVH **********************************/
 
 #include "ds_bvh.h"
@@ -125,10 +70,10 @@ struct mesh
 
 /*
  * Build the bvh of the mesh's v, tri, v_count and tri_count, which the caller sets; the
- * arrays stay the caller's (bin_count: split candidates per axis, build quality). No triangles or out of memory:
- * an empty bvh.
+ * arrays stay the caller's. One leaf per triangle: its shape is the triangle's index. No triangles:
+ * an empty bvh. Too little memory: mem unchanged and a zeroed bvh, which no query may be run on.
  */
-void                MeshConstruct(struct arena *mem, struct mesh *mesh, const u32 bin_count);
+void                MeshConstruct(struct arena *mem, struct mesh *mesh);
 /* Return the bounding box of all v_count vertices, unreferenced ones included; no vertices: the zero box */
 struct aabb         MeshBbox(const struct mesh *mesh);
 
@@ -531,10 +476,10 @@ Two-sided: an origin inside a solid returns its exit. Three forms with the same 
     c_XRayCastParameter         the world form on a c_Shape
 Precondition: |ray->dir|^2 > 0 (asserted).
 
-Raycasting your own primitives in a BVH's leaves (BVHOldRayCastInit takes all of mem: pass a scratch arena):
+Raycasting your own primitives in a BVH's leaves (BVHRayCastInit takes all of mem: pass a scratch arena):
 
     struct arena *mem = ArenaPushScratch();
-    struct BVHOldCastInfo info = BVHOldRayCastInit(mem, bvh, ray);
+    struct BVHCastInfo info = BVHRayCastInit(mem, bvh, ray);
     while (info.hit_queue.count)
     {
         const u32f32 tuple = MQPop(&info.hit_queue);
@@ -543,9 +488,9 @@ Raycasting your own primitives in a BVH's leaves (BVHOldRayCastInit takes all of
             break;
         }
 
-        if (BTLeafCheck(info.node + tuple.u))
+        if (tuple.u & BVH_LEAF)
         {
-            // raycast the leaf's primitive(s), e.g. primitive = info.node[tuple.u].bt_child[0]
+            // raycast the leaf's primitive, e.g. primitive = bvh->leaf.buf[tuple.u & ~BVH_LEAF].shape
             const f32 t = primitive_raycast_parameter(primitive, ray);
             if (t < info.hit.f)
             {
@@ -554,7 +499,7 @@ Raycasting your own primitives in a BVH's leaves (BVHOldRayCastInit takes all of
         }
         else
         {
-            BVHOldCastTestAndPushChildren(&info, tuple);
+            BVHCastTestAndPushChildren(&info, tuple);
         }
     }
     ArenaPopScratch();
@@ -577,21 +522,6 @@ struct rayAabb  RayAabb(const struct ray *ray);
 intv            AabbRayCastInterval(const struct rayAabb *ray, const struct aabb *aabb);
 //TODO
 void            AABBWideRayCastInterval(f32 low[4], f32 high[4], const struct rayAabb *ray, const struct AABBWide *wide);
-
-struct BVHOldCastInfo
-{
-	u32f32			hit;
-	struct rayAabb	ray;
-	struct MQ	hit_queue;
-	const struct BVHOld *	bvh;
-	const struct BVHOldNode *	node;
-};
-
-/* Return the traversal state with the root queued if the ray hits its box; uses all of mem for the queue */
-struct BVHOldCastInfo	BVHOldRayCastInit(struct arena *mem, const struct BVHOld *bvh, const struct ray *ray);
-struct BVHOldCastInfo	BVHOldAabbCastInit(struct arena *mem, const struct BVHOld *bvh, const struct aabb *box, const v3 translation);
-/* Queue the popped node's children whose boxes the ray hits, keyed by their entry t */
-void 			        BVHOldCastTestAndPushChildren(struct BVHOldCastInfo *info, const u32f32 popped_tuple);
 
 //TODO
 struct BVHCastInfo
