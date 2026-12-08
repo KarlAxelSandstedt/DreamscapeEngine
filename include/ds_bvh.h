@@ -158,20 +158,15 @@ void                DBVHReinsertGreedy(struct BVH *bvh, const u32 leaf, const st
 ds_Array(u32)       DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, const struct BVHLeaf *leaf, const struct ds_BitSet *dirty, const u32 filter);
 /* Rebuild provided subtree from its leaves */
 void                DBVHSubtreeRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree);
-//TODO Merge SubtreeLine into TopRebuild
 /* 
  * Rebuild provided bvh from the line of largest subtrees of count <= subtree_limit.
  *
- * Returns: The fraction measuring work rebuilding the bvh from subtrees vs. leaves: 
- *      
- *              subtree_count / bvh.leaf_count
+ * Returns: The count of subtrees on the line.
  */
-void                DBVHTopRebuild(struct arena *tmp, struct BVH *bvh, const ds_Array(u32) line, ds_Array(u32) free);
+u32                 DBVHTopRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree_limit);
 
 //TODO
 ds_Array(u32)       DBVHSubtreesOnWalk(struct arena *mem, struct BVHWalk *walk, const struct BVH *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget);
-//TODO Merge
-void                DBVHSubtreeLine(struct arena *mem, ds_Array(u32) *line, ds_Array(u32) *free, const struct BVH *bvh, const u32 subtree_limit);
 
 #ifdef __cplusplus
 }

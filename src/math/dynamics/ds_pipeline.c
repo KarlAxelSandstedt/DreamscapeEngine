@@ -1397,12 +1397,7 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         struct BVH *dbvh = pipeline->bvh + DS_MOTION_DYNAMIC;
         if (pipeline->dbvh_walk.depth == 0 && pipeline->dbvh_walk.next == BVH_UP)
         {
-            ArenaPushRecord(pipeline->runtime.mem_tick);
-            ds_Array(u32) line;
-            ds_Array(u32) free;
-            DBVHSubtreeLine(pipeline->runtime.mem_tick, &line, &free, dbvh, g_config->dynamics_top_rebuild_limit);
-            DBVHTopRebuild(pipeline->runtime.mem_tick, dbvh, line, free);
-            ArenaPopRecord(pipeline->runtime.mem_tick);
+            DBVHTopRebuild(pipeline->runtime.mem_tick, dbvh, g_config->dynamics_top_rebuild_limit);
             pipeline->dbvh_walk = (struct BVHWalk) { 0 };
         }
         else

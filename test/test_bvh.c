@@ -1684,186 +1684,42 @@ static u32 DBVHTestLine(u32 *line, u32 *free, u32 *free_count, const struct BVH 
     return count;
 }
 
-/*
-1 if DBVHSubtreeLine returns DBVHTestLine's entries and free nodes in its order (nothing for a root of
-at most subtree_limit leaves), every entry of at most subtree_limit leaves in a node that holds more, and the
-entries' leaves add up to the tree's. deepest: the deepest entry's depth, if deeper.
-*/
-static u32 DBVHTestLineIs(struct arena *mem, u32 *deepest, const struct BVH *bvh, const u32 subtree_limit)
+/* the depth of the deepest entry of DBVHTestLine's line; 0 for a root of at most subtree_limit leaves */
+static u32 DBVHTestLineDeepest(const struct BVH *bvh, const u32 subtree_limit)
 {
-    u32 expected[2*BVH_TEST_LEAF_MAX];
-    u32 expected_free[2*BVH_TEST_LEAF_MAX];
+    u32 line[2*BVH_TEST_LEAF_MAX];
+    u32 free[2*BVH_TEST_LEAF_MAX];
     const struct BVHNode *nodes = bvh->node.buf;
-    const u32 leaf_count = nodes[BVH_ROOT].count;
-    u32 expected_count = 0;
-    u32 expected_free_count = 0;
-    if (leaf_count > subtree_limit)
+    u32 line_count = 0;
+    u32 free_count = 0;
+    if (nodes[BVH_ROOT].count > subtree_limit)
     {
-        expected_count = DBVHTestLine(expected, expected_free, &expected_free_count, bvh, subtree_limit, BVH_ROOT, 0);
+        line_count = DBVHTestLine(line, free, &free_count, bvh, subtree_limit, BVH_ROOT, 0);
     }
 
-    ArenaPushRecord(mem);
-    ds_Array(u32) line;
-    ds_Array(u32) free;
-    DBVHSubtreeLine(mem, &line, &free, bvh, subtree_limit);
-    u32 ok = 1;
-    if (line.length != expected_count || free.length != expected_free_count)
+    u32 deepest = 0;
+    for (u32 i = 0; i < line_count; ++i)
     {
-        fprintf(stderr, "line under a limit of %u: %u entries and %u free nodes, expected %u and %u\n",
-                subtree_limit, (u32) line.length, (u32) free.length, expected_count, expected_free_count);
-        ok = 0;
-    }
-
-    for (u32 i = 0; ok && i < expected_free_count; ++i)
-    {
-        if (free.buf[i] != expected_free[i])
-        {
-            fprintf(stderr, "line under a limit of %u: free node %u is %u, expected %u\n", subtree_limit, i, free.buf[i], expected_free[i]);
-            ok = 0;
-        }
-    }
-
-    u32 leaves = 0;
-    for (u32 i = 0; ok && i < expected_count; ++i)
-    {
-        const u32 entry = line.buf[i];
-        if (entry != expected[i])
-        {
-            fprintf(stderr, "line under a limit of %u: entry %u is %x, expected %x\n", subtree_limit, i, entry, expected[i]);
-            ok = 0;
-            continue;
-        }
-
-        u32 below = 1;
         u32 at = U32_MAX;
-        if (entry & BVH_LEAF)
+        if (line[i] & BVH_LEAF)
         {
-            at = bvh->leaf.buf[entry & ~BVH_LEAF].parent;
+            at = bvh->leaf.buf[line[i] & ~BVH_LEAF].parent;
         }
         else
         {
-            below = nodes[entry].count;
-            at = nodes[entry].parent;
+            at = nodes[line[i]].parent;
         }
 
-        if (below > subtree_limit || nodes[at].count <= subtree_limit)
-        {
-            fprintf(stderr, "line under a limit of %u: entry %u holds %u leaves, its node %u\n", subtree_limit, i, below, nodes[at].count);
-            ok = 0;
-        }
-
-        leaves += below;
         u32 depth = 1;
         while (at != BVH_ROOT)
         {
             at = nodes[at].parent;
             depth += 1;
         }
-        *deepest = U32Max(*deepest, depth);
+        deepest = U32Max(deepest, depth);
     }
 
-    if (ok && expected_count && leaves != leaf_count)
-    {
-        fprintf(stderr, "line under a limit of %u: its entries hold %u leaves, the tree %u\n", subtree_limit, leaves, leaf_count);
-        ok = 0;
-    }
-    ArenaPopRecord(mem);
-
-    return ok;
-}
-
-/*
-DBVHSubtreeLine, its line and its free nodes (DBVHTestLineIs):
-    1. the empty tree and a tree at or under the limit return nothing;
-    2. random leaves, limits of 4, 8, 64 and every leaf (nothing);
-    3. eight rounds: half of the leaves removed (free slots above the line), then inserted again elsewhere;
-    4. nested boxes, limit 4: a tree 84 levels deep, the line's deepest entry more than 32 levels down.
-*/
-struct test_Output DBVHSubtreeLineTest(struct test_Environment *env)
-{
-    struct test_Output output = { .success = 1, .id = __func__ };
-
-    const u32 count = BVH_TEST_LEAF_MAX;
-    const u32 limit[4] = { 4, 8, 64, BVH_TEST_LEAF_MAX };
-    struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
-    u32 deepest = 0;
-    u32 ok = 1;
-
-    struct BVH bvh = DBVHAlloc(NULL, 16, BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
-    for (u32 i = 0; i < count; ++i)
-    {
-        if (i <= 4)
-        {
-            ok = ok && DBVHTestLineIs(env->mem_1, &deepest, &bvh, 4);
-        }
-
-        leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
-        leaf[i].node = DBVHInsert(&bvh, i, i, 0, 0, &leaf[i].box);
-    }
-    BVHValidate(&bvh);
-
-    for (u32 round = 0; round < 8; ++round)
-    {
-        for (u32 l = 0; l < 4; ++l)
-        {
-            ok = ok && DBVHTestLineIs(env->mem_1, &deepest, &bvh, limit[l]);
-        }
-
-        for (u32 k = round % 2; k < count; k += 2)
-        {
-            DBVHRemove(&bvh, leaf[k].node);
-        }
-        BVHValidate(&bvh);
-
-        for (u32 l = 0; l < 4; ++l)
-        {
-            ok = ok && DBVHTestLineIs(env->mem_1, &deepest, &bvh, limit[l]);
-        }
-
-        for (u32 k = round % 2; k < count; k += 2)
-        {
-            leaf[k].box = BVHTestRandomBox(10.0f, 1.0f);
-            leaf[k].node = DBVHInsert(&bvh, k, k, 0, 0, &leaf[k].box);
-        }
-        BVHValidate(&bvh);
-    }
-    BVHFree(&bvh);
-
-    /* Box 0 and three small far boxes fill the root; 250 boxes, each inside the one before, go down slot 0, three to a node. */
-    struct BVH deep = DBVHAlloc(NULL, 16, 2*BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
-    const v3 far_center[3] = { V3(1000.0f, 0.0f, 0.0f), V3(0.0f, 1000.0f, 0.0f), V3(0.0f, 0.0f, 1000.0f) };
-    u32 shape = 0;
-    for (u32 i = 0; i < 251; ++i)
-    {
-        const f32 half = 100.0f - 0.25f * (f32) i;
-        const struct aabb box = { .min = V3(-half, -half, -half), .max = V3(half, half, half) };
-        DBVHInsert(&deep, shape, shape, 0, 0, &box);
-        shape += 1;
-        for (u32 k = 0; i == 0 && k < 3; ++k)
-        {
-            const struct aabb small =
-            {
-                .min = V3Sub(far_center[k], V3(0.1f, 0.1f, 0.1f)),
-                .max = V3Add(far_center[k], V3(0.1f, 0.1f, 0.1f)),
-            };
-            DBVHInsert(&deep, shape, shape, 0, 0, &small);
-            shape += 1;
-        }
-    }
-    BVHValidate(&deep);
-
-    deepest = 0;
-    ok = ok && DBVHTestLineIs(env->mem_1, &deepest, &deep, 4);
-    if (deepest <= 32)
-    {
-        fprintf(stderr, "line: the nested tree's deepest entry is %u levels down, expected more than 32\n", deepest);
-        ok = 0;
-    }
-    BVHFree(&deep);
-
-    TEST_TRUE(ok);
-
-    return output;
+    return deepest;
 }
 
 /* the box of the slot that holds word, a node index or BVH_LEAF | leaf; an empty box if no slot of its parent does */
@@ -1896,35 +1752,47 @@ static struct aabb DBVHTestSlotBox(const struct BVH *bvh, const u32 word)
 }
 
 /*
-DBVHSubtreeLine at subtree_limit, then DBVHTopRebuild on its line and free nodes. 1 if the tree is valid and
-holds its leaves (BVHValidate, DBVHTestTreeHolds), every line entry has kept its slot's box, and every
-node below the line is as it was (an entry node but for its parent and its slot in it).
+DBVHTopRebuild at subtree_limit (a limit under 4 is 4). 1 if it returns the length of DBVHTestLine's line (0
+for a root of at most that many leaves), the tree is valid and holds its leaves (BVHValidate,
+DBVHTestTreeHolds), every entry of that line has kept its slot's box, and every node below the line is as it
+was (an entry node but for its parent and its slot in it).
 */
 static u32 DBVHTestTopRebuild(struct arena *mem, struct BVH *bvh, const struct BVHTestLeaf *leaf, const u32 count, const u32 subtree_limit)
 {
-    ArenaPushRecord(mem);
-    ds_Array(u32) line;
-    ds_Array(u32) free;
-    DBVHSubtreeLine(mem, &line, &free, bvh, subtree_limit);
+    const u32 limit = U32Max(subtree_limit, 4);
+    u32 line[2*BVH_TEST_LEAF_MAX];
+    u32 free[2*BVH_TEST_LEAF_MAX];
+    u32 line_count = 0;
+    u32 free_count = 0;
+    if (bvh->node.buf[BVH_ROOT].count > limit)
+    {
+        line_count = DBVHTestLine(line, free, &free_count, bvh, limit, BVH_ROOT, 0);
+    }
 
+    ArenaPushRecord(mem);
     const u32 node_count = bvh->node.shared.a_count_max;
     struct BVHNode *before = ArenaPushAligned(mem, node_count*sizeof(struct BVHNode), DS_CACHE_LINE);
     memcpy(before, bvh->node.buf, node_count*sizeof(struct BVHNode));
-    struct aabb *entry_box = ArenaPush(mem, (line.length + 1)*sizeof(struct aabb));
-    for (u32 i = 0; i < line.length; ++i)
+    struct aabb *entry_box = ArenaPush(mem, (line_count + 1)*sizeof(struct aabb));
+    for (u32 i = 0; i < line_count; ++i)
     {
-        entry_box[i] = DBVHTestSlotBox(bvh, line.buf[i]);
+        entry_box[i] = DBVHTestSlotBox(bvh, line[i]);
     }
 
-    DBVHTopRebuild(mem, bvh, line, free);
+    const u32 entries = DBVHTopRebuild(mem, bvh, subtree_limit);
     BVHValidate(bvh);
     u32 ok = DBVHTestTreeHolds(bvh, leaf, count);
+    if (entries != line_count)
+    {
+        fprintf(stderr, "top rebuild under a limit of %u: returned %u, the line holds %u entries\n", subtree_limit, entries, line_count);
+        ok = 0;
+    }
 
     const struct BVHNode *nodes = bvh->node.buf;
     u32 stack[2*BVH_TEST_LEAF_MAX];
-    for (u32 i = 0; ok && i < line.length; ++i)
+    for (u32 i = 0; ok && i < line_count; ++i)
     {
-        const u32 entry = line.buf[i];
+        const u32 entry = line[i];
         const struct aabb box = DBVHTestSlotBox(bvh, entry);
         if (!AabbContains(&box, entry_box + i) || !AabbContains(entry_box + i, &box))
         {
@@ -1976,13 +1844,14 @@ static u32 DBVHTestTopRebuild(struct arena *mem, struct BVH *bvh, const struct B
 }
 
 /*
-DBVHTopRebuild on DBVHSubtreeLine's line and free nodes (DBVHTestTopRebuild):
+DBVHTopRebuild (DBVHTestTopRebuild):
     1. trees of 0 to 16 leaves, limit 4: nothing to rebuild up to four leaves, then lines of at most four entries
-       (placed in the root) and of a few more;
+       (placed in the root) and of a few more; the 16 leaves again under a limit of 0, which is 4;
     2. boxes scattered, crowded, and all the same box (every item falls in one sub-bin), limits of 4, 16 and 64:
-       three rebuilds, the second and third over the tree the one before made; the line of every rebuilt tree is
-       DBVHTestLine's (DBVHTestLineIs);
-    3. nested boxes, limit 4: the tree 84 levels deep comes out with its deepest line entry at most 10 levels down.
+       three rebuilds, the second and third over the tree the one before made; then half of the leaves removed
+       (free slots above the line) and one more;
+    3. nested boxes, limit 4: the tree 84 levels deep, its deepest line entry more than 32 levels down, comes out
+       with that entry at most 10 levels down.
 */
 struct test_Output DBVHTopRebuildTest(struct test_Environment *env)
 {
@@ -1991,7 +1860,6 @@ struct test_Output DBVHTopRebuildTest(struct test_Environment *env)
     const u32 count = BVH_TEST_LEAF_MAX;
     const u32 limit[3] = { 4, 16, 64 };
     struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
-    u32 deepest = 0;
     u32 ok = 1;
 
     for (u32 i = 0; i < count; ++i)
@@ -2008,6 +1876,7 @@ struct test_Output DBVHTopRebuildTest(struct test_Environment *env)
         leaf[i].node = DBVHInsert(&few, leaf[i].body, i, BVHTestCategory(i), BVHTestGroup(i), &leaf[i].box);
     }
     ok = ok && DBVHTestTopRebuild(env->mem_1, &few, leaf, count, 4);
+    ok = ok && DBVHTestTopRebuild(env->mem_1, &few, leaf, count, 0);
     BVHFree(&few);
 
     for (u32 pass = 0; pass < 3*3; ++pass)
@@ -2034,8 +1903,15 @@ struct test_Output DBVHTopRebuildTest(struct test_Environment *env)
         for (u32 round = 0; round < 3; ++round)
         {
             ok = ok && DBVHTestTopRebuild(env->mem_1, &bvh, leaf, count, limit[pass / 3]);
-            ok = ok && DBVHTestLineIs(env->mem_1, &deepest, &bvh, limit[pass / 3]);
         }
+
+        for (u32 k = pass % 2; k < count; k += 2)
+        {
+            DBVHRemove(&bvh, leaf[k].node);
+            leaf[k].node = U32_MAX;
+        }
+        BVHValidate(&bvh);
+        ok = ok && DBVHTestTopRebuild(env->mem_1, &bvh, leaf, count, limit[pass / 3]);
         BVHFree(&bvh);
     }
 
@@ -2069,12 +1945,13 @@ struct test_Output DBVHTopRebuildTest(struct test_Environment *env)
     }
     BVHValidate(&deep);
 
+    const u32 deepest_before = DBVHTestLineDeepest(&deep, 4);
     ok = ok && DBVHTestTopRebuild(env->mem_1, &deep, leaf, count, 4);
-    deepest = 0;
-    ok = ok && DBVHTestLineIs(env->mem_1, &deepest, &deep, 4);
-    if (deepest > 10)
+    const u32 deepest = DBVHTestLineDeepest(&deep, 4);
+    if (deepest_before <= 32 || deepest > 10)
     {
-        fprintf(stderr, "top rebuild: the nested tree's deepest entry is %u levels down after the rebuild, expected at most 10\n", deepest);
+        fprintf(stderr, "top rebuild: the nested tree's deepest entry is %u levels down before the rebuild and %u after, expected more than 32 and at most 10\n",
+            deepest_before, deepest);
         ok = 0;
     }
     BVHFree(&deep);
@@ -2783,7 +2660,6 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVHQueryOnGreaterBodyTest,
     DBVHSubtreesOnWalkTest,
     DBVHSubtreeRebuildTest,
-    DBVHSubtreeLineTest,
     DBVHTopRebuildTest,
     BVHCostTest,
     BVHCastTest,
@@ -4072,12 +3948,7 @@ static void *DBVHPerfQueryInitMaintained(const u32 shuffled_inserts, const u32 r
     for (u32 r = 0; r < rounds; ++r)
     {
         DBVHPerfRebuildRound(in);
-        ArenaPushRecord(&in->mem);
-        ds_Array(u32) line;
-        ds_Array(u32) free;
-        DBVHSubtreeLine(&in->mem, &line, &free, &in->wide, DBVH_PERF_TOP_LIMIT);
-        DBVHTopRebuild(&in->mem, &in->wide, line, free);
-        ArenaPopRecord(&in->mem);
+        DBVHTopRebuild(&in->mem, &in->wide, DBVH_PERF_TOP_LIMIT);
     }
 
     return in;

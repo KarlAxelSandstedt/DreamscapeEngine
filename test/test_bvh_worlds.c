@@ -37,8 +37,8 @@ optional step hook that adds and removes leaves. A leaf is inserted with its tig
 margin, as the pipeline inserts a dynamic shape. A tick is the pipeline's, on one thread:
     1. every mover whose box (tight +- WORLD_SPECULATIVE) left its leaf box gets a new leaf box (+- its margin)
        and DBVHReinsertGreedy;
-    2. the walk stands at the root, moving up: DBVHSubtreeLine and DBVHTopRebuild, and the walk starts
-       again; otherwise DBVHSubtreesOnWalk and DBVHSubtreeRebuild on each subtree, one after the other.
+    2. the walk stands at the root, moving up: DBVHTopRebuild, and the walk starts again; otherwise
+       DBVHSubtreesOnWalk and DBVHSubtreeRebuild on each subtree, one after the other.
 The tree starts from the inserts alone. A sampled tick compares it with a reference: a second tree that gets the
 same inserts and removals in the same order (so both hold a leaf in the same pool slot), takes the tree's leaf
 boxes and is rebuilt whole at its root (DBVHSubtreeRebuild on BVH_ROOT) before it is used: the tree a
@@ -574,12 +574,8 @@ static void WorldTick(struct World *w, const u32 tick)
     ArenaPushRecord(&w->mem);
     if (w->walk.depth == 0 && w->walk.next == BVH_UP)
     {
-        ds_Array(u32) line;
-        ds_Array(u32) free;
         WorldTimeBegin(w, WORLD_TIMER_TOP);
-        DBVHSubtreeLine(&w->mem, &line, &free, &w->tree, w->top_limit);
-        const u64 entries = line.length;
-        DBVHTopRebuild(&w->mem, &w->tree, line, free);
+        const u64 entries = DBVHTopRebuild(&w->mem, &w->tree, w->top_limit);
         WorldTimeEnd(w, WORLD_TIMER_TOP);
         w->items[WORLD_TIMER_TOP] += entries;
         w->walk = (struct BVHWalk) { 0 };

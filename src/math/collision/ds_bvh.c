@@ -561,93 +561,6 @@ ds_Array(u32) DBVHSubtreesOnWalk(struct arena *mem, struct BVHWalk *walk, const 
     return subtrees;
 }
 
-void DBVHSubtreeLine(struct arena *mem, ds_Array(u32) *line, ds_Array(u32) *free, const struct BVH *bvh, const u32 subtree_limit)
-{
-    ds_Assert(subtree_limit >= 4);
-
-    *line = (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX };
-    *free = (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX };
-
-    const struct BVHNode *nodes = bvh->node.buf;
-    if (nodes[BVH_ROOT].count <= subtree_limit)
-    {
-        return;
-    }
-
-    ProfZone;
-
-    struct memArray mem_arr = ArenaPushAlignedAll(mem, sizeof(u32), sizeof(u32));
-    line->buf = mem_arr.addr;
-
-    struct arena *scratch = ArenaPushScratch();
-    struct memArray scratch_arr = ArenaPushAlignedAll(scratch, sizeof(u32), sizeof(u32));
-    u32 *scratch_free = scratch_arr.addr;
-
-    u32 at = BVH_ROOT;
-    enum BVHMove move = BVH_DOWN_0;
-    while (1)
-    {
-        if (move == BVH_UP)
-        {
-            if (at == BVH_ROOT)
-            {
-                break;
-            }
-
-            if (free->length == scratch_arr.len)
-            {
-                LogString(T_PHYSICS, S_FATAL, "out-of-memory in subtree line's free nodes, increase thread_scratchsize!");
-                FatalCleanupAndExit();
-            }
-
-            scratch_free[free->length] = at;
-            free->length += 1;
-            move = NodeSlotInParent(nodes + at) + 1;
-            at = nodes[at].parent;
-            continue;
-        }
-
-        const u32 child = nodes[at].child[move];
-        if (child == U32_MAX)
-        {
-            move += 1;
-            continue;
-        }
-
-        if (!(child & BVH_LEAF) && nodes[child].count > subtree_limit)
-        {
-            at = child;
-            move = BVH_DOWN_0;
-            continue;
-        }
-
-        if (line->length == mem_arr.len)
-        {
-            LogString(T_PHYSICS, S_FATAL, "out-of-memory in subtree line, increase arena size!");
-            FatalCleanupAndExit();
-        }
-
-        line->buf[line->length] = child;
-        line->length += 1;
-        move += 1;
-    }
-
-    ArenaPopPacked(mem, (mem_arr.len - line->length)*sizeof(u32));
-
-    if (free->length)
-    {
-        free->buf = ArenaPushMemcpy(mem, scratch_free, free->length*sizeof(u32));
-        if (!free->buf)
-        {
-            LogString(T_PHYSICS, S_FATAL, "out-of-memory in subtree line's free nodes, increase arena size!");
-            FatalCleanupAndExit();
-        }
-    }
-    ArenaPopScratch();
-
-    ProfZoneEnd;
-}
-
 #define DBVH_REBUILD_BINS  8
 
 struct DBVHRebuildItem
@@ -1095,49 +1008,81 @@ void DBVHSubtreeRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree)
     ProfZoneEnd;
 }
 
-void DBVHTopRebuild(struct arena *tmp, struct BVH *bvh, const ds_Array(u32) line, ds_Array(u32) free)
+u32 DBVHTopRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree_limit)
 {
-    if (line.length == 0)
+    const u32 limit = U32Max(subtree_limit, 4);
+
+    const struct BVHNode *nodes = bvh->node.buf;
+    if (nodes[BVH_ROOT].count <= limit)
     {
-        return;
+        return 0;
     }
 
     ProfZone;
 
-    const struct BVHLeaf *leaves = bvh->leaf.buf;
-    struct BVHNode *nodes = bvh->node.buf;
-
     ArenaPushRecord(tmp);
+    struct memArray item_arr = ArenaPushAlignedAll(tmp, sizeof(struct DBVHRebuildItem), DEFAULT_MEMORY_ALIGNMENT);
     struct DBVHRebuildItem *buffer[2];
-    buffer[0] = ArenaPush(tmp, line.length*sizeof(struct DBVHRebuildItem));
-    buffer[1] = ArenaPush(tmp, line.length*sizeof(struct DBVHRebuildItem));
-    struct DBVHBin *bin_stack = ArenaPush(tmp, (line.length + 1)*sizeof(struct DBVHBin));
-    if (!buffer[0] || !buffer[1] || !bin_stack)
-    {
-        LogString(T_PHYSICS, S_FATAL, "out-of-memory in top rebuild, increase arena size!");
-        FatalCleanupAndExit();
-    }
+    buffer[0] = item_arr.addr;
+    u32 line_length = 0;
 
-    for (u32 i = 0; i < line.length; ++i)
+    struct arena *scratch = ArenaPushScratch();
+    struct memArray free_arr = ArenaPushAlignedAll(scratch, sizeof(u32), sizeof(u32));
+    ds_Array(u32) free = { .buf = free_arr.addr, .length = 0, .base = U32_MAX };
+
+    /* the line: every child of at most limit leaves in a node that holds more; such a node is free, but the root */
+    u32 at = BVH_ROOT;
+    enum BVHMove move = BVH_DOWN_0;
+    while (1)
     {
-        const u32 child = line.buf[i];
-        u32 count, at, slot;
-        if (child & BVH_LEAF)
+        if (move == BVH_UP)
         {
-            const struct BVHLeaf *leaf = leaves + (child & ~BVH_LEAF);
-            at = leaf->parent;
-            slot = LeafSlotInParent(leaf);
-            count = 1;
+            if (at == BVH_ROOT)
+            {
+                break;
+            }
+
+            if (free.length == free_arr.len)
+            {
+                LogString(T_PHYSICS, S_FATAL, "out-of-memory in top rebuild's free nodes, increase thread_scratchsize!");
+                FatalCleanupAndExit();
+            }
+
+            free.buf[free.length] = at;
+            free.length += 1;
+            move = NodeSlotInParent(nodes + at) + 1;
+            at = nodes[at].parent;
+            continue;
         }
-        else
+
+        const u32 child = nodes[at].child[move];
+        if (child == U32_MAX)
         {
-            at = nodes[child].parent;
-            slot = NodeSlotInParent(nodes + child);
+            move += 1;
+            continue;
+        }
+
+        u32 count = 1;
+        if (!(child & BVH_LEAF))
+        {
             count = nodes[child].count;
         }
 
-        const struct aabb box = AABBWideGet(&nodes[at].box, slot);
-        buffer[0][i] = (struct DBVHRebuildItem)
+        if (count > limit)
+        {
+            at = child;
+            move = BVH_DOWN_0;
+            continue;
+        }
+
+        if (line_length == item_arr.len)
+        {
+            LogString(T_PHYSICS, S_FATAL, "out-of-memory in top rebuild, increase arena size!");
+            FatalCleanupAndExit();
+        }
+
+        const struct aabb box = AABBWideGet(&nodes[at].box, move);
+        buffer[0][line_length] = (struct DBVHRebuildItem)
         {
             .min = box.min,
             .child = child,
@@ -1145,13 +1090,26 @@ void DBVHTopRebuild(struct arena *tmp, struct BVH *bvh, const ds_Array(u32) line
             .bin = 0,
             .count = count,
         };
+        line_length += 1;
+        move += 1;
     }
 
-    DBVHRebuildFromLine(bvh, buffer, bin_stack, free, BVH_ROOT, line.length);
+    ArenaPopPacked(tmp, (item_arr.len - line_length)*sizeof(struct DBVHRebuildItem));
+    buffer[1] = ArenaPush(tmp, line_length*sizeof(struct DBVHRebuildItem));
+    struct DBVHBin *bin_stack = ArenaPush(tmp, (line_length + 1)*sizeof(struct DBVHBin));
+    if (!buffer[1] || !bin_stack)
+    {
+        LogString(T_PHYSICS, S_FATAL, "out-of-memory in top rebuild, increase arena size!");
+        FatalCleanupAndExit();
+    }
 
+    DBVHRebuildFromLine(bvh, buffer, bin_stack, free, BVH_ROOT, line_length);
+
+    ArenaPopScratch();
     ArenaPopRecord(tmp);
 
     ProfZoneEnd;
+    return line_length;
 }
 
 void BVHValidate(const struct BVH *bvh)
