@@ -268,6 +268,7 @@ struct ds_Dynamics ds_DynamicsAlloc(const struct ds_DynamicsConfig *config, cons
     }
 
     pipeline.dbvh_wide = DBVHWideAlloc(NULL, initial_size, (u32) dbvh_node_slots, g_config->thread_count, GROWABLE);
+    pipeline.dbvh_wide_walk = (struct DBVHWideWalk) { .next = DBVH_WIDE_UP };
     pipeline.shape_dirty_set = ds_BitSetAlloc(NULL, initial_size, 0, GROWABLE);
     ds_CPoolAlloc(NULL, pipeline.dirty_shape_query, initial_size, GROWABLE);
 
@@ -424,7 +425,7 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
     DBVH3Flush(&pipeline->dbvh3);
     pipeline->dbvh3_sweep_debt = 0;
     DBVHWideFlush(&pipeline->dbvh_wide);
-    pipeline->dbvh_wide_walk = (struct DBVHWideWalk) { 0 };
+    pipeline->dbvh_wide_walk = (struct DBVHWideWalk) { .next = DBVH_WIDE_UP };
 	ds_PoolFlush(pipeline->shape_pool);
 	ds_CPoolFlush(pipeline->shape_auxilliary_pool);
 	ds_PoolFlush(pipeline->sensor_pool);
@@ -2091,14 +2092,21 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         const u64 ns_partial_end = ds_TimeNs();
         ArenaPopRecord(pipeline->runtime.mem_tick);
 
-        ArenaPushRecord(pipeline->runtime.mem_tick);
-        ds_Array(u32) line;
-        ds_Array(u32) free;
-        DBVHWideSubtreeLine(pipeline->runtime.mem_tick, &line, &free, &pipeline->dbvh_wide, g_config->dynamics_top_rebuild_limit);
-        DBVHWideTopRebuild(pipeline->runtime.mem_tick, &pipeline->dbvh_wide, line, free);
-        ArenaPopRecord(pipeline->runtime.mem_tick);
-
-        RebuildSubtrees(pipeline, &pipeline->dbvh_wide, &pipeline->dbvh_wide_walk, g_config->dynamics_subtree_limit, g_config->dynamics_leaf_rebuild_budget);
+        /* the walk is back at the root: the top is rebuilt, alone in its tick, and the next tick starts a new round */
+        if (pipeline->dbvh_wide_walk.depth == 0 && pipeline->dbvh_wide_walk.next == DBVH_WIDE_UP)
+        {
+            ArenaPushRecord(pipeline->runtime.mem_tick);
+            ds_Array(u32) line;
+            ds_Array(u32) free;
+            DBVHWideSubtreeLine(pipeline->runtime.mem_tick, &line, &free, &pipeline->dbvh_wide, g_config->dynamics_top_rebuild_limit);
+            DBVHWideTopRebuild(pipeline->runtime.mem_tick, &pipeline->dbvh_wide, line, free);
+            ArenaPopRecord(pipeline->runtime.mem_tick);
+            pipeline->dbvh_wide_walk = (struct DBVHWideWalk) { 0 };
+        }
+        else
+        {
+            RebuildSubtrees(pipeline, &pipeline->dbvh_wide, &pipeline->dbvh_wide_walk, g_config->dynamics_subtree_limit, g_config->dynamics_leaf_rebuild_budget);
+        }
 
         /* a tree's area: the boxes of its internal nodes, summed */
         const struct BVH *dbvh = pipeline->bvh + DS_MOTION_DYNAMIC;

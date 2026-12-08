@@ -10389,6 +10389,91 @@ static struct test_Output DynamicsTiltedLandingTest(struct test_Environment *env
     return output;
 }
 
+#define PROXY_TREE_ROUND_TEST_COUNT     3000
+#define PROXY_TREE_ROUND_TEST_TICKS     48
+
+/*
+The wide proxy tree's rebuilds over the ticks: PROXY_TREE_ROUND_TEST_COUNT falling boxes, each its own body, 3 m
+apart (no contacts; the boxes are re-inserted as they fall), more than the config's dynamics_subtree_limit holds
+at its default. PROXY_TREE_ROUND_TEST_TICKS ticks; a debug build validates the tree after each. Checked:
+    1. a new pipeline's walk stands at the root, moving up;
+    2. a tick that starts with the walk there rebuilds the top alone: the walk is { 0 } after it;
+    3. every other tick moves the walk, and the walk is back at the root after at most
+       2 * (count / dynamics_leaf_rebuild_budget) + 2 of them (a re-insert may move a leaf ahead of the walk,
+       where it is met again).
+*/
+static struct test_Output DynamicsProxyTreeRoundTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+    (void) env;
+
+    struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 32, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+
+    const struct DBVHWideWalk *walk = &pipeline.dbvh_wide_walk;
+    u32 ok = 1;
+    if (walk->depth != 0 || walk->next != DBVH_WIDE_UP)
+    {
+        fprintf(stderr, "proxy tree rounds: a new pipeline's walk is at depth %u, next %u, expected the root, moving up\n",
+            walk->depth, (u32) walk->next);
+        ok = 0;
+    }
+
+    const struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.5f, 0.5f, 0.5f)) };
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("round_box"), &box_src).index;
+    for (u32 i = 0; i < PROXY_TREE_ROUND_TEST_COUNT; ++i)
+    {
+        const v3 position = V3(3.0f * (f32) (i % 20), 3.0f * (f32) ((i / 20) % 15), 3.0f * (f32) (i / 300));
+        SnapshotReuseTestBoxAdd(&pipeline, box_cshape, position, i);
+    }
+
+    const u32 walk_ticks_max = 2*(PROXY_TREE_ROUND_TEST_COUNT / g_config->dynamics_leaf_rebuild_budget) + 2;
+    u32 walk_ticks = 0;
+    u32 top_ticks = 0;
+    for (u32 tick = 0; ok && tick < PROXY_TREE_ROUND_TEST_TICKS; ++tick)
+    {
+        const struct DBVHWideWalk before = *walk;
+        ds_DynamicsTick(DynamicsTestTickArena(), &pipeline, NSEC_PER_SEC / 60);
+        if (before.depth == 0 && before.next == DBVH_WIDE_UP)
+        {
+            top_ticks += 1;
+            walk_ticks = 0;
+            if (walk->path != 0 || walk->depth != 0 || walk->next != DBVH_WIDE_DOWN_0)
+            {
+                fprintf(stderr, "proxy tree rounds: tick %u rebuilt the top and left the walk at depth %u, next %u, expected { 0 }\n",
+                    tick, walk->depth, (u32) walk->next);
+                ok = 0;
+            }
+        }
+        else
+        {
+            walk_ticks += 1;
+            const u32 moved = (walk->path != before.path || walk->depth != before.depth || walk->next != before.next);
+            if (!moved || walk_ticks > walk_ticks_max)
+            {
+                fprintf(stderr, "proxy tree rounds: tick %u, %u ticks after the top's: walk moved %u, at most %u ticks expected\n",
+                    tick, walk_ticks, moved, walk_ticks_max);
+                ok = 0;
+            }
+        }
+    }
+    fprintf(stdout, "\tproxy tree rounds: %u boxes, %u ticks, %u of them rebuilt the top\n",
+        PROXY_TREE_ROUND_TEST_COUNT, PROXY_TREE_ROUND_TEST_TICKS, top_ticks);
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+
+    TEST_TRUE(ok);
+
+    return output;
+}
+
 static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
 {
     DynamicsAllocConfigTest,
@@ -10466,6 +10551,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsEdgeHangTest,
     DynamicsLeaningBoxTest,
     DynamicsTiltedLandingTest,
+    DynamicsProxyTreeRoundTest,
 };
 
 struct suite_Correctness m_dynamics_suite =
