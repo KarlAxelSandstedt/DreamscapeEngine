@@ -258,6 +258,7 @@ struct ds_Dynamics ds_DynamicsAlloc(const struct ds_DynamicsConfig *config, cons
     pipeline.bvh[DS_MOTION_STATIC] = DBVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
     pipeline.bvh[DS_MOTION_KINEMATIC] = DBVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
     pipeline.dbvh_walk = (struct BVHWalk) { .next = BVH_UP };
+    pipeline.static_bvh_dirty = 0;
     pipeline.shape_dirty_set = ds_BitSetAlloc(NULL, initial_size, 0, GROWABLE);
     ds_CPoolAlloc(NULL, pipeline.dirty_shape_query, initial_size, GROWABLE);
 
@@ -408,6 +409,7 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
     DBVHFlush(&pipeline->bvh[DS_MOTION_STATIC]);
     DBVHFlush(&pipeline->bvh[DS_MOTION_KINEMATIC]);
     pipeline->dbvh_walk = (struct BVHWalk) { .next = BVH_UP };
+    pipeline->static_bvh_dirty = 0;
 	ds_PoolFlush(pipeline->shape_pool);
 	ds_CPoolFlush(pipeline->shape_auxilliary_pool);
 	ds_PoolFlush(pipeline->sensor_pool);
@@ -1624,6 +1626,12 @@ void ds_DynamicsSleepDisable(struct ds_Dynamics *pipeline)
 void ds_DynamicsSimulateFrame(struct ds_Dynamics *pipeline)
 {
     pipeline->runtime.profile->ns_frame_start = ds_TimeNs();
+
+    if (pipeline->static_bvh_dirty)
+    {
+        DBVHSubtreeRebuild(pipeline->runtime.mem_tick, pipeline->bvh + DS_MOTION_STATIC, BVH_ROOT);
+        pipeline->static_bvh_dirty = 0;
+    }
 
 	/* broadphase => narrowphase => solve => integrate */
     CollisionDetection(pipeline);

@@ -113,6 +113,10 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
             bbox_proxy.min = V3AddConstant(bbox_proxy.min, -shape->margin);
             bbox_proxy.max = V3AddConstant(bbox_proxy.max, shape->margin);
         }
+        else
+        {
+            pipeline->static_bvh_dirty = 1;
+        }
 
         shape->proxy = DBVHInsert(pipeline->bvh + ds_ShapeMotion(shape), shape->body, shape_slot.index, shape->pool_flags, 0, &bbox_proxy);
 
@@ -138,6 +142,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
     else
     {
         shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_STATIC], shape->body, shape_slot.index, shape->pool_flags, 0, &bbox_proxy);
+        pipeline->static_bvh_dirty = 1;
 
         /* static shapes never query the broadphase: pair the overlapping dynamic shapes here */
         struct arena *tmp = ArenaPushScratch();
@@ -182,6 +187,10 @@ void ds_ShapeRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, const u3
 
 	c_ShapeDBDereference(pipeline->external->cshape_db, shape->cshape_handle);
 	DBVHRemove(pipeline->bvh + ds_ShapeMotion(shape), shape->proxy);
+    if (ds_ShapeStaticCheck(shape))
+    {
+        pipeline->static_bvh_dirty = 1;
+    }
 
 	ds_PoolRemove(pipeline->shape_pool, shape_index);
 }

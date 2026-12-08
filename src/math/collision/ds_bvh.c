@@ -23,6 +23,12 @@
 static u32 DBVHNodeAdd(struct BVH *bvh)
 {
     const struct slot slot = ds_TPoolAdd(bvh->node);
+    if (slot.index == DS_TSLAB_NULL)
+    {
+        LogString(T_PHYSICS, S_FATAL, "out-of-memory in the proxy tree's node slab");
+        FatalCleanupAndExit();
+    }
+
     struct BVHNode *node = bvh->node.buf + slot.index;
     for (u32 s = 0; s < 4; ++s)
     {
@@ -910,6 +916,11 @@ static void DBVHRebuildFromLine(struct BVH *bvh, struct DBVHRebuildItem *buffer[
                 else
                 {
                     index = ds_TPoolAdd(bvh->node).index;
+                    if (index == DS_TSLAB_NULL)
+                    {
+                        LogString(T_PHYSICS, S_FATAL, "out-of-memory in the proxy tree's node slab");
+                        FatalCleanupAndExit();
+                    }
                 }
 
                 node->child[n] = index;
@@ -944,11 +955,15 @@ static void DBVHRebuildFromLine(struct BVH *bvh, struct DBVHRebuildItem *buffer[
 
 void DBVHSubtreeRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree)
 {
-    ProfZone;
-
     const struct BVHLeaf *leaves = bvh->leaf.buf;
     struct BVHNode *nodes = bvh->node.buf;
     const u32 count = nodes[subtree].count;
+    if (count == 0)
+    {
+        return;
+    }
+
+    ProfZone;
 
     ArenaPushRecord(tmp);
     struct DBVHRebuildItem *buffer[2];
@@ -957,6 +972,13 @@ void DBVHSubtreeRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree)
 
     u32 *stack = ArenaPush(tmp, count*sizeof(u32));
     u32 *reuse = ArenaPush(tmp, count*sizeof(u32));
+    struct DBVHBin *bin_stack = ArenaPush(tmp, (count + 1)*sizeof(struct DBVHBin));
+    if (!buffer[0] || !buffer[1] || !stack || !reuse || !bin_stack)
+    {
+        LogString(T_PHYSICS, S_FATAL, "out-of-memory in subtree rebuild, increase arena size!");
+        FatalCleanupAndExit();
+    }
+
     u32 leaf_count = 0;
     u32 reuse_count = 0;
     u32 sc = 0;
@@ -999,7 +1021,6 @@ void DBVHSubtreeRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree)
     }
     ds_Assert(leaf_count == count);
 
-    struct DBVHBin *bin_stack = ArenaPush(tmp, (count + 1)*sizeof(struct DBVHBin));
     const ds_Array(u32) free = { .buf = reuse, .length = reuse_count, .base = U32_MAX };
     DBVHRebuildFromLine(bvh, buffer, bin_stack, free, subtree, count);
 

@@ -2264,6 +2264,7 @@ struct ds_Dynamics
     struct ds_BitSet                sensor_shape_pair_usage_set; /* Shape pairs in use */
     struct BVH                      bvh[3];                 /* [motion]: the bvh of the static, dynamic and kinematic shapes */
     struct BVHWalk                  dbvh_walk;              /* bvh[DS_MOTION_DYNAMIC]: where its subtree rebuilds go on */
+    u32                             static_bvh_dirty;       /* a static shape was added or removed since bvh[DS_MOTION_STATIC]'s last rebuild */
 
     struct ds_BitSet                shape_dirty_set;        /* the shapes whose proxy box changed since the last broadphase: they query for pairs, then the set is cleared */
     ds_CPool(ds_ProxyQuery)         dirty_shape_query;      /* per shape index: the broadphase's new pairs of the frame */

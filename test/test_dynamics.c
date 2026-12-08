@@ -10625,6 +10625,191 @@ static struct test_Output DynamicsBroadphaseCompleteTest(struct test_Environment
     return output;
 }
 
+#define STATIC_TREE_TEST_SIDE    6       /* the static boxes: a lattice of SIDE^3, added row by row */
+#define STATIC_TREE_TEST_COUNT   (STATIC_TREE_TEST_SIDE*STATIC_TREE_TEST_SIDE*STATIC_TREE_TEST_SIDE)
+
+/* BVHCost of a copy of bvh (through its serialization) after DBVHSubtreeRebuild from its root; -1 if the copy fails */
+static f32 StaticTreeTestRebuiltCost(struct arena *mem, const struct BVH *bvh)
+{
+    ArenaPushRecord(mem);
+    struct SS ss = SSAlloc(mem, BVHSerializeSize(bvh));
+    BVHSerialize(&ss, bvh);
+    ss.bit_index = 0;
+    struct BVH copy;
+    f32 cost = -1.0f;
+    if (BVHTryDeserialize(NULL, &ss, &copy, 4096, g_config->thread_count, GROWABLE))
+    {
+        DBVHSubtreeRebuild(mem, &copy, BVH_ROOT);
+        BVHValidate(&copy);
+        cost = BVHCost(&copy);
+        BVHFree(&copy);
+    }
+    ArenaPopRecord(mem);
+
+    return cost;
+}
+
+/* 1 if the pipeline's flag is set; then a tick, and 1 if the flag is clear and the static tree's cost is expected. Prints what failed. */
+static u32 StaticTreeTestTick(struct ds_Dynamics *pipeline, const char *what, const f32 expected)
+{
+    const u32 was_dirty = pipeline->static_bvh_dirty;
+    SnapshotTestTick(pipeline);
+    const struct BVH *bvh = pipeline->bvh + DS_MOTION_STATIC;
+    BVHValidate(bvh);
+    const f32 cost = BVHCost(bvh);
+    if (was_dirty != 1 || pipeline->static_bvh_dirty != 0 || cost != expected)
+    {
+        fprintf(stderr, "static tree, %s: flag %u before the tick and %u after, cost %f, a whole rebuild's %f\n",
+            what, was_dirty, pipeline->static_bvh_dirty, (f64) cost, (f64) expected);
+        return 0;
+    }
+
+    return 1;
+}
+
+/*
+The static tree is rebuilt whole by the first tick after a static shape was added or removed (static_bvh_dirty).
+A lattice of static boxes of mixed sizes added row by row, a static sensor box and a dynamic box:
+    1. a new pipeline's flag is clear, and a dynamic shape leaves it clear, added or removed;
+    2. the static adds set it, and a snapshot taken then carries it; the tick clears it and leaves the tree a
+       whole rebuild gives: the BVHCost of a copy of the inserted tree rebuilt from its root, which is another
+       than the inserted tree's. The snapshot's copy does the same in its first tick;
+    3. a tick without a static change leaves the flag clear;
+    4. a static sensor added, then every second static body removed: the flag, and the next tick's tree is a
+       whole rebuild's again;
+    5. every static body removed: the flag, and the next tick leaves an empty tree.
+*/
+static struct test_Output DynamicsStaticTreeRebuildTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    struct arena mem = ArenaAlloc(NULL, 32*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 16, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    const struct BVH *bvh = pipeline.bvh + DS_MOTION_STATIC;
+    u32 ok = 1;
+
+    const v3 half[3] = { V3(0.25f, 0.25f, 0.25f), V3(0.75f, 0.25f, 0.5f), V3(0.4f, 0.9f, 0.3f) };
+    u32 cshape[3];
+    cshape[0] = c_ShapeDBAdd(&cshape_db, Utf8Inline("static_tree_0"), &(struct c_Shape) { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, half[0]) }).index;
+    cshape[1] = c_ShapeDBAdd(&cshape_db, Utf8Inline("static_tree_1"), &(struct c_Shape) { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, half[1]) }).index;
+    cshape[2] = c_ShapeDBAdd(&cshape_db, Utf8Inline("static_tree_2"), &(struct c_Shape) { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, half[2]) }).index;
+    struct ds_ShapePrefab prefab =
+    {
+        .cshape = cshape[0],
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    const ds_Transform t_identity = ds_TransformIdentity();
+    u64 id = 1;
+
+    /* 1. */
+    const u32 dirty_new = pipeline.static_bvh_dirty;
+    const ds_BodyId dynamic = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(-50.0f, 0.0f, 0.0f), id);
+    ds_ShapeAdd(&pipeline, &prefab, &t_identity, dynamic, id);
+    const u32 dirty_dynamic_added = pipeline.static_bvh_dirty;
+    ds_BodyRemove(&mem, &pipeline, dynamic);
+    if (dirty_new || dirty_dynamic_added || pipeline.static_bvh_dirty)
+    {
+        fprintf(stderr, "static tree: the flag is %u in a new pipeline, %u after a dynamic shape's add, %u after its removal\n",
+            dirty_new, dirty_dynamic_added, pipeline.static_bvh_dirty);
+        ok = 0;
+    }
+
+    /* 2. */
+    ds_BodyId body[STATIC_TREE_TEST_COUNT];
+    u32 sequence = 2463534242u;
+    for (u32 i = 0; i < STATIC_TREE_TEST_COUNT; ++i)
+    {
+        const u32 ix = i % STATIC_TREE_TEST_SIDE;
+        const u32 iy = (i / STATIC_TREE_TEST_SIDE) % STATIC_TREE_TEST_SIDE;
+        const u32 iz = i / (STATIC_TREE_TEST_SIDE*STATIC_TREE_TEST_SIDE);
+        sequence = sequence*1664525u + 1013904223u;
+        prefab.cshape = cshape[(sequence >> 16) % 3];
+        id += 1;
+        body[i] = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(2.0f*(f32) ix, 2.0f*(f32) iy, 2.0f*(f32) iz), id);
+        ds_ShapeAdd(&pipeline, &prefab, &t_identity, body[i], id);
+    }
+
+    const f32 cost_inserted = BVHCost(bvh);
+    f32 cost_rebuilt = StaticTreeTestRebuiltCost(&mem, bvh);
+    if (cost_rebuilt == cost_inserted || bvh->leaf.count != STATIC_TREE_TEST_COUNT)
+    {
+        fprintf(stderr, "static tree: %u leaves; the inserted tree costs %f and a whole rebuild of it %f: the test needs them to differ\n",
+            bvh->leaf.count, (f64) cost_inserted, (f64) cost_rebuilt);
+        ok = 0;
+    }
+
+    struct SS snap = SSAlloc(&mem, ds_DynamicsSerializeSize(&pipeline));
+    ds_DynamicsSerialize(&snap, &pipeline);
+    snap.bit_index = 0;
+    struct ds_Dynamics copy;
+    if (!ds_DynamicsTryDeserialize(&mem, &snap, &copy, &external))
+    {
+        fprintf(stderr, "static tree: the snapshot did not restore\n");
+        ok = 0;
+    }
+    else
+    {
+        ok = StaticTreeTestTick(&copy, "the snapshot's copy", cost_rebuilt) && ok;
+        ds_DynamicsDealloc(&copy);
+    }
+
+    ds_DynamicsConfigPush(&pipeline);
+    ok = StaticTreeTestTick(&pipeline, "the lattice added", cost_rebuilt) && ok;
+
+    /* 3. */
+    SnapshotTestTick(&pipeline);
+    if (pipeline.static_bvh_dirty || BVHCost(bvh) != cost_rebuilt)
+    {
+        fprintf(stderr, "static tree: a tick without a static change: flag %u, cost %f, before it %f\n",
+            pipeline.static_bvh_dirty, (f64) BVHCost(bvh), (f64) cost_rebuilt);
+        ok = 0;
+    }
+
+    /* 4. */
+    prefab.cshape = cshape[0];
+    prefab.pool_flags = DS_SHAPE_SENSOR;
+    id += 1;
+    const ds_BodyId sensor = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(-3.0f, 0.0f, 0.0f), id);
+    ds_ShapeAdd(&pipeline, &prefab, &t_identity, sensor, id);
+    cost_rebuilt = StaticTreeTestRebuiltCost(&mem, bvh);
+    ok = StaticTreeTestTick(&pipeline, "a static sensor added", cost_rebuilt) && ok;
+
+    for (u32 i = 0; i < STATIC_TREE_TEST_COUNT; i += 2)
+    {
+        ds_BodyRemove(&mem, &pipeline, body[i]);
+    }
+    cost_rebuilt = StaticTreeTestRebuiltCost(&mem, bvh);
+    ok = StaticTreeTestTick(&pipeline, "every second body removed", cost_rebuilt) && ok;
+
+    /* 5. */
+    ds_BodyRemove(&mem, &pipeline, sensor);
+    for (u32 i = 1; i < STATIC_TREE_TEST_COUNT; i += 2)
+    {
+        ds_BodyRemove(&mem, &pipeline, body[i]);
+    }
+    ok = StaticTreeTestTick(&pipeline, "every body removed", 0.0f) && ok;
+    if (bvh->leaf.count != 0 || bvh->node.buf[BVH_ROOT].count != 0)
+    {
+        fprintf(stderr, "static tree: every body removed: %u leaves in the pool, %u below the root\n", bvh->leaf.count, bvh->node.buf[BVH_ROOT].count);
+        ok = 0;
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+
+    TEST_TRUE(ok);
+
+    return output;
+}
+
 static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
 {
     DynamicsAllocConfigTest,
@@ -10704,6 +10889,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsTiltedLandingTest,
     DynamicsProxyTreeRoundTest,
     DynamicsBroadphaseCompleteTest,
+    DynamicsStaticTreeRebuildTest,
 };
 
 struct suite_Correctness m_dynamics_suite =

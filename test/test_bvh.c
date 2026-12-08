@@ -1575,6 +1575,7 @@ DBVHSubtreeRebuild on the subtrees DBVHSubtreesOnWalk returns, BVHValidate and D
 after every rebuild: boxes scattered, crowded, and all the same box (every bin's leaves fall in one sub-bin);
 subtree limits of 4, 16, 64 and every leaf (the root alone is rebuilt); two rounds, the second over the tree the
 first one made. Then every leaf but three is removed and the root is rebuilt: its three leaves take slots 0 to 2.
+Then those three are removed and the root is rebuilt: the empty tree stays empty.
 */
 struct test_Output DBVHSubtreeRebuildTest(struct test_Environment *env)
 {
@@ -1639,6 +1640,22 @@ struct test_Output DBVHSubtreeRebuildTest(struct test_Environment *env)
         {
             const u32 slots = root->flags & BVH_SLOTS_ALLOCATED;
             fprintf(stderr, "rebuild: pass %u: a root of three leaves holds %u leaves in slots %x\n", pass, root->count, slots);
+            ok = 0;
+        }
+
+        for (u32 i = 0; i < 3; ++i)
+        {
+            DBVHRemove(&bvh, leaf[i].node);
+            leaf[i].node = U32_MAX;
+        }
+
+        DBVHSubtreeRebuild(env->mem_1, &bvh, BVH_ROOT);
+        BVHValidate(&bvh);
+        const struct BVHNode *empty = bvh.node.buf + BVH_ROOT;
+        if (empty->count != 0 || (empty->flags & BVH_SLOTS_ALLOCATED) != 0)
+        {
+            const u32 slots = empty->flags & BVH_SLOTS_ALLOCATED;
+            fprintf(stderr, "rebuild: pass %u: an empty root holds %u leaves in slots %x\n", pass, empty->count, slots);
             ok = 0;
         }
 
@@ -4597,6 +4614,7 @@ struct test_PerformanceSerial bvh_serial_test[] =
     { .id = "DBVHReinsertGreedy, pool order", .size = DBVH_PERF_COUNT, .test = &DBVHPerfReinsertRun, .test_init = &DBVHPerfInitMove, .test_reset = &DBVHPerfMoveReset, .test_free = &DBVHPerfFree },
     { .id = "DBVHReinsertGreedy, shuffled", .size = DBVH_PERF_COUNT, .test = &DBVHPerfReinsertRun, .test_init = &DBVHPerfInitMoveShuffled, .test_reset = &DBVHPerfMoveReset, .test_free = &DBVHPerfFree },
     { .id = "BVHQuery, inserted in scene order", .size = DBVH_PERF_COUNT, .test = &DBVHPerfQueryRun, .test_init = &DBVHPerfQueryInitScene, .test_reset = &DBVHPerfQueryReset, .test_free = &DBVHPerfQueryFree },
+    { .id = "BVHQuery, inserted in scene order, rebuilt whole", .size = DBVH_PERF_COUNT, .test = &DBVHPerfQueryRun, .test_init = &DBVHPerfQueryInitWholeScene, .test_reset = &DBVHPerfQueryReset, .test_free = &DBVHPerfQueryFree },
     { .id = "BVHQuery, inserted shuffled", .size = DBVH_PERF_COUNT, .test = &DBVHPerfQueryRun, .test_init = &DBVHPerfQueryInitShuffled, .test_reset = &DBVHPerfQueryReset, .test_free = &DBVHPerfQueryFree },
     { .id = "BVHQuery, inserted in scene order, queries shuffled", .size = DBVH_PERF_COUNT, .test = &DBVHPerfQueryRun, .test_init = &DBVHPerfQueryInitSceneRandom, .test_reset = &DBVHPerfQueryReset, .test_free = &DBVHPerfQueryFree },
     { .id = "BVHQuery, inserted in scene order, moved", .size = DBVH_PERF_COUNT, .test = &DBVHPerfQueryRun, .test_init = &DBVHPerfQueryInitSceneMoved, .test_reset = &DBVHPerfQueryReset, .test_free = &DBVHPerfQueryFree },
