@@ -49,68 +49,68 @@ extern "C" {
 
 DEFINE_ARRAY_STRUCT(plane);
 
-/********************************** BVH **********************************/
+/********************************** BVHOld **********************************/
 
 /*
-A struct BVH is a binary tree of boxes; a leaf holds a shape index and a body index (struct BVHNode).
-    DBVH*                   dynamic: leaves are inserted and removed one at a time
+A struct BVHOld is a binary tree of boxes; a leaf holds a shape index and a body index (struct BVHOldNode).
+    DBVHOld*                dynamic: leaves are inserted and removed one at a time
     MeshConstruct           static, over a triangle mesh: built once; the leaves index mesh.leaf_tri
 */
 
-struct BVHNode
+struct BVHOldNode
 {
     /* If leaf, bt_right == body_index, bt_left == shape index */
 	BT_NODE;
-    u32 pool_flags;     /* If leaf, pool_flags == DBVHInsert's filtered_by */
+    u32 pool_flags;     /* If leaf, pool_flags == DBVHOldInsert's filtered_by */
 	struct aabb bbox;
 };
-DEFINE_POOL(BVHNode);
+DEFINE_POOL(BVHOldNode);
 
-struct BVH
+struct BVHOld
 {
     struct BT        bt;  
     struct ds_BitSet    leaf_set;       /* dynamic specific */
     struct ds_BitSet    internal_set;   /* dynamic specific */
-    ds_Pool(BVHNode)  pool;
+    ds_Pool(BVHOldNode)  pool;
 	struct MQA	    cost_queue;	    /* dynamic specific */
 	u32			        heap_allocated;
 };
 
 /* free allocated resources */
-void 		        BVHFree(struct BVH *tree);
+void 		        BVHOldFree(struct BVHOld *tree);
 /* Return the required size when serializing the bvh. */
-u64                 BVHSerializeSize(const struct BVH *bvh);
+u64                 BVHOldSerializeSize(const struct BVHOld *bvh);
 /* Serialize the bvh (aligned). WARNING: Assumes bvh fits in the stream. */
-void                BVHSerialize(struct SS *ss, const struct BVH *bvh);
-/* Returns 1 on success and 0 on failure. Part of the bvh is always heap allocated: free it with BVHFree. */
-u32                 BVHTryDeserialize(struct arena *mem, struct SS *ss, struct BVH *bvh, const u32 growable);
+void                BVHOldSerialize(struct SS *ss, const struct BVHOld *bvh);
+/* Returns 1 on success and 0 on failure. Part of the bvh is always heap allocated: free it with BVHOldFree. */
+u32                 BVHOldTryDeserialize(struct arena *mem, struct SS *ss, struct BVHOld *bvh, const u32 growable);
 /* Derive all internal bounding boxes from the leaves' bounding boxes */
-void                BVHPropagateBoundingBoxesFromLeaves(struct BVH *bvh);
+void                BVHPropagateBoundingBoxesFromLeaves(struct BVHOld *bvh);
 /* validate (ds_Assert) internal coherence of bvh */
-void 		        BVHValidate(const struct BVH *bvh);
+void 		        BVHOldValidate(const struct BVHOld *bvh);
 /* return the tree's cost, a quality measure (lower is better) */
-f32 		        BVHCost(const struct BVH *bvh);
+f32 		        BVHOldCost(const struct BVHOld *bvh);
 /* the shapes whose leaf boxes overlap bbox, without the leaves whose filtered_by shares a bit with filter */
-ds_Array(u32)       BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 filter);
+ds_Array(u32)       BVHOldQuery(struct arena *mem, const struct BVHOld *bvh, const struct aabb *bbox, const u32 filter);
 /*
- * BVHQuery for the broadphase, each pair reported once by one of its shapes and never two shapes of one body: a
+ * BVHOldQuery for the broadphase, each pair reported once by one of its shapes and never two shapes of one body: a
  * shape with a body index > node's (bt_child[1]), or a shape of another body whose bit in dirty is clear. node's
  * shape (bt_child[0]) must be dirty: only dirty shapes query, so a pair of two dirty shapes comes from the
- * smaller body index and a pair with one dirty shape from that shape. filter: as in BVHQuery.
+ * smaller body index and a pair with one dirty shape from that shape. filter: as in BVHOldQuery.
  */
-ds_Array(u32)       DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, const struct BVHNode *node, const struct ds_BitSet *dirty, const u32 filter);
+ds_Array(u32)       DBVHOldQueryOnGreaterBody(struct arena *mem, const struct BVHOld *bvh, const struct BVHOldNode *node, const struct ds_BitSet *dirty, const u32 filter);
 
 /* an empty dynamic bvh */
-struct BVH		    DBVHAlloc(struct arena *mem, const u32 initial_length, const u32 growable);
+struct BVHOld		    DBVHOldAlloc(struct arena *mem, const u32 initial_length, const u32 growable);
 /* flush / reset the hierarchy  */
-void 			    DBVHFlush(struct BVH *bvh);
+void 			    DBVHOldFlush(struct BVHOld *bvh);
 /*
- * insert a leaf for (body, shape) with box bbox; return its node index (the handle for DBVHRemove). A query
+ * insert a leaf for (body, shape) with box bbox; return its node index (the handle for DBVHOldRemove). A query
  * whose filter shares a bit with filtered_by (bits 0-30) leaves it out.
  */
-u32 			    DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 filtered_by, const struct aabb *bbox);
-/* remove the leaf at node index index (DBVHInsert's return) */
-void 			    DBVHRemove(struct BVH *bvh, const u32 index);
+u32 			    DBVHOldInsert(struct BVHOld *bvh, const u32 body, const u32 shape, const u32 filtered_by, const struct aabb *bbox);
+/* remove the leaf at node index index (DBVHOldInsert's return) */
+void 			    DBVHOldRemove(struct BVHOld *bvh, const u32 index);
 
 /********************************** DBVH3 **********************************/
 
@@ -172,7 +172,7 @@ void                DBVH3RebuildPartial3(struct DBVH3 *bvh, const u32 leaf_limit
 ds_Array(u32)       DBVH3Query(struct arena *mem, const struct DBVH3 *bvh, const struct aabb *bbox, const u32 filter, const i32 group);
 ds_Array(u32)       DBVH3QueryOnGreaterBody(struct arena *mem, const struct DBVH3 *bvh, const struct DBVH3Leaf *leaf, const struct ds_BitSet *dirty, const u32 filter);
 
-/********************************** DBVHWide **********************************/
+/********************************** DBVH **********************************/
 
 #include "ds_bvh.h"
 
@@ -188,7 +188,7 @@ struct mesh
 	v3u32 *			        tri;
 	u32			            v_count;
 	u32			            tri_count;
-	struct BVH		        bvh;
+	struct BVHOld		        bvh;
 	u32 *			        leaf_tri;	/* leaf_tri[tri_count]: the mesh's triangle indices in leaf order; a leaf's shape index indexes it */
     u32                     depth;      /* the deepest leaf's depth, root = 0 */
 };
@@ -656,13 +656,13 @@ struct BVHCastInfo
 	u32f32			hit;
 	struct rayAabb	ray;
 	struct MQ	hit_queue;
-	const struct BVH *	bvh;
-	const struct BVHNode *	node;
+	const struct BVHOld *	bvh;
+	const struct BVHOldNode *	node;
 };
 
 /* Return the traversal state with the root queued if the ray hits its box; uses all of mem for the queue */
-struct BVHCastInfo	BVHRayCastInit(struct arena *mem, const struct BVH *bvh, const struct ray *ray);
-struct BVHCastInfo	BVHAabbCastInit(struct arena *mem, const struct BVH *bvh, const struct aabb *box, const v3 translation);
+struct BVHCastInfo	BVHRayCastInit(struct arena *mem, const struct BVHOld *bvh, const struct ray *ray);
+struct BVHCastInfo	BVHAabbCastInit(struct arena *mem, const struct BVHOld *bvh, const struct aabb *box, const v3 translation);
 /* Queue the popped node's children whose boxes the ray hits, keyed by their entry t */
 void 			        BVHCastTestAndPushChildren(struct BVHCastInfo *info, const u32f32 popped_tuple);
 

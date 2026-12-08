@@ -3415,7 +3415,7 @@ static u32 SensorFilterTestRun(void)
         for (u32 f = 0; f < 3; ++f)
         {
             ArenaPushRecord(&mem);
-            const ds_Array(u32) hits = BVHQuery(&mem, pipeline.bvh + motion[m], &box, filter[f]);
+            const ds_Array(u32) hits = BVHOldQuery(&mem, pipeline.bvh + motion[m], &box, filter[f]);
             u32 ok = hits.length == SensorFilterTestExpected(&pipeline, motion[m], filter[f]);
             for (u32 h = 0; ok && h < hits.length; ++h)
             {
@@ -10414,9 +10414,9 @@ static struct test_Output DynamicsProxyTreeRoundTest(struct test_Environment *en
     struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
     ds_DynamicsConfigPush(&pipeline);
 
-    const struct DBVHWideWalk *walk = &pipeline.dbvh_wide_walk;
+    const struct DBVHWalk *walk = &pipeline.dbvh_wide_walk;
     u32 ok = 1;
-    if (walk->depth != 0 || walk->next != DBVH_WIDE_UP)
+    if (walk->depth != 0 || walk->next != DBVH_UP)
     {
         fprintf(stderr, "proxy tree rounds: a new pipeline's walk is at depth %u, next %u, expected the root, moving up\n",
             walk->depth, (u32) walk->next);
@@ -10436,13 +10436,13 @@ static struct test_Output DynamicsProxyTreeRoundTest(struct test_Environment *en
     u32 top_ticks = 0;
     for (u32 tick = 0; ok && tick < PROXY_TREE_ROUND_TEST_TICKS; ++tick)
     {
-        const struct DBVHWideWalk before = *walk;
+        const struct DBVHWalk before = *walk;
         ds_DynamicsTick(DynamicsTestTickArena(), &pipeline, NSEC_PER_SEC / 60);
-        if (before.depth == 0 && before.next == DBVH_WIDE_UP)
+        if (before.depth == 0 && before.next == DBVH_UP)
         {
             top_ticks += 1;
             walk_ticks = 0;
-            if (walk->path != 0 || walk->depth != 0 || walk->next != DBVH_WIDE_DOWN_0)
+            if (walk->path != 0 || walk->depth != 0 || walk->next != DBVH_DOWN_0)
             {
                 fprintf(stderr, "proxy tree rounds: tick %u rebuilt the top and left the walk at depth %u, next %u, expected { 0 }\n",
                     tick, walk->depth, (u32) walk->next);

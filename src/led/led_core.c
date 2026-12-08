@@ -2433,7 +2433,7 @@ void led_WallSmashSimulationSetup(struct led *led)
 	{
 		ArenaPushRecord(&led->mem_persistent);
 		MeshConstruct(&led->mem_persistent, mesh, i);
-		const f32 cost = BVHCost(&mesh->bvh);
+		const f32 cost = BVHOldCost(&mesh->bvh);
 		if (cost < best_cost)
 		{
 			best_cost = cost;

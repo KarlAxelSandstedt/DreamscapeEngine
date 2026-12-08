@@ -2115,7 +2115,7 @@ struct ds_RebuildJobPhase
 {
     struct ds_JobPhase              phase;
     struct ds_ParallelForChain      pf;
-    struct DBVHWide *               bvh;
+    struct BVH *                    bvh;
     ds_Array(u32)                   subtrees;
 };
 
@@ -2357,11 +2357,11 @@ struct ds_Dynamics
     struct ds_HashMap               sensor_shape_pair_map;  /* (sensor index, visitor ds_ShapeId) -> shape pair */
     struct ds_BitSet                sensor_shape_pair_usage_set; /* Shape pairs in use */
     struct ds_BitSet                shape_dynamic_usage_set;/* Shapes in use */
-	struct BVH 		                bvh[3];                 /* [motion]: the bvh of the static, dynamic and kinematic shapes */
+	struct BVHOld 		                bvh[3];                 /* [motion]: the bvh of the static, dynamic and kinematic shapes */
     struct DBVH3                    dbvh3;
     u32                             dbvh3_sweep_debt;
-    struct DBVHWide                 dbvh_wide;
-    struct DBVHWideWalk             dbvh_wide_walk;
+    struct BVH                      dbvh_wide;
+    struct DBVHWalk                 dbvh_wide_walk;
 
     struct ds_BitSet                shape_dirty_set;        /* the shapes whose proxy box changed since the last broadphase: they query for pairs, then the set is cleared */
     ds_CPool(ds_ProxyQuery)         dirty_shape_query;      /* per shape index: the broadphase's new pairs of the frame */

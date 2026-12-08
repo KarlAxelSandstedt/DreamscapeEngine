@@ -29,22 +29,22 @@
 #include "ds_platform.h"
 
 /*
-DBVHWide stress worlds (agent_notes/bvh_wide_stress_worlds_2026-12-07.txt): 23 worlds, each built to take the
+DBVH stress worlds (agent_notes/bvh_wide_stress_worlds_2026-12-07.txt): 23 worlds, each built to take the
 proxy tree's partial rebuilding to one of its weak places, run on the tree alone (no physics).
 
 A world is a set of leaf slots, each with a motion program (enum WorldMotion) or a recorded motion, and an
 optional step hook that adds and removes leaves. A leaf is inserted with its tight box +- WORLD_SPECULATIVE +- its
 margin, as the pipeline inserts a dynamic shape. A tick is the pipeline's, on one thread:
     1. every mover whose box (tight +- WORLD_SPECULATIVE) left its leaf box gets a new leaf box (+- its margin)
-       and DBVHWideReinsertGreedy;
-    2. the walk stands at the root, moving up: DBVHWideSubtreeLine and DBVHWideTopRebuild, and the walk starts
-       again; otherwise DBVHWideSubtreesOnWalk and DBVHWideSubtreeRebuild on each subtree, one after the other.
+       and DBVHReinsertGreedy;
+    2. the walk stands at the root, moving up: DBVHSubtreeLine and DBVHTopRebuild, and the walk starts
+       again; otherwise DBVHSubtreesOnWalk and DBVHSubtreeRebuild on each subtree, one after the other.
 The tree starts from the inserts alone. A sampled tick compares it with a reference: a second tree that gets the
 same inserts and removals in the same order (so both hold a leaf in the same pool slot), takes the tree's leaf
-boxes and is rebuilt whole at its root (DBVHWideSubtreeRebuild on DBVH_WIDE_ROOT) before it is used: the tree a
+boxes and is rebuilt whole at its root (DBVHSubtreeRebuild on BVH_ROOT) before it is used: the tree a
 whole rebuild would have left. Three query sets run on both: the movers' own leaf boxes (the broadphase's pair
 queries), the leaf boxes of a seeded sample of the leaves, and probes of 1, 4 and 16 m on that sample's centres.
-Leaves a world marks WORLD_OFFENDER ask no queries. Visits are counted by WorldQueryCount; DBVHWideQuery is what
+Leaves a world marks WORLD_OFFENDER ask no queries. Visits are counted by WorldQueryCount; BVHQuery is what
 is timed.
 
 Output, one record a line, fields separated by '|' (the keys are in WorldSample and WorldRunExecute):
@@ -59,7 +59,7 @@ Output, one record a line, fields separated by '|' (the keys are in WorldSample 
 
 Performance builds: BVHWorldsRun runs the runs of world_run[] that bvh_worlds.txt in the working directory
 selects (words, each the beginning of a run's id). Correctness: BVHWorldsSmokeTest runs every world small, with
-DBVHWideValidate after every tick; BVHWorldsLimitsTest runs a few of them under limits at the ends of their ranges.
+BVHValidate after every tick; BVHWorldsLimitsTest runs a few of them under limits at the ends of their ranges.
 */
 
 #define WORLD_SPECULATIVE       0.02f       /* the solver's speculative distance at its default */
@@ -206,9 +206,9 @@ struct World
     u32                     event[4];       /* the step hook's ticks and counts */
     const struct WorldRecording * recording;
 
-    struct DBVHWide         tree;
-    struct DBVHWide         reference;
-    struct DBVHWideWalk     walk;
+    struct BVH         tree;
+    struct BVH         reference;
+    struct DBVHWalk     walk;
     struct arena            mem;
 
     u64                     items[WORLD_TIMER_COUNT];
@@ -452,7 +452,7 @@ static void WorldAddBatch(struct World *w, const u32 *slot, const u32 slot_count
     WorldTimeBegin(w, WORLD_TIMER_INSERT);
     for (u32 j = 0; j < slot_count; ++j)
     {
-        w->leaf[w->dirty[j].slot] = DBVHWideInsert(&w->tree, w->dirty[j].slot, w->dirty[j].slot, 0, 0, &w->dirty[j].box);
+        w->leaf[w->dirty[j].slot] = DBVHInsert(&w->tree, w->dirty[j].slot, w->dirty[j].slot, 0, 0, &w->dirty[j].box);
     }
     WorldTimeEnd(w, WORLD_TIMER_INSERT);
     w->items[WORLD_TIMER_INSERT] += slot_count;
@@ -460,7 +460,7 @@ static void WorldAddBatch(struct World *w, const u32 *slot, const u32 slot_count
     for (u32 j = 0; j < slot_count; ++j)
     {
         const struct WorldDirty *d = w->dirty + j;
-        w->reference_leaf[d->slot] = DBVHWideInsert(&w->reference, d->slot, d->slot, 0, 0, &d->box);
+        w->reference_leaf[d->slot] = DBVHInsert(&w->reference, d->slot, d->slot, 0, 0, &d->box);
         w->failures += (w->reference_leaf[d->slot] != w->leaf[d->slot]);
         w->rebuilt[d->slot] = tick;
     }
@@ -472,14 +472,14 @@ static void WorldRemoveBatch(struct World *w, const u32 *slot, const u32 slot_co
     WorldTimeBegin(w, WORLD_TIMER_REMOVE);
     for (u32 j = 0; j < slot_count; ++j)
     {
-        DBVHWideRemove(&w->tree, w->leaf[slot[j]]);
+        DBVHRemove(&w->tree, w->leaf[slot[j]]);
     }
     WorldTimeEnd(w, WORLD_TIMER_REMOVE);
     w->items[WORLD_TIMER_REMOVE] += slot_count;
 
     for (u32 j = 0; j < slot_count; ++j)
     {
-        DBVHWideRemove(&w->reference, w->reference_leaf[slot[j]]);
+        DBVHRemove(&w->reference, w->reference_leaf[slot[j]]);
         w->leaf[slot[j]] = U32_MAX;
         w->reference_leaf[slot[j]] = U32_MAX;
     }
@@ -489,14 +489,14 @@ static void WorldRemoveBatch(struct World *w, const u32 *slot, const u32 slot_co
 /* every leaf below node was in a rebuilt unit at tick */
 static void WorldMarkRebuilt(struct World *w, const u32 node, const u32 tick)
 {
-    const struct DBVHWideNode *nodes = w->tree.node.buf;
+    const struct BVHNode *nodes = w->tree.node.buf;
     u32 sc = 0;
     w->stack[sc] = node;
     sc += 1;
     while (sc)
     {
         sc -= 1;
-        const struct DBVHWideNode *at = nodes + w->stack[sc];
+        const struct BVHNode *at = nodes + w->stack[sc];
         for (u32 slot = 0; slot < 4; ++slot)
         {
             if (!(at->flags & ((u32) 1 << slot)))
@@ -505,9 +505,9 @@ static void WorldMarkRebuilt(struct World *w, const u32 node, const u32 tick)
             }
 
             const u32 child = at->child[slot];
-            if (child & DBVH_WIDE_LEAF)
+            if (child & BVH_LEAF)
             {
-                w->rebuilt[w->tree.leaf.buf[child & ~DBVH_WIDE_LEAF].shape] = tick;
+                w->rebuilt[w->tree.leaf.buf[child & ~BVH_LEAF].shape] = tick;
             }
             else
             {
@@ -523,11 +523,11 @@ static void WorldBuild(struct World *w, const u32 tick)
 {
     ArenaPushRecord(&w->mem);
     WorldTimeBegin(w, WORLD_TIMER_BUILD);
-    DBVHWideSubtreeRebuild(&w->mem, &w->tree, DBVH_WIDE_ROOT);
+    DBVHSubtreeRebuild(&w->mem, &w->tree, BVH_ROOT);
     WorldTimeEnd(w, WORLD_TIMER_BUILD);
     ArenaPopRecord(&w->mem);
     w->items[WORLD_TIMER_BUILD] += w->present;
-    WorldMarkRebuilt(w, DBVH_WIDE_ROOT, tick);
+    WorldMarkRebuilt(w, BVH_ROOT, tick);
 }
 
 /* one tick of the pipeline's proxy tree stage, on this thread */
@@ -565,29 +565,29 @@ static void WorldTick(struct World *w, const u32 tick)
     WorldTimeBegin(w, WORLD_TIMER_REINSERT);
     for (u32 j = 0; j < dirty_count; ++j)
     {
-        DBVHWideReinsertGreedy(&w->tree, w->leaf[w->dirty[j].slot], &w->dirty[j].box);
+        DBVHReinsertGreedy(&w->tree, w->leaf[w->dirty[j].slot], &w->dirty[j].box);
     }
     WorldTimeEnd(w, WORLD_TIMER_REINSERT);
     w->items[WORLD_TIMER_REINSERT] += dirty_count;
     w->reinserts += dirty_count;
 
     ArenaPushRecord(&w->mem);
-    if (w->walk.depth == 0 && w->walk.next == DBVH_WIDE_UP)
+    if (w->walk.depth == 0 && w->walk.next == DBVH_UP)
     {
         ds_Array(u32) line;
         ds_Array(u32) free;
         WorldTimeBegin(w, WORLD_TIMER_TOP);
-        DBVHWideSubtreeLine(&w->mem, &line, &free, &w->tree, w->top_limit);
+        DBVHSubtreeLine(&w->mem, &line, &free, &w->tree, w->top_limit);
         const u64 entries = line.length;
-        DBVHWideTopRebuild(&w->mem, &w->tree, line, free);
+        DBVHTopRebuild(&w->mem, &w->tree, line, free);
         WorldTimeEnd(w, WORLD_TIMER_TOP);
         w->items[WORLD_TIMER_TOP] += entries;
-        w->walk = (struct DBVHWideWalk) { 0 };
+        w->walk = (struct DBVHWalk) { 0 };
     }
     else
     {
         WorldTimeBegin(w, WORLD_TIMER_WALK);
-        const ds_Array(u32) subtrees = DBVHWideSubtreesOnWalk(&w->mem, &w->walk, &w->tree, w->subtree_limit, w->leaf_budget);
+        const ds_Array(u32) subtrees = DBVHSubtreesOnWalk(&w->mem, &w->walk, &w->tree, w->subtree_limit, w->leaf_budget);
         WorldTimeEnd(w, WORLD_TIMER_WALK);
         w->items[WORLD_TIMER_WALK] += subtrees.length;
         for (u32 s = 0; s < subtrees.length; ++s)
@@ -599,7 +599,7 @@ static void WorldTick(struct World *w, const u32 tick)
         WorldTimeBegin(w, WORLD_TIMER_UNITS);
         for (u32 s = 0; s < subtrees.length; ++s)
         {
-            DBVHWideSubtreeRebuild(&w->mem, &w->tree, subtrees.buf[s]);
+            DBVHSubtreeRebuild(&w->mem, &w->tree, subtrees.buf[s]);
         }
         WorldTimeEnd(w, WORLD_TIMER_UNITS);
     }
@@ -607,23 +607,23 @@ static void WorldTick(struct World *w, const u32 tick)
 
     if (w->validate)
     {
-        DBVHWideValidate(&w->tree);
+        BVHValidate(&w->tree);
     }
 }
 
-/* the nodes DBVHWideQuery visits for box, and the leaves it finds */
-static void WorldQueryCount(u32 *visits, u32 *hits, const struct DBVHWide *bvh, const struct aabb *box, u32 *stack)
+/* the nodes BVHQuery visits for box, and the leaves it finds */
+static void WorldQueryCount(u32 *visits, u32 *hits, const struct BVH *bvh, const struct aabb *box, u32 *stack)
 {
-    const struct DBVHWideNode *nodes = bvh->node.buf;
+    const struct BVHNode *nodes = bvh->node.buf;
     u32 v = 0;
     u32 h = 0;
     u32 sc = 0;
-    stack[sc] = DBVH_WIDE_ROOT;
+    stack[sc] = BVH_ROOT;
     sc += 1;
     while (sc)
     {
         sc -= 1;
-        const struct DBVHWideNode *node = nodes + stack[sc];
+        const struct BVHNode *node = nodes + stack[sc];
         v += 1;
         for (u32 slot = 0; slot < 4; ++slot)
         {
@@ -635,7 +635,7 @@ static void WorldQueryCount(u32 *visits, u32 *hits, const struct DBVHWide *bvh, 
                 continue;
             }
 
-            if (node->child[slot] & DBVH_WIDE_LEAF)
+            if (node->child[slot] & BVH_LEAF)
             {
                 h += 1;
             }
@@ -654,19 +654,19 @@ static void WorldQueryCount(u32 *visits, u32 *hits, const struct DBVHWide *bvh, 
 #define WORLD_STACK_IN_UNIT     ((u32) 1 << 31)
 
 /* the shape of bvh as the walk and the line see it under the world's limits */
-static void WorldTreeStats(struct WorldTreeStats *s, const struct World *w, const struct DBVHWide *bvh)
+static void WorldTreeStats(struct WorldTreeStats *s, const struct World *w, const struct BVH *bvh)
 {
-    const struct DBVHWideNode *nodes = bvh->node.buf;
+    const struct BVHNode *nodes = bvh->node.buf;
     *s = (struct WorldTreeStats) { 0 };
     f64 root_area = 1.0;
     u32 sc = 0;
-    w->stack[0] = DBVH_WIDE_ROOT;
+    w->stack[0] = BVH_ROOT;
     w->stack[1] = 0;
-    if (nodes[DBVH_WIDE_ROOT].count <= w->subtree_limit)
+    if (nodes[BVH_ROOT].count <= w->subtree_limit)
     {
         w->stack[1] = WORLD_STACK_IN_UNIT;
         s->units = 1;
-        s->largest = nodes[DBVH_WIDE_ROOT].count;
+        s->largest = nodes[BVH_ROOT].count;
     }
     sc += 2;
 
@@ -676,14 +676,14 @@ static void WorldTreeStats(struct WorldTreeStats *s, const struct World *w, cons
         const u32 index = w->stack[sc];
         const u32 in_unit = w->stack[sc + 1] & WORLD_STACK_IN_UNIT;
         const u32 depth = w->stack[sc + 1] & ~WORLD_STACK_IN_UNIT;
-        const struct DBVHWideNode *node = nodes + index;
+        const struct BVHNode *node = nodes + index;
         s->nodes += 1;
         if (node->count)
         {
             const struct aabb box = AABBWideUnion(&node->box);
             const v3 side = V3Sub(box.max, box.min);
             const f64 area = 2.0*((f64) side.x*side.y + (f64) side.y*side.z + (f64) side.z*side.x);
-            if (index == DBVH_WIDE_ROOT)
+            if (index == BVH_ROOT)
             {
                 root_area = (area > 0.0) ? area : 1.0;
             }
@@ -698,7 +698,7 @@ static void WorldTreeStats(struct WorldTreeStats *s, const struct World *w, cons
             }
 
             const u32 child = node->child[slot];
-            if (child & DBVH_WIDE_LEAF)
+            if (child & BVH_LEAF)
             {
                 s->leaves += 1;
                 s->depth_sum += depth + 1;
@@ -708,7 +708,7 @@ static void WorldTreeStats(struct WorldTreeStats *s, const struct World *w, cons
                 continue;
             }
 
-            const struct DBVHWideNode *c = nodes + child;
+            const struct BVHNode *c = nodes + child;
             const u32 unit = !in_unit && (c->count <= w->subtree_limit || depth + 1 == 32);
             if (unit)
             {
@@ -787,7 +787,7 @@ static void WorldQuerySetStats(struct WorldQuerySet *set, struct World *w, const
 
 /*
 A sampled tick: the reference takes the tree's leaf boxes and is rebuilt whole, both trees' shapes are read, the
-three query sets run on both (counted, then timed through DBVHWideQuery, a timer a set), and one S record is printed.
+three query sets run on both (counted, then timed through BVHQuery, a timer a set), and one S record is printed.
 */
 static void WorldSample(struct World *w, const u32 tick, const u32 print)
 {
@@ -804,19 +804,19 @@ static void WorldSample(struct World *w, const u32 tick, const u32 print)
             && box->max.x == old->max.x && box->max.y == old->max.y && box->max.z == old->max.z;
         if (!equal)
         {
-            DBVHWideReinsertGreedy(&w->reference, w->reference_leaf[i], box);
+            DBVHReinsertGreedy(&w->reference, w->reference_leaf[i], box);
         }
     }
 
     ArenaPushRecord(&w->mem);
     WorldTimeBegin(w, WORLD_TIMER_WHOLE);
-    DBVHWideSubtreeRebuild(&w->mem, &w->reference, DBVH_WIDE_ROOT);
+    DBVHSubtreeRebuild(&w->mem, &w->reference, BVH_ROOT);
     WorldTimeEnd(w, WORLD_TIMER_WHOLE);
     ArenaPopRecord(&w->mem);
     w->items[WORLD_TIMER_WHOLE] += w->present;
     if (w->validate)
     {
-        DBVHWideValidate(&w->reference);
+        BVHValidate(&w->reference);
     }
 
     /* the queries: movers, the leaf sample, probes */
@@ -868,7 +868,7 @@ static void WorldSample(struct World *w, const u32 tick, const u32 print)
         set_count[2] += 1;
     }
 
-    const struct DBVHWide *tree[2] = { &w->tree, &w->reference };
+    const struct BVH *tree[2] = { &w->tree, &w->reference };
     for (u32 t = 0; t < 2; ++t)
     {
         u64 counted = 0;
@@ -889,7 +889,7 @@ static void WorldSample(struct World *w, const u32 tick, const u32 print)
                 WorldTimeBegin(w, timer);
                 for (u32 j = first; j < first + set_count[set]; ++j)
                 {
-                    const ds_Array(u32) result = DBVHWideQuery(&w->mem, tree[t], w->query_box + j, 0, 0, 0, NULL, 0);
+                    const ds_Array(u32) result = BVHQuery(&w->mem, tree[t], w->query_box + j, 0, 0);
                     found += result.length;
                 }
                 WorldTimeEnd(w, timer);
@@ -1402,7 +1402,7 @@ static void W04BurstStep(struct World *w, const u32 tick)
     if ((tick == w->event[0] && (w->run->variant & 1)) || (tick == w->event[2] && (w->run->variant & 2)))
     {
         WorldBuild(w, tick);
-        w->walk = (struct DBVHWideWalk) { 0 };
+        w->walk = (struct DBVHWalk) { 0 };
     }
 
     if (tick == w->event[0] + w->event[1] + 2)
@@ -2394,9 +2394,9 @@ static const struct WorldRun world_smoke_run[] =
 
 static void WorldReset(struct World *w)
 {
-    DBVHWideFlush(&w->tree);
-    DBVHWideFlush(&w->reference);
-    w->walk = (struct DBVHWideWalk) { .next = DBVH_WIDE_UP };
+    DBVHFlush(&w->tree);
+    DBVHFlush(&w->reference);
+    w->walk = (struct DBVHWalk) { .next = DBVH_UP };
     memset(w->leaf, 0xff, w->capacity*sizeof(u32));
     memset(w->reference_leaf, 0xff, w->capacity*sizeof(u32));
     memset(w->rebuilt, 0, w->capacity*sizeof(u32));
@@ -2425,7 +2425,7 @@ run->sample_every ticks. limits: the subtree limit, the leaf budget and the top 
 the performance API the run is repeated under the repetition tester (every timer its own tester, a retry time of
 1 s; at most 12 repetitions, 4 of a run longer than 2 s, 3 above 20 s, 2 above 60 s; none begun that would end
 after ns_stop) and the T, X, Q, C records are printed. Returns the failed checks: a query whose hits differ
-between the tree and the reference or between WorldQueryCount and DBVHWideQuery, a tree that lost a leaf.
+between the tree and the reference or between WorldQueryCount and BVHQuery, a tree that lost a leaf.
 */
 static u32 WorldRunExecute(const struct WorldRun *run, const u32 *limits, const u32 validate, const u32 print, const u64 ns_stop)
 {
@@ -2463,8 +2463,8 @@ static u32 WorldRunExecute(const struct WorldRun *run, const u32 *limits, const 
     w->stack = ds_Alloc(2*(n + 64)*sizeof(u32), DS_CACHE_LINE);
     w->dirty = ds_Alloc(n*sizeof(struct WorldDirty), DS_CACHE_LINE);
     w->mem = ArenaAlloc(NULL, 200*n + 8*1024*1024);
-    w->tree = DBVHWideAlloc(NULL, run->capacity, run->capacity + 4096, g_config->thread_count, GROWABLE);
-    w->reference = DBVHWideAlloc(NULL, run->capacity, run->capacity + 4096, g_config->thread_count, GROWABLE);
+    w->tree = DBVHAlloc(NULL, run->capacity, run->capacity + 4096, g_config->thread_count, GROWABLE);
+    w->reference = DBVHAlloc(NULL, run->capacity, run->capacity + 4096, g_config->thread_count, GROWABLE);
 
 #ifdef DS_PERFORMANCE_MEASUREMENT_API
     u32 timer_used[WORLD_TIMER_COUNT] = { 0 };
@@ -2700,8 +2700,8 @@ static u32 WorldRunExecute(const struct WorldRun *run, const u32 *limits, const 
         fprintf(stderr, "bvh worlds: %s: %u failed checks\n", run->id, failures);
     }
 
-    DBVHWideFree(&w->tree);
-    DBVHWideFree(&w->reference);
+    BVHFree(&w->tree);
+    BVHFree(&w->reference);
     ArenaFree(&w->mem);
     ds_Free(w->start);
     ds_Free(w->velocity);
@@ -2797,7 +2797,7 @@ void BVHWorldsRun(void)
 
 #endif
 
-/* every world, small, DBVHWideValidate on the tree after every tick and on the reference at every sample */
+/* every world, small, BVHValidate on the tree after every tick and on the reference at every sample */
 static struct test_Output BVHWorldsSmokeTest(struct test_Environment *env)
 {
     struct test_Output output = { .success = 1, .id = __func__ };

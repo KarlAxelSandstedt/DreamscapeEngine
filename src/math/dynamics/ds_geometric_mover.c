@@ -205,7 +205,7 @@ static ds_Array(ds_GeometricMoverPlane) ds_GeometricMoverPlanes(struct ds_Geomet
     ds_Array(ds_GeometricMoverPlane) planes = { .buf = buf, .length = 0, .base = U32_MAX };
     for (u32 b = 0; b < 3; ++b)
     {
-        const ds_Array(u32) query = BVHQuery(tmp, dynamics->bvh + b, &bbox, 0);
+        const ds_Array(u32) query = BVHOldQuery(tmp, dynamics->bvh + b, &bbox, 0);
         for (u32 i = 0; i < query.length; ++i)
         {
             const struct ds_Shape *shape = dynamics->shape_pool.buf + query.buf[i];

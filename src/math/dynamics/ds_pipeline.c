@@ -257,18 +257,18 @@ struct ds_Dynamics ds_DynamicsAlloc(const struct ds_DynamicsConfig *config, cons
     pipeline.sensor_shape_pair_map = ds_HashMapAlloc(NULL, 8*initial_size, 8*initial_size, GROWABLE);
     pipeline.sensor_shape_pair_usage_set = ds_BitSetAlloc(NULL, 256, 0, GROWABLE);
     pipeline.shape_dynamic_usage_set = ds_BitSetAlloc(NULL, initial_size, 0, GROWABLE);
-	pipeline.bvh[DS_MOTION_DYNAMIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
-	pipeline.bvh[DS_MOTION_STATIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
-	pipeline.bvh[DS_MOTION_KINEMATIC] = DBVHAlloc(NULL, 2*initial_size, GROWABLE);
+	pipeline.bvh[DS_MOTION_DYNAMIC] = DBVHOldAlloc(NULL, 2*initial_size, GROWABLE);
+	pipeline.bvh[DS_MOTION_STATIC] = DBVHOldAlloc(NULL, 2*initial_size, GROWABLE);
+	pipeline.bvh[DS_MOTION_KINEMATIC] = DBVHOldAlloc(NULL, 2*initial_size, GROWABLE);
     pipeline.dbvh3 = DBVH3Alloc(NULL, initial_size, 512, 1, GROWABLE);
-    u64 dbvh_node_slots = g_config->vm_size_dbvh_node_allocator / sizeof(struct DBVHWideNode);
-    if (dbvh_node_slots > DBVH_WIDE_LEAF)
+    u64 dbvh_node_slots = g_config->vm_size_dbvh_node_allocator / sizeof(struct BVHNode);
+    if (dbvh_node_slots > BVH_LEAF)
     {
-        dbvh_node_slots = DBVH_WIDE_LEAF;
+        dbvh_node_slots = BVH_LEAF;
     }
 
-    pipeline.dbvh_wide = DBVHWideAlloc(NULL, initial_size, (u32) dbvh_node_slots, g_config->thread_count, GROWABLE);
-    pipeline.dbvh_wide_walk = (struct DBVHWideWalk) { .next = DBVH_WIDE_UP };
+    pipeline.dbvh_wide = DBVHAlloc(NULL, initial_size, (u32) dbvh_node_slots, g_config->thread_count, GROWABLE);
+    pipeline.dbvh_wide_walk = (struct DBVHWalk) { .next = DBVH_UP };
     pipeline.shape_dirty_set = ds_BitSetAlloc(NULL, initial_size, 0, GROWABLE);
     ds_CPoolAlloc(NULL, pipeline.dirty_shape_query, initial_size, GROWABLE);
 
@@ -319,11 +319,11 @@ void ds_DynamicsDealloc(struct ds_Dynamics *pipeline)
     ds_BitSetDealloc(&pipeline->shape_dynamic_usage_set);
     ds_BitSetDealloc(&pipeline->shape_dirty_set);
     ds_CPoolDealloc(pipeline->dirty_shape_query);
-	BVHFree(&pipeline->bvh[DS_MOTION_DYNAMIC]);
-	BVHFree(&pipeline->bvh[DS_MOTION_STATIC]);
-	BVHFree(&pipeline->bvh[DS_MOTION_KINEMATIC]);
+	BVHOldFree(&pipeline->bvh[DS_MOTION_DYNAMIC]);
+	BVHOldFree(&pipeline->bvh[DS_MOTION_STATIC]);
+	BVHOldFree(&pipeline->bvh[DS_MOTION_KINEMATIC]);
     DBVH3Free(&pipeline->dbvh3);
-    DBVHWideFree(&pipeline->dbvh_wide);
+    BVHFree(&pipeline->dbvh_wide);
     ds_PoolDealloc(pipeline->contact_pool);
     ds_CPoolDealloc(pipeline->contact_narrow_pool);
     ds_HashMapDealloc(&pipeline->contact_map);
@@ -419,13 +419,13 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
     ds_BitSetClear(&pipeline->shape_dynamic_usage_set, 0);
     ds_BitSetClear(&pipeline->shape_dirty_set, 0);
     ds_CPoolFlush(pipeline->dirty_shape_query);
-	DBVHFlush(&pipeline->bvh[DS_MOTION_DYNAMIC]);
-	DBVHFlush(&pipeline->bvh[DS_MOTION_STATIC]);
-	DBVHFlush(&pipeline->bvh[DS_MOTION_KINEMATIC]);
+	DBVHOldFlush(&pipeline->bvh[DS_MOTION_DYNAMIC]);
+	DBVHOldFlush(&pipeline->bvh[DS_MOTION_STATIC]);
+	DBVHOldFlush(&pipeline->bvh[DS_MOTION_KINEMATIC]);
     DBVH3Flush(&pipeline->dbvh3);
     pipeline->dbvh3_sweep_debt = 0;
-    DBVHWideFlush(&pipeline->dbvh_wide);
-    pipeline->dbvh_wide_walk = (struct DBVHWideWalk) { .next = DBVH_WIDE_UP };
+    DBVHFlush(&pipeline->dbvh_wide);
+    pipeline->dbvh_wide_walk = (struct DBVHWalk) { .next = DBVH_UP };
 	ds_PoolFlush(pipeline->shape_pool);
 	ds_CPoolFlush(pipeline->shape_auxilliary_pool);
 	ds_PoolFlush(pipeline->sensor_pool);
@@ -470,7 +470,7 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
         }
 
         /* a shape's leaf names it and its body, and carries its flags */
-        const struct BVHNode *leaf = pipeline->bvh[ ds_ShapeMotion(shape) ].pool.buf + shape->proxy;
+        const struct BVHOldNode *leaf = pipeline->bvh[ ds_ShapeMotion(shape) ].pool.buf + shape->proxy;
         ds_Assert(leaf->bt_child[0] == i);
         ds_Assert(leaf->bt_child[1] == shape->body);
         ds_Assert(leaf->pool_flags == shape->pool_flags);
@@ -482,10 +482,10 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
             ds_Assert(leaf_dbvh3->pool_flags == shape->body);
             ds_Assert(leaf_dbvh3->category == shape->pool_flags);
 
-            const struct DBVHWideLeaf *leaf_wide = pipeline->dbvh_wide.leaf.buf + shape->proxy_dbvh_wide;
+            const struct BVHLeaf *leaf_wide = pipeline->dbvh_wide.leaf.buf + shape->proxy_dbvh_wide;
             ds_Assert(shape->proxy_dbvh_wide < pipeline->dbvh_wide.leaf.count_max && ds_PoolSlotAllocated(leaf_wide));
             ds_Assert(leaf_wide->shape == i);
-            ds_Assert(leaf_wide->pool_flags == shape->body);
+            ds_Assert(leaf_wide->body == shape->body);
             ds_Assert(leaf_wide->category == shape->pool_flags);
             dynamic_shape_count += 1;
         }
@@ -508,7 +508,7 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
     ds_Assert(pipeline->dbvh3.leaf.count == dynamic_shape_count);
     DBVH3Validate(&pipeline->dbvh3);
     ds_Assert(pipeline->dbvh_wide.leaf.count == dynamic_shape_count);
-    DBVHWideValidate(&pipeline->dbvh_wide);
+    BVHValidate(&pipeline->dbvh_wide);
     ds_Assert(sensor_shape_count == pipeline->sensor_pool.count);
     for (u32 i = 0; i < pipeline->sensor_pool.count_max; ++i)
     {
@@ -589,7 +589,7 @@ u32 ds_BroadJobPhaseDispatch(const ds_JobId job)
 
                 const u32 si = (u32) ds_BitBlockNext(&it);
                 const struct ds_Shape *shape = pipeline->shape_pool.buf + si;
-                const struct BVHNode *node = pipeline->bvh[ ds_ShapeMotion(shape) ].pool.buf + shape->proxy;
+                const struct BVHOldNode *node = pipeline->bvh[ ds_ShapeMotion(shape) ].pool.buf + shape->proxy;
 
                 memset(query + si, 0, sizeof(struct ds_ProxyQuery));
 
@@ -603,7 +603,7 @@ u32 ds_BroadJobPhaseDispatch(const ds_JobId job)
                 /* a kinematic shape pairs with dynamic shapes only; a dirty one reports the pair itself */
                 if (ds_ShapeMotion(shape) == DS_MOTION_KINEMATIC)
                 {
-                    const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + DS_MOTION_DYNAMIC, &node->bbox, DS_SHAPE_SENSOR);
+                    const ds_Array(u32) hits = BVHOldQuery(tmp, pipeline->bvh + DS_MOTION_DYNAMIC, &node->bbox, DS_SHAPE_SENSOR);
                     query[si].query[DS_MOTION_DYNAMIC] = ArenaPushPacked(frame, hits.length*sizeof(u32));
                     for (u32 qi = 0; qi < hits.length; ++qi)
                     {
@@ -622,8 +622,8 @@ u32 ds_BroadJobPhaseDispatch(const ds_JobId job)
                     for (u32 m = 0; m < 3; ++m)
                     {
                         const ds_Array(u32) hits = (m == DS_MOTION_DYNAMIC) 
-                                                 ? DBVHQueryOnGreaterBody(tmp, pipeline->bvh + m, node, dirty, DS_SHAPE_SENSOR) 
-                                                 : BVHQuery(tmp, pipeline->bvh + m, &node->bbox, DS_SHAPE_SENSOR);
+                                                 ? DBVHOldQueryOnGreaterBody(tmp, pipeline->bvh + m, node, dirty, DS_SHAPE_SENSOR) 
+                                                 : BVHOldQuery(tmp, pipeline->bvh + m, &node->bbox, DS_SHAPE_SENSOR);
                         query[si].query[m] = ArenaPushPacked(frame, hits.length*sizeof(u32));
                         for (u32 qi = 0; qi < hits.length; ++qi)
                         {
@@ -1279,7 +1279,7 @@ static u32 ds_RebuildJobSetup(const u32 job_index)
     struct ds_DeprecatedRebuildJobPhase *phase = (struct ds_DeprecatedRebuildJobPhase *) g_scheduler->phase;
     struct ds_RebuildJob *job = phase->setup_job + job_index;
     struct ds_Dynamics *pipeline = phase->pipeline;
-    struct BVH *bvh = pipeline->bvh + DS_MOTION_DYNAMIC;
+    struct BVHOld *bvh = pipeline->bvh + DS_MOTION_DYNAMIC;
     struct ds_ParallelForChain *chain;
     struct ds_ParallelFor *pf;
     u32 low, high;
@@ -1300,7 +1300,7 @@ static u32 ds_RebuildJobSetup(const u32 job_index)
             for (u32 li = low; li < high; ++li)
             {
                 struct ds_RebuildLeaf *leaf = phase->leaf_buf + li;
-                struct BVHNode *node = bvh->pool.buf + leaf->index;
+                struct BVHOldNode *node = bvh->pool.buf + leaf->index;
                 const struct ds_Shape *shape = pipeline->shape_pool.buf + node->bt_child[0];
                 node->bbox = ds_ShapeWorldBbox(pipeline, shape);
                 node->bbox.min = V3AddConstant(node->bbox.min, -(pipeline->config.solver.speculative_distance + shape->margin));
@@ -1372,7 +1372,7 @@ static u32 ds_RebuildJobRange(const u32 job_index)
     ProfZone;
 
     struct ds_DeprecatedRebuildJobPhase *phase = (struct ds_DeprecatedRebuildJobPhase *) g_scheduler->phase;
-    struct BVH *bvh = phase->pipeline->bvh + DS_MOTION_DYNAMIC;
+    struct BVHOld *bvh = phase->pipeline->bvh + DS_MOTION_DYNAMIC;
     struct ds_RebuildJob *job = phase->range_job + job_index;
     struct ds_RebuildLeaf *leaf = phase->leaf_buf;
     struct ds_Dynamics *pipeline = phase->pipeline;
@@ -1573,7 +1573,7 @@ u32 ds_RebuildJobPhaseDispatch(const ds_JobId job_id)
     struct ds_RebuildJobPhase *phase = (struct ds_RebuildJobPhase *) g_scheduler->phase;
     struct ds_ParallelForChain *chain = &phase->pf;
     struct ds_ParallelFor *pf = chain->parallel_for + 0;
-    struct DBVHWide *bvh = phase->bvh;
+    struct BVH *bvh = phase->bvh;
     u32 low, high;
 
     struct arena *frame = g_dynamics_worker[ ds_ThreadSelfIndex() ].frame;
@@ -1582,7 +1582,7 @@ u32 ds_RebuildJobPhaseDispatch(const ds_JobId job_id)
         ds_ParallelForRange(&low, &high, pf, range_index);
         for (u32 si = low; si < high; ++si)
         {
-            DBVHWideSubtreeRebuild(frame, bvh, phase->subtrees.buf[si]);
+            DBVHSubtreeRebuild(frame, bvh, phase->subtrees.buf[si]);
         }
     }
 
@@ -1591,7 +1591,7 @@ u32 ds_RebuildJobPhaseDispatch(const ds_JobId job_id)
     return U32_MAX;
 }
 
-static void RebuildSubtrees(struct ds_Dynamics *pipeline, struct DBVHWide *bvh, struct DBVHWideWalk *walk, const u32 subtree_limit, const u32 leaf_rebuild_budget)
+static void RebuildSubtrees(struct ds_Dynamics *pipeline, struct BVH *bvh, struct DBVHWalk *walk, const u32 subtree_limit, const u32 leaf_rebuild_budget)
 {
     struct ds_RebuildJobPhase *rebuild_phase = pipeline->runtime.rebuild_phase;
     {
@@ -1602,7 +1602,7 @@ static void RebuildSubtrees(struct ds_Dynamics *pipeline, struct DBVHWide *bvh, 
         ds_JobPhaseBegin(&rebuild_phase->phase);
 
         rebuild_phase->bvh = bvh;
-        rebuild_phase->subtrees = DBVHWideSubtreesOnWalk(pipeline->runtime.mem_tick, walk, bvh, subtree_limit, leaf_rebuild_budget);
+        rebuild_phase->subtrees = DBVHSubtreesOnWalk(pipeline->runtime.mem_tick, walk, bvh, subtree_limit, leaf_rebuild_budget);
         rebuild_phase->pf = ds_ParallelForChainAlloc(pipeline->runtime.mem_tick, 1);
         ds_ParallelForInit(rebuild_phase->pf.parallel_for, (u32) rebuild_phase->subtrees.length, 1);
 
@@ -1787,9 +1787,9 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
                         {
                             ProfZoneNamed("Reinsert");
                             struct ds_Shape *shape = pipeline->shape_pool.buf + dirty->shape;
-                            struct BVH *bvh = pipeline->bvh + ds_ShapeMotion(shape);
-                    	    DBVHRemove(bvh, shape->proxy);
-                    	    shape->proxy = DBVHInsert(bvh, shape->body, dirty->shape, shape->pool_flags, &dirty->bbox);
+                            struct BVHOld *bvh = pipeline->bvh + ds_ShapeMotion(shape);
+                    	    DBVHOldRemove(bvh, shape->proxy);
+                    	    shape->proxy = DBVHOldInsert(bvh, shape->body, dirty->shape, shape->pool_flags, &dirty->bbox);
                             ProfZoneEnd;
                         }
                     }
@@ -1822,9 +1822,9 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
                         ds_BitSetSet(&pipeline->shape_dirty_set, dirty->shape, 1);
                         if (dirty->reinsert)
                         {
-                            struct BVH *bvh = pipeline->bvh + DS_MOTION_KINEMATIC;
-                            DBVHRemove(bvh, shape->proxy);
-                            shape->proxy = DBVHInsert(bvh, shape->body, dirty->shape, shape->pool_flags, &dirty->bbox);
+                            struct BVHOld *bvh = pipeline->bvh + DS_MOTION_KINEMATIC;
+                            DBVHOldRemove(bvh, shape->proxy);
+                            shape->proxy = DBVHOldInsert(bvh, shape->body, dirty->shape, shape->pool_flags, &dirty->bbox);
                         }
                     }
                 }
@@ -2011,7 +2011,7 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         }
     }
         
-    /* DBVH3 and DBVHWide beside the dynamic tree: re-insert the shapes that left their leaf, sweep, and measure the trees */
+    /* DBVH3 and DBVH beside the dynamic tree: re-insert the shapes that left their leaf, sweep, and measure the trees */
     {
         const struct ds_SolverSet *awake = pipeline->solver_set_pool.buf + SOLVER_SET_ACTIVE;
         struct ds_DynamicsProfile *profile = pipeline->runtime.profile;
@@ -2071,10 +2071,10 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         }
 
         {
-            ProfZoneNamed("DBVHWide Reinsert");
+            ProfZoneNamed("DBVH Reinsert");
             for (u32 i = 0; i < dirty_count; ++i)
             {
-                DBVHWideReinsertGreedy(&pipeline->dbvh_wide, pipeline->shape_pool.buf[dirty[i].shape].proxy_dbvh_wide, &dirty[i].bbox);
+                DBVHReinsertGreedy(&pipeline->dbvh_wide, pipeline->shape_pool.buf[dirty[i].shape].proxy_dbvh_wide, &dirty[i].bbox);
             }
             ProfZoneEnd;
         }
@@ -2093,15 +2093,15 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         ArenaPopRecord(pipeline->runtime.mem_tick);
 
         /* the walk is back at the root: the top is rebuilt, alone in its tick, and the next tick starts a new round */
-        if (pipeline->dbvh_wide_walk.depth == 0 && pipeline->dbvh_wide_walk.next == DBVH_WIDE_UP)
+        if (pipeline->dbvh_wide_walk.depth == 0 && pipeline->dbvh_wide_walk.next == DBVH_UP)
         {
             ArenaPushRecord(pipeline->runtime.mem_tick);
             ds_Array(u32) line;
             ds_Array(u32) free;
-            DBVHWideSubtreeLine(pipeline->runtime.mem_tick, &line, &free, &pipeline->dbvh_wide, g_config->dynamics_top_rebuild_limit);
-            DBVHWideTopRebuild(pipeline->runtime.mem_tick, &pipeline->dbvh_wide, line, free);
+            DBVHSubtreeLine(pipeline->runtime.mem_tick, &line, &free, &pipeline->dbvh_wide, g_config->dynamics_top_rebuild_limit);
+            DBVHTopRebuild(pipeline->runtime.mem_tick, &pipeline->dbvh_wide, line, free);
             ArenaPopRecord(pipeline->runtime.mem_tick);
-            pipeline->dbvh_wide_walk = (struct DBVHWideWalk) { 0 };
+            pipeline->dbvh_wide_walk = (struct DBVHWalk) { 0 };
         }
         else
         {
@@ -2109,11 +2109,11 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         }
 
         /* a tree's area: the boxes of its internal nodes, summed */
-        const struct BVH *dbvh = pipeline->bvh + DS_MOTION_DYNAMIC;
+        const struct BVHOld *dbvh = pipeline->bvh + DS_MOTION_DYNAMIC;
         f32 dbvh_area = 0.0f;
         for (u32 i = 0; i < dbvh->pool.count_max; ++i)
         {
-            const struct BVHNode *node = dbvh->pool.buf + i;
+            const struct BVHOldNode *node = dbvh->pool.buf + i;
             if (ds_PoolSlotAllocated(node) && !BTLeafCheck(node))
             {
                 const v3 hw = V3Scale(V3Sub(node->bbox.max, node->bbox.min), 0.5f);

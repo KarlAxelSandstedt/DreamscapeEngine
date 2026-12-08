@@ -1801,9 +1801,9 @@ u64 ds_DynamicsSerializeSize(const struct ds_Dynamics *pipeline)
 		+ ds_HashMapSerializeSize(&pipeline->sensor_shape_pair_map)
 		+ ds_BitSetSerializeSize(&pipeline->sensor_shape_pair_usage_set)
 		+ ds_BitSetSerializeSize(&pipeline->shape_dynamic_usage_set)
-		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_DYNAMIC])
-		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_STATIC])
-		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_KINEMATIC])
+		+ BVHOldSerializeSize(&pipeline->bvh[DS_MOTION_DYNAMIC])
+		+ BVHOldSerializeSize(&pipeline->bvh[DS_MOTION_STATIC])
+		+ BVHOldSerializeSize(&pipeline->bvh[DS_MOTION_KINEMATIC])
 		+ ds_BitSetSerializeSize(&pipeline->shape_dirty_set)
 		+ ds_ProxyQueryCPoolSerializeSize(&pipeline->dirty_shape_query)
 		+ ds_PhysicsEventPoolSerializeSize(&pipeline->event_pool)
@@ -1898,9 +1898,9 @@ void ds_DynamicsSerialize(struct SS *ss, const struct ds_Dynamics *pipeline)
 	ds_HashMapSerialize(ss, &pipeline->sensor_shape_pair_map);
 	ds_BitSetSerialize(ss, &pipeline->sensor_shape_pair_usage_set);
 	ds_BitSetSerialize(ss, &pipeline->shape_dynamic_usage_set);
-	BVHSerialize(ss, &pipeline->bvh[DS_MOTION_DYNAMIC]);
-	BVHSerialize(ss, &pipeline->bvh[DS_MOTION_STATIC]);
-	BVHSerialize(ss, &pipeline->bvh[DS_MOTION_KINEMATIC]);
+	BVHOldSerialize(ss, &pipeline->bvh[DS_MOTION_DYNAMIC]);
+	BVHOldSerialize(ss, &pipeline->bvh[DS_MOTION_STATIC]);
+	BVHOldSerialize(ss, &pipeline->bvh[DS_MOTION_KINEMATIC]);
 	ds_BitSetSerialize(ss, &pipeline->shape_dirty_set);
 	ds_ProxyQueryCPoolSerialize(ss, &pipeline->dirty_shape_query);
 	ds_PhysicsEventPoolSerialize(ss, &pipeline->event_pool);
@@ -2029,9 +2029,9 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		|| !ds_HashMapTryDeserialize(NULL, ss, &pipeline->sensor_shape_pair_map, GROWABLE)
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->sensor_shape_pair_usage_set, GROWABLE)
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->shape_dynamic_usage_set, GROWABLE)
-		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_DYNAMIC], GROWABLE)
-		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_STATIC], GROWABLE)
-		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_KINEMATIC], GROWABLE)
+		|| !BVHOldTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_DYNAMIC], GROWABLE)
+		|| !BVHOldTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_STATIC], GROWABLE)
+		|| !BVHOldTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_KINEMATIC], GROWABLE)
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->shape_dirty_set, GROWABLE)
 		|| !ds_ProxyQueryCPoolTryDeserialize(NULL, ss, &pipeline->dirty_shape_query, GROWABLE)
 		|| !ds_PhysicsEventPoolTryDeserialize(NULL, ss, &pipeline->event_pool, GROWABLE)
@@ -2104,25 +2104,25 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		}
 	}
 
-	/* DBVH3 and DBVHWide are not in the stream: fill them from the dynamic tree's leaves */
+	/* DBVH3 and DBVH are not in the stream: fill them from the dynamic tree's leaves */
 	pipeline->dbvh3 = DBVH3Alloc(NULL, pipeline->shape_pool.length, 512, 1, GROWABLE);
 	pipeline->dbvh3_sweep_debt = 0;
-	u64 dbvh_node_slots = g_config->vm_size_dbvh_node_allocator / sizeof(struct DBVHWideNode);
-	if (dbvh_node_slots > DBVH_WIDE_LEAF)
+	u64 dbvh_node_slots = g_config->vm_size_dbvh_node_allocator / sizeof(struct BVHNode);
+	if (dbvh_node_slots > BVH_LEAF)
 	{
-		dbvh_node_slots = DBVH_WIDE_LEAF;
+		dbvh_node_slots = BVH_LEAF;
 	}
 
-	pipeline->dbvh_wide = DBVHWideAlloc(NULL, pipeline->shape_pool.length, (u32) dbvh_node_slots, g_config->thread_count, GROWABLE);
-	pipeline->dbvh_wide_walk = (struct DBVHWideWalk) { .next = DBVH_WIDE_UP };
+	pipeline->dbvh_wide = DBVHAlloc(NULL, pipeline->shape_pool.length, (u32) dbvh_node_slots, g_config->thread_count, GROWABLE);
+	pipeline->dbvh_wide_walk = (struct DBVHWalk) { .next = DBVH_UP };
 	for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
 	{
 		struct ds_Shape *shape = pipeline->shape_pool.buf + i;
 		if (ds_PoolSlotAllocated(shape) && ds_ShapeDynamicCheck(shape))
 		{
-			const struct BVHNode *leaf = pipeline->bvh[DS_MOTION_DYNAMIC].pool.buf + shape->proxy;
+			const struct BVHOldNode *leaf = pipeline->bvh[DS_MOTION_DYNAMIC].pool.buf + shape->proxy;
 			shape->proxy_dbvh3 = DBVH3Insert(&pipeline->dbvh3, shape->body, i, shape->pool_flags, 0, &leaf->bbox);
-			shape->proxy_dbvh_wide = DBVHWideInsert(&pipeline->dbvh_wide, shape->body, i, shape->pool_flags, 0, &leaf->bbox);
+			shape->proxy_dbvh_wide = DBVHInsert(&pipeline->dbvh_wide, shape->body, i, shape->pool_flags, 0, &leaf->bbox);
 		}
 	}
 

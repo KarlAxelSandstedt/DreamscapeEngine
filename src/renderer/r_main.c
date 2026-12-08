@@ -131,7 +131,7 @@ end:
 	return mesh;
 }
 
-static struct r_Mesh *BVHMesh(struct arena *mem, const struct BVH *bvh, const v3f64 position, const q rotation, const v3f64 origin, const v4 color)
+static struct r_Mesh *BVHMesh(struct arena *mem, const struct BVHOld *bvh, const v3f64 position, const q rotation, const v3f64 origin, const v4 color)
 {
 	const m3 rot = M3QUnit(rotation);
 
@@ -162,7 +162,7 @@ static struct r_Mesh *BVHMesh(struct arena *mem, const struct BVH *bvh, const v3
 	u32 sc = 1;
     stack[0] = bvh->bt.root;
 
-	const struct BVHNode *nodes = bvh->pool.buf;
+	const struct BVHOldNode *nodes = bvh->pool.buf;
 	u64 mem_left = vertex_count*L_COLOR_STRIDE;
 	while (sc--)
 	{
@@ -645,7 +645,7 @@ static void r_EditorDraw(const struct led *led)
 
 	/* the proxy trees, in world space: rebuilt every frame */
 	const struct ds_DynamicsDrawConfig *draw_config = &led->physics->runtime.draw_config;
-	const struct BVH *tree[3] =
+	const struct BVHOld *tree[3] =
 	{
 		&led->physics->bvh[DS_MOTION_DYNAMIC],
 		&led->physics->bvh[DS_MOTION_STATIC],

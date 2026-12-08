@@ -797,7 +797,7 @@ static struct test_Output ShapeDatabaseTest(struct test_Environment *env)
     memset(quad.mesh.v, 0xff, sizeof(quad_v));
     memset(quad.mesh.tri, 0xff, sizeof(quad_tri));
     memset(quad.mesh.leaf_tri, 0xff, quad.mesh.tri_count*sizeof(u32));
-    memset(quad.mesh.bvh.pool.buf, 0xff, quad.mesh.bvh.pool.count_max*sizeof(struct BVHNode));
+    memset(quad.mesh.bvh.pool.buf, 0xff, quad.mesh.bvh.pool.count_max*sizeof(struct BVHOldNode));
     const struct mesh *copy = &c_ShapeDBShape(&db, quad_index)->mesh;
     TEST_EQUAL(4, copy->v_count);
     TEST_EQUAL(2, copy->tri_count);
@@ -810,7 +810,7 @@ static struct test_Output ShapeDatabaseTest(struct test_Environment *env)
         TEST_TRUE(copy->tri[i].x == quad_tri[i].x && copy->tri[i].y == quad_tri[i].y && copy->tri[i].z == quad_tri[i].z);
     }
     TEST_TRUE(copy->leaf_tri[0] < 2 && copy->leaf_tri[0] + copy->leaf_tri[1] == 1);
-    BVHValidate(&copy->bvh);
+    BVHOldValidate(&copy->bvh);
     const struct aabb root = copy->bvh.pool.buf[copy->bvh.bt.root].bbox;
     TEST_TRUE(root.min.x == 0.0f && root.min.z == 0.0f && root.max.x == 1.0f && root.max.z == 1.0f);
 

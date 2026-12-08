@@ -458,7 +458,7 @@ struct r_Mesh *r_MeshShapeBvh(struct c_Shape *shape)
 		return shape->render_bvh;
 	}
 
-	const struct BVH *bvh = &shape->mesh.bvh;
+	const struct BVHOld *bvh = &shape->mesh.bvh;
 	const u32 node_count = bvh->pool.count;
 	if (!node_count)
 	{
@@ -488,7 +488,7 @@ struct r_Mesh *r_MeshShapeBvh(struct c_Shape *shape)
 	u32 base = 0;
 	for (u32 ni = 0; ni < bvh->pool.count_max; ++ni)
 	{
-		const struct BVHNode *node = bvh->pool.buf + ni;
+		const struct BVHOldNode *node = bvh->pool.buf + ni;
 		if (!ds_PoolSlotAllocated(node))
 		{
 			continue;

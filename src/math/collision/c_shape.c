@@ -391,7 +391,7 @@ struct aabb c_ShapeBbox(const struct c_Shape *shape, const ds_Transform *transfo
 	}
 	else if (shape->type == C_SHAPE_TRI_MESH)
 	{
-		const struct BVHNode *node = shape->mesh.bvh.pool.buf;
+		const struct BVHOldNode *node = shape->mesh.bvh.pool.buf;
 		const struct aabb bbox = BboxRotate(node[shape->mesh.bvh.bt.root].bbox, rot);
 		min = bbox.min;
 		max = bbox.max;
@@ -469,7 +469,7 @@ static u64 c_ShapeBlockSizeRequired(const utf8 id, const struct c_Shape *src)
             size += c_ShapeBlockOffset(size, mesh->v_count*sizeof(v3));
             size += c_ShapeBlockOffset(size, mesh->tri_count*sizeof(v3u32));
             size += c_ShapeBlockOffset(size, mesh->tri_count*sizeof(u32));
-            size += PowerOfTwoMultipleCeil(size, DS_CACHE_LINE) - size + ((u64) mesh->bvh.pool.length + 1)*sizeof(struct BVHNode);
+            size += PowerOfTwoMultipleCeil(size, DS_CACHE_LINE) - size + ((u64) mesh->bvh.pool.length + 1)*sizeof(struct BVHOldNode);
         } break;
 
         default: break;
@@ -510,7 +510,7 @@ static void c_ShapeCopy(struct arena *block, struct c_Shape *shape, const struct
             {
                 const struct slot node = ds_PoolAdd(shape->mesh.bvh.pool);
                 ds_Assert(node.index == i);
-                memcpy(node.address, s->bvh.pool.buf + i, sizeof(struct BVHNode));
+                memcpy(node.address, s->bvh.pool.buf + i, sizeof(struct BVHOldNode));
             }
         } break;
 

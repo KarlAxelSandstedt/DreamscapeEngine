@@ -325,7 +325,7 @@ void ds_BodyCCDStatic(struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pi
         AabbTranslateOutward(&box1, &local1, t_shape1.position);
 
         const struct aabb swept = BboxUnion(box0, box1);
-        const ds_Array(u32) query = BVHQuery(tmp, &pipeline->bvh[DS_MOTION_STATIC], &swept, DS_SHAPE_SENSOR);
+        const ds_Array(u32) query = BVHOldQuery(tmp, &pipeline->bvh[DS_MOTION_STATIC], &swept, DS_SHAPE_SENSOR);
         for (u32 j = 0; j < query.length; ++j)
         {
             const struct ds_Shape *s_static = pipeline->shape_pool.buf + query.buf[j];
@@ -393,14 +393,14 @@ void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_Proxy
         sim->world.rotation = rotation;
 
         const u32 kinematic = (ds_BodyKinematicCheck(body)) ? 1 : 0;
-        struct BVH *bvh = pipeline->bvh + ds_BodyMotion(body);
+        struct BVHOld *bvh = pipeline->bvh + ds_BodyMotion(body);
         for (u32 j = body->shape_list.first; (i32) j != DLL_SENTINEL; j = shape->body_shape.next)
         {
             shape = pipeline->shape_pool.buf + j;
             dirty->bbox = ds_ShapeWorldBbox(pipeline, shape);
             dirty->bbox.min = V3AddConstant(dirty->bbox.min, -g_solver_config->speculative_distance);
             dirty->bbox.max = V3AddConstant(dirty->bbox.max, g_solver_config->speculative_distance);
-            struct BVHNode *node = bvh->pool.buf + shape->proxy;
+            struct BVHOldNode *node = bvh->pool.buf + shape->proxy;
             struct aabb *proxy = &node->bbox;
             
             if (!AabbContains(proxy, &dirty->bbox))
@@ -411,7 +411,7 @@ void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_Proxy
                 if (!kinematic && !BTRootCheck(node))
                 {
                     const u32 parent_index = node->bt_parent & BT_INDEX_MASK;
-                    const struct BVHNode *parent = bvh->pool.buf + parent_index;
+                    const struct BVHOldNode *parent = bvh->pool.buf + parent_index;
                     const struct aabb enlarged_proxy = BboxUnion(*proxy, dirty->bbox);
                     if (AabbContains(&parent->bbox, &enlarged_proxy))
                     {

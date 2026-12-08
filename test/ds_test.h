@@ -146,7 +146,7 @@ extern struct suite_Performance *memory_performance_suite;
 extern struct suite_Performance *dynamics_performance_suite;
 extern struct suite_Performance *bvh_performance_suite;
 
-/* the DBVHWide stress worlds (test_bvh_worlds.c): the runs bvh_worlds.txt in the working directory selects */
+/* the DBVH stress worlds (test_bvh_worlds.c): the runs bvh_worlds.txt in the working directory selects */
 void BVHWorldsRun(void);
 
 extern struct suite_Correctness *allocator_correctness_suite;

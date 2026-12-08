@@ -20,7 +20,7 @@
 /*
 ds_bvh.h
 ========
-DBVHWide. Included by ds_collision.h. Source: src/math/collision/ds_bvh.c.
+DBVH. Included by ds_collision.h. Source: src/math/collision/ds_bvh.c.
 */
 
 #ifndef __DS_BVH_H__
@@ -35,21 +35,23 @@ extern "C" {
 #include "ds_bitset.h"
 
 /*
-DBVHWideLeaf
-============
-Leaf with stable index
+BVHLeaf
+=======
+Leaf with stable index.
 */
 
-//TODO docs
-#define DBVH_WIDE_ROOT              0               
-#define DBVH_WIDE_LEAF              ((u32) 1 << 31) /* node->child[i] uppermost bit if leaf */
-#define DBVH_WIDE_SLOTS_ALLOCATED   ((u32) 0xf)     /* node->child[] allocation mask        */
-#define DBVH_WIDE_PARENT_SLOT_MASK  ((u32) 0x30)    /* node's index in parent->child[] mask */
-#define DBVH_WIDE_PARENT_SLOT_SHIFT 4
+#define BVH_ROOT              0               
+#define BVH_LEAF              ((u32) 1 << 31) /* node->child[i] uppermost bit if leaf */
+#define BVH_SLOTS_ALLOCATED   ((u32) 0xf)     /* node->child[] allocation mask        */
+#define BVH_PARENT_SLOT_MASK  ((u32) 0x30)    /* node's index in parent->child[] mask */
+#define BVH_PARENT_SLOT_SHIFT 4
 
-struct DBVHWideLeaf
+struct BVHLeaf
 {
-    u32         pool_flags; /* TODO: used? */
+    /*
+     * 4-5: index of leaf in parent->child[]
+     */
+    u32         pool_flags;
     struct aabb bbox;
     u32         parent;     /* Internal dbvh node parent                        */
     u32         category;   /* Categories leaf is part of and may filtered by   */
@@ -62,21 +64,15 @@ struct DBVHWideLeaf
     i32         group;      
 
     u32         shape;      
-
-    /*
-     * TODO anything else?
-     *
-     * 4-5: index of node or leaf in parent->child[]
-     */
-    u32         flags;      /* TODO: why flags and pool_flags? is it necessary? */
+    u32         body;
 };
-DEFINE_POOL(DBVHWideLeaf);
+DEFINE_POOL(BVHLeaf);
 
-struct ds_Align(DS_CACHE_LINE) DBVHWideNode
+struct ds_Align(DS_CACHE_LINE) BVHNode
 {
     struct AABBWide box;
 
-    /* Dbvh node or leaf child indices, which one is determined by
+    /* Dbvh node or leaf child indices, which one is determined by TODO
      *
      */
     u32             child[4];   
@@ -93,43 +89,93 @@ struct ds_Align(DS_CACHE_LINE) DBVHWideNode
      */
     u32             flags;
 };
-DEFINE_ARRAY_STRUCT(DBVHWideNode);
-DEFINE_TPOOL(DBVHWideNode);
+DEFINE_ARRAY_STRUCT(BVHNode);
+DEFINE_TPOOL(BVHNode);
 
-struct DBVHWide
+struct BVH
 {
-    ds_Pool(DBVHWideLeaf)   leaf;
-    ds_TPool(DBVHWideNode)  node;
+    ds_Pool(BVHLeaf)   leaf;
+    ds_TPool(BVHNode)  node;
 };
 
-enum DBVHWideMove
+enum DBVHMove
 {
-    DBVH_WIDE_DOWN_0 = 0,
-    DBVH_WIDE_DOWN_1 = 1,
-    DBVH_WIDE_DOWN_2 = 2,
-    DBVH_WIDE_DOWN_3 = 3,
-    DBVH_WIDE_UP = 4,
+    DBVH_DOWN_0 = 0,
+    DBVH_DOWN_1 = 1,
+    DBVH_DOWN_2 = 2,
+    DBVH_DOWN_3 = 3,
+    DBVH_UP = 4,
 };
 
-struct DBVHWideWalk
+struct DBVHWalk
 {
-    u64                 path;
+    u64                 path;   /* TODO Limited to depth 32 for now (why not just use an array?) */
     u32                 depth;
-    enum DBVHWideMove   next;
+    enum DBVHMove       next;
 };
 
-struct DBVHWide     DBVHWideAlloc(struct arena *mem, const u32 initial_length, const u32 node_length, const u32 thread_count, const u32 growable);
-void                DBVHWideFree(struct DBVHWide *bvh);
-void                DBVHWideFlush(struct DBVHWide *bvh);
-void                DBVHWideValidate(const struct DBVHWide *bvh);
-u32                 DBVHWideInsert(struct DBVHWide *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox);
-void                DBVHWideRemove(struct DBVHWide *bvh, const u32 leaf);
-void                DBVHWideReinsertGreedy(struct DBVHWide *bvh, const u32 leaf, const struct aabb *bbox);
-ds_Array(u32)       DBVHWideQuery(struct arena *mem, const struct DBVHWide *bvh, const struct aabb *bbox, const u32 filter, const i32 group, const u32 body, const struct ds_BitSet *dirty, const u32 filter_on_canonical_body_ordering);
-ds_Array(u32)       DBVHWideSubtreesOnWalk(struct arena *mem, struct DBVHWideWalk *walk, const struct DBVHWide *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget);
-void                DBVHWideSubtreeRebuild(struct arena *tmp, struct DBVHWide *bvh, const u32 subtree);
-void                DBVHWideSubtreeLine(struct arena *mem, ds_Array(u32) *line, ds_Array(u32) *free, const struct DBVHWide *bvh, const u32 subtree_limit);
-void                DBVHWideTopRebuild(struct arena *tmp, struct DBVHWide *bvh, const ds_Array(u32) line, ds_Array(u32) free);
+/* Free allocated resources */
+void                BVHFree(struct BVH *bvh);
+/* Assert internal coherence of bvh */
+void                BVHValidate(const struct BVH *bvh);
+
+//TODO implement
+/* Return the required size when serializing the bvh. */
+u64                 BVHSerializeSize(const struct BVH *bvh);
+//TODO implement
+/* Serialize the bvh (aligned). WARNING: Assumes bvh fits in the stream. */
+void                BVHSerialize(struct SS *ss, const struct BVH *bvh);
+//TODO implement
+/* Returns 1 on success and 0 on failure. WARNING: Must free with BVHFree. */
+u32                 BVHTryDeserialize(struct arena *mem, struct SS *ss, struct BVH *bvh, const u32 growable);
+
+
+//TODO implement
+/* Return the tree's quality measure (lower is better) */
+f32 		        BVHCost(const struct BVH *bvh);
+//TODO implement
+/* Return BVHCost(bvh) / BVHCost(bvh_rebuilt_from_root) */
+f32                 BVHCostRelativeBaseline(const struct BVH *bvh);
+
+/*
+ * TODO
+ * category: Given a query, group and filter, overlap will be reported if 
+ *           (leaf.category & filter) AND (leaf.group >= 0 || leaf.group != group)
+ * group: Overrides filter/categories, and is provided in queries;
+ *        == 0 is ignored and overrides nothing.
+ *         > 0 then any overlap with leaf.group == group is reported, regardless of filtering
+ *         < 0 then any overlap with leaf.group == group is ignored, regardless of filtering
+ */ 
+ds_Array(u32)       BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 filter, const i32 group);
+
+
+/* Allocate empty DBVH */
+struct BVH          DBVHAlloc(struct arena *mem, const u32 initial_length, const u32 node_length, const u32 thread_count, const u32 growable);
+/* Flush/Reset the hierarchy  */
+void                DBVHFlush(struct BVH *bvh);
+/* Insert a leaf for (body, shape) with given bounding box, category and group.  */
+u32                 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox);
+/* Remove the provided leaf. */
+void                DBVHRemove(struct BVH *bvh, const u32 leaf);
+/* Reinsert the provided leaf. */
+void                DBVHReinsertGreedy(struct BVH *bvh, const u32 leaf, const struct aabb *bbox);
+/*
+ * TODO re-formulate
+ * BVHQuery for the broadphase, each pair reported once by one of its shapes and never two shapes of one body: a
+ * shape with a body index > node's (bt_child[1]), or a shape of another body whose bit in dirty is clear. node's
+ * shape (bt_child[0]) must be dirty: only dirty shapes query, so a pair of two dirty shapes comes from the
+ * smaller body index and a pair with one dirty shape from that shape. filter: as in BVHQuery.
+ */
+ds_Array(u32)       DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, const struct BVHLeaf *leaf, const struct ds_BitSet *dirty, const u32 filter);
+
+//TODO
+ds_Array(u32)       DBVHSubtreesOnWalk(struct arena *mem, struct DBVHWalk *walk, const struct BVH *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget);
+//TODO
+void                DBVHSubtreeRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree);
+//TODO
+void                DBVHSubtreeLine(struct arena *mem, ds_Array(u32) *line, ds_Array(u32) *free, const struct BVH *bvh, const u32 subtree_limit);
+//TODO
+void                DBVHTopRebuild(struct arena *tmp, struct BVH *bvh, const ds_Array(u32) line, ds_Array(u32) free);
 
 #ifdef __cplusplus
 }

@@ -26,10 +26,10 @@
 #define COST_QUEUE_INITIAL_COUNT 	64
 
 
-struct BVH DBVHAlloc(struct arena *mem, const u32 initial_length, const u32 growable)
+struct BVHOld DBVHOldAlloc(struct arena *mem, const u32 initial_length, const u32 growable)
 {
 	ds_Assert(!mem || !growable);
-	struct BVH bvh = { .heap_allocated = !mem };
+	struct BVHOld bvh = { .heap_allocated = !mem };
 	bvh.leaf_set = ds_BitSetAlloc(mem, initial_length, 0, growable);
 	bvh.internal_set = ds_BitSetAlloc(mem, initial_length, 0, growable);
 	bvh.cost_queue = MQAAlloc(NULL, COST_QUEUE_INITIAL_COUNT, growable);
@@ -40,7 +40,7 @@ struct BVH DBVHAlloc(struct arena *mem, const u32 initial_length, const u32 grow
 	return bvh;
 }
 
-void BVHFree(struct BVH *bvh)
+void BVHOldFree(struct BVHOld *bvh)
 {
     ds_BitSetDealloc(&bvh->internal_set);
     ds_BitSetDealloc(&bvh->leaf_set);
@@ -51,12 +51,12 @@ void BVHFree(struct BVH *bvh)
 /* a node: bt_child[2], bt_parent and bbox, little-endian */
 #define BVH_NODE_SERIALIZE_SIZE (4*sizeof(u32) + 6*sizeof(f32))
 
-static u64 BVHNodeSerializeSize(const struct BVHNode *node)
+static u64 BVHOldNodeSerializeSize(const struct BVHOldNode *node)
 {
 	return BVH_NODE_SERIALIZE_SIZE;
 }
 
-static void BVHNodeSerialize(struct SS *ss, const struct BVHNode *node)
+static void BVHOldNodeSerialize(struct SS *ss, const struct BVHOldNode *node)
 {
 	SSWriteU32LeN(ss, node->bt_child, 2);
 	SSWriteU32Le(ss, node->bt_parent);
@@ -65,7 +65,7 @@ static void BVHNodeSerialize(struct SS *ss, const struct BVHNode *node)
 	V3Serialize(ss, node->bbox.max);
 }
 
-static u32 BVHNodeTryDeserialize(struct SS *ss, struct BVHNode *node)
+static u32 BVHOldNodeTryDeserialize(struct SS *ss, struct BVHOldNode *node)
 {
 	if (SSBytesLeft(ss) < BVH_NODE_SERIALIZE_SIZE)
 	{
@@ -80,32 +80,32 @@ static u32 BVHNodeTryDeserialize(struct SS *ss, struct BVHNode *node)
 	return 1;
 }
 
-DEFINE_POOL_SERIALIZE(BVHNode, BVHNode)
+DEFINE_POOL_SERIALIZE(BVHOldNode, BVHOldNode)
 
-u64 BVHSerializeSize(const struct BVH *bvh)
+u64 BVHOldSerializeSize(const struct BVHOld *bvh)
 {
 	return 2*sizeof(u32) 
 		+ ds_BitSetSerializeSize(&bvh->leaf_set) 
 		+ ds_BitSetSerializeSize(&bvh->internal_set) 
-		+ BVHNodePoolSerializeSize(&bvh->pool);
+		+ BVHOldNodePoolSerializeSize(&bvh->pool);
 }
 
-void BVHSerialize(struct SS *ss, const struct BVH *bvh)
+void BVHOldSerialize(struct SS *ss, const struct BVHOld *bvh)
 {
-	ds_Assert(BVHSerializeSize(bvh) <= SSBytesLeft(ss));
+	ds_Assert(BVHOldSerializeSize(bvh) <= SSBytesLeft(ss));
 
 	SSWriteU32Le(ss, bvh->bt.root);
 	SSWriteU32Le(ss, bvh->bt.count);
 	ds_BitSetSerialize(ss, &bvh->leaf_set);
 	ds_BitSetSerialize(ss, &bvh->internal_set);
-	BVHNodePoolSerialize(ss, &bvh->pool);
+	BVHOldNodePoolSerialize(ss, &bvh->pool);
 }
 
-u32 BVHTryDeserialize(struct arena *mem, struct SS *ss, struct BVH *bvh, const u32 growable)
+u32 BVHOldTryDeserialize(struct arena *mem, struct SS *ss, struct BVHOld *bvh, const u32 growable)
 {
 	const u64 bit_index = ss->bit_index;
 	const u64 mem_left = (mem) ? mem->mem_left : 0;
-	*bvh = (struct BVH) { .heap_allocated = !mem };
+	*bvh = (struct BVHOld) { .heap_allocated = !mem };
 	BTFlush(bvh->bt);
 	if (SSBytesLeft(ss) < 2*sizeof(u32))
 	{
@@ -116,7 +116,7 @@ u32 BVHTryDeserialize(struct arena *mem, struct SS *ss, struct BVH *bvh, const u
 	bvh->bt.count = SSReadU32Le(ss);
 	if (!ds_BitSetTryDeserialize(mem, ss, &bvh->leaf_set, growable)
 		|| !ds_BitSetTryDeserialize(mem, ss, &bvh->internal_set, growable)
-		|| !BVHNodePoolTryDeserialize(mem, ss, &bvh->pool, growable))
+		|| !BVHOldNodePoolTryDeserialize(mem, ss, &bvh->pool, growable))
 	{
 		if (mem)
 		{
@@ -128,7 +128,7 @@ u32 BVHTryDeserialize(struct arena *mem, struct SS *ss, struct BVH *bvh, const u
 			ds_BitSetDealloc(&bvh->internal_set);
 			ds_PoolDealloc(bvh->pool);
 		}
-		*bvh = (struct BVH) { .heap_allocated = !mem };
+		*bvh = (struct BVHOld) { .heap_allocated = !mem };
 		BTFlush(bvh->bt);
 		ss->bit_index = bit_index;
 		return 0;
@@ -144,11 +144,11 @@ static f32 BodySah(const struct aabb *box)
 	return hw.x*(hw.y + hw.z) + hw.y*hw.z;
 }
 
-static f32 BVHCostRecursive(const struct BVH *bvh, const u32 index)
+static f32 BVHCostRecursive(const struct BVHOld *bvh, const u32 index)
 {
 	f32 cost;
 	
-	const struct BVHNode *node = bvh->pool.buf;
+	const struct BVHOldNode *node = bvh->pool.buf;
 	if (BTLeafCheck(node + index))
 	{
 		cost = node[index].bt_child[1] * COST_INTERNAL;
@@ -167,12 +167,12 @@ static f32 BVHCostRecursive(const struct BVH *bvh, const u32 index)
 	return cost;
 }
 
-f32 BVHCost(const struct BVH *bvh)
+f32 BVHOldCost(const struct BVHOld *bvh)
 {
 	return BVHCostRecursive(bvh, bvh->bt.root);
 }
 
-void DBVHFlush(struct BVH *bvh)
+void DBVHOldFlush(struct BVHOld *bvh)
 {
     ds_BitSetClear(&bvh->internal_set, 0);
     ds_BitSetClear(&bvh->leaf_set, 0);
@@ -181,9 +181,9 @@ void DBVHFlush(struct BVH *bvh)
 	MQAFlush(&bvh->cost_queue);
 }
 
-static void DBVHInternalBalanceNode(struct BVH *bvh, const u32 node)
+static void DBVHInternalBalanceNode(struct BVHOld *bvh, const u32 node)
 {
-	struct BVHNode *nodes = bvh->pool.buf;
+	struct BVHOldNode *nodes = bvh->pool.buf;
 	/* (1) find best rotation */
 	u32 left = nodes[node].bt_child[0];
 	u32 right = nodes[node].bt_child[1];
@@ -278,14 +278,14 @@ static void DBVHInternalBalanceNode(struct BVH *bvh, const u32 node)
 	nodes[node].bbox = BboxUnion(nodes[left].bbox, nodes[right].bbox);
 }
 
-u32 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 filtered_by, const struct aabb *bbox)
+u32 DBVHOldInsert(struct BVHOld *bvh, const u32 body, const u32 shape, const u32 filtered_by, const struct aabb *bbox)
 {
     ds_Assert(!(filtered_by & DS_FREE));
     struct slot leaf = ds_PoolAdd(bvh->pool);
     struct slot internal = { .address = NULL, .index = U32_MAX };
 	if (bvh->bt.root == BT_INDEX_NULL)
 	{
-	    struct BVHNode *nodes = bvh->pool.buf;
+	    struct BVHOldNode *nodes = bvh->pool.buf;
         BTAddRoot(bvh->bt, nodes, leaf.index);
 
 		/* Store external id's in bt_child[0] of leaves */
@@ -297,7 +297,7 @@ u32 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 filte
 	else
 	{
 		internal = ds_PoolAdd(bvh->pool);
-	    struct BVHNode *nodes = bvh->pool.buf;
+	    struct BVHOldNode *nodes = bvh->pool.buf;
 		nodes[leaf.index].bbox = *bbox;
 		nodes[leaf.index].bt_parent = BT_LEAF_MASK | internal.index;
 		nodes[leaf.index].bt_child[0] = shape;
@@ -387,7 +387,7 @@ u32 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 filte
 	}
 
 	//struct arena *tmp = ArenaPushScratch();
-	//BVHValidate(bvh);
+	//BVHOldValidate(bvh);
 	//ArenaPopScratch();
 
     if (bvh->leaf_set.bit_count < bvh->pool.length)
@@ -405,9 +405,9 @@ u32 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 filte
 	return leaf.index;
 }
 
-void DBVHRemove(struct BVH *bvh, const u32 index)
+void DBVHOldRemove(struct BVHOld *bvh, const u32 index)
 {
-	struct BVHNode *nodes = bvh->pool.buf;
+	struct BVHOldNode *nodes = bvh->pool.buf;
 	ds_Assert(BTLeafCheck(nodes + index));
     ds_BitSetSet(&bvh->leaf_set, index, 0);
 
@@ -459,10 +459,10 @@ void DBVHRemove(struct BVH *bvh, const u32 index)
 	}
 }
 
-ds_Array(u32) BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 filter)
+ds_Array(u32) BVHOldQuery(struct arena *mem, const struct BVHOld *bvh, const struct aabb *bbox, const u32 filter)
 {
     if (BTLeafCount(bvh->bt) < 1) { return (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX }; }
-	const struct BVHNode *nodes = bvh->pool.buf;
+	const struct BVHOldNode *nodes = bvh->pool.buf;
 
     struct memArray mem_arr = ArenaPushAlignedAll(mem, sizeof(u32), sizeof(u32));
     ds_Array(u32) query = 
@@ -484,7 +484,7 @@ ds_Array(u32) BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aa
 
     while (sc--)
     {
-        const struct BVHNode *n = nodes + node_stack[ sc ];
+        const struct BVHOldNode *n = nodes + node_stack[ sc ];
         if (BTLeafCheck(n))
         {
             if (n->pool_flags & filter)
@@ -507,8 +507,8 @@ ds_Array(u32) BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aa
 				LogString(T_PHYSICS, S_FATAL, "out-of-memory in query stack, increase arena size!");		
 				FatalCleanupAndExit();
             }
-        	const struct BVHNode *left = nodes + n->bt_child[0];
-        	const struct BVHNode *right = nodes + n->bt_child[1];
+        	const struct BVHOldNode *left = nodes + n->bt_child[0];
+        	const struct BVHOldNode *right = nodes + n->bt_child[1];
         	if (AabbTest(bbox, &right->bbox))
         	{
         		node_stack[ sc++ ] = n->bt_child[1];
@@ -527,10 +527,10 @@ ds_Array(u32) BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aa
     return query;
 }
 
-ds_Array(u32) DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, const struct BVHNode *node, const struct ds_BitSet *dirty, const u32 filter)
+ds_Array(u32) DBVHOldQueryOnGreaterBody(struct arena *mem, const struct BVHOld *bvh, const struct BVHOldNode *node, const struct ds_BitSet *dirty, const u32 filter)
 {
 	if (BTLeafCount(bvh->bt) < 1) { return (ds_Array(u32)) { .buf = NULL, .length = 0, .base = U32_MAX }; }
-	const struct BVHNode *nodes = bvh->pool.buf;
+	const struct BVHOldNode *nodes = bvh->pool.buf;
 
     struct memArray mem_arr = ArenaPushAlignedAll(mem, sizeof(u32), sizeof(u32));
     ds_Array(u32) query = 
@@ -552,7 +552,7 @@ ds_Array(u32) DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, c
 
     while (sc--)
     {
-        const struct BVHNode *n = nodes + node_stack[ sc ];
+        const struct BVHOldNode *n = nodes + node_stack[ sc ];
         /* bt_child[1] == ds_Body index */
         if (BTLeafCheck(n))
         {
@@ -579,8 +579,8 @@ ds_Array(u32) DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, c
 				LogString(T_PHYSICS, S_FATAL, "out-of-memory in query stack, increase arena size!");		
 				FatalCleanupAndExit();
             }
-        	const struct BVHNode *left = nodes + n->bt_child[0];
-        	const struct BVHNode *right = nodes + n->bt_child[1];
+        	const struct BVHOldNode *left = nodes + n->bt_child[0];
+        	const struct BVHOldNode *right = nodes + n->bt_child[1];
         	if (AabbTest(&node->bbox, &right->bbox))
         	{
         		node_stack[ sc++ ] = n->bt_child[1];
@@ -599,19 +599,19 @@ ds_Array(u32) DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, c
     return query;
 }
 
-void BVHPropagateBoundingBoxesFromLeaves(struct BVH *bvh)
+void BVHPropagateBoundingBoxesFromLeaves(struct BVHOld *bvh)
 {
     ProfZone;
 
-    struct BVHNode *n = bvh->pool.buf;
+    struct BVHOldNode *n = bvh->pool.buf;
     BTI it;
     BTLRInit(it, bvh->pool.buf, bvh->bt.root);
     while (it.at != BT_INDEX_NULL)
     {
-        struct BVHNode *p = n + it.at;
+        struct BVHOldNode *p = n + it.at;
         if (!BTLeafCheck(p))
         {
-            const struct BVHNode *c[2] =
+            const struct BVHOldNode *c[2] =
             {
                 n + p->bt_child[0],
                 n + p->bt_child[1],
@@ -624,12 +624,12 @@ void BVHPropagateBoundingBoxesFromLeaves(struct BVH *bvh)
     ProfZoneEnd;
 }
 
-void BVHValidate(const struct BVH *bvh)
+void BVHOldValidate(const struct BVHOld *bvh)
 {
 	BTValidate(bvh->bt, bvh->pool.buf);
 	if (bvh->bt.root == BT_INDEX_NULL) { return; }
 
-	const struct BVHNode *node = bvh->pool.buf;
+	const struct BVHOldNode *node = bvh->pool.buf;
     BTI it;
     BTDFInit(it, bvh->pool.buf, bvh->bt.root);
     do
@@ -2130,7 +2130,7 @@ ds_Array(u32) DBVH3QueryOnGreaterBody(struct arena *mem, const struct DBVH3 *bvh
 void MeshConstruct(struct arena *mem, struct mesh *mesh, const u32 bin_count)
 {
 	ds_Assert(bin_count && bin_count <= 255);	/* bin indices are bytes */
-	mesh->bvh = (struct BVH) { 0 };
+	mesh->bvh = (struct BVHOld) { 0 };
 	BTFlush(mesh->bvh.bt);
 	mesh->leaf_tri = NULL;
 	mesh->depth = 0;
@@ -2185,7 +2185,7 @@ void MeshConstruct(struct arena *mem, struct mesh *mesh, const u32 bin_count)
 	u32 sc = 1;
     struct slot root = ds_PoolAdd(mesh->bvh.pool);
 	BTAddRoot(mesh->bvh.bt, mesh->bvh.pool.buf, root.index);
-	struct BVHNode *node = root.address;
+	struct BVHOldNode *node = root.address;
 	/* bt_child[0] = tri_first,
 	 * bt_child[1] = tri_count */
 	node->bt_child[0] = 0;
@@ -2340,8 +2340,8 @@ void MeshConstruct(struct arena *mem, struct mesh *mesh, const u32 bin_count)
 				BTAddChildren(mesh->bvh.bt, mesh->bvh.pool.buf, node_stack[sc], slot_left.index, slot_right.index);
 				ds_Assert(slot_left.address && slot_right.address);
 
-				struct BVHNode *child_left = slot_left.address;
-				struct BVHNode *child_right = slot_right.address;
+				struct BVHOldNode *child_left = slot_left.address;
+				struct BVHOldNode *child_right = slot_right.address;
 
 				child_left->bbox = best_bbox_left;
 				child_left->bt_child[0] = tri_first;
@@ -2377,13 +2377,13 @@ end:
 	else
 	{
 		ArenaPopRecord(mem);
-		const u64 size_required = ds_PoolAllocMemoryRequirement(max_node_count_required, sizeof(struct BVHNode))
+		const u64 size_required = ds_PoolAllocMemoryRequirement(max_node_count_required, sizeof(struct BVHOldNode))
 			+ mesh->tri_count*sizeof(u32) 
 			+ mesh->tri_count*sizeof(struct aabb)
 			+ 3*mesh->tri_count*sizeof(u8) 
 			+ 3*bin_count*(sizeof(struct aabb) + sizeof(u32));
 		Log(T_SYSTEM, S_ERROR, "Failed to allocate bvh from triangle mesh, minimum size required: %lu", size_required);
-		mesh->bvh = (struct BVH) { 0 };
+		mesh->bvh = (struct BVHOld) { 0 };
 		BTFlush(mesh->bvh.bt);
 		mesh->leaf_tri = NULL;
 		mesh->depth = 0;
@@ -2392,7 +2392,7 @@ end:
     ArenaPopScratch();
     ArenaPopScratch();
 
-	BVHValidate(&mesh->bvh);
+	BVHOldValidate(&mesh->bvh);
 
 	ProfZoneEnd;
 }
@@ -2414,10 +2414,10 @@ ds_Array(u32) MeshQuery(struct arena *mem, const struct mesh *mesh, const struct
     tri.buf = mem_arr.addr;
 
     struct arena *tmp = ArenaPushScratch();
-    const struct BVHNode *node = mesh->bvh.pool.buf;
-    const struct BVHNode **stack = ArenaPush(tmp, (mesh->depth + 1)*sizeof(struct BVHNode *));
+    const struct BVHOldNode *node = mesh->bvh.pool.buf;
+    const struct BVHOldNode **stack = ArenaPush(tmp, (mesh->depth + 1)*sizeof(struct BVHOldNode *));
     u32 stack_count = 0;
-    const struct BVHNode *root = node + mesh->bvh.bt.root;
+    const struct BVHOldNode *root = node + mesh->bvh.bt.root;
     if (AabbTest(bbox, &root->bbox))
     {
         stack[stack_count++] = root;
@@ -2425,7 +2425,7 @@ ds_Array(u32) MeshQuery(struct arena *mem, const struct mesh *mesh, const struct
 
     while (stack_count)
     {
-        const struct BVHNode *n = stack[--stack_count];
+        const struct BVHOldNode *n = stack[--stack_count];
         if (BTLeafCheck(n))
         {
             const u32 first = n->bt_child[0];
@@ -2443,8 +2443,8 @@ ds_Array(u32) MeshQuery(struct arena *mem, const struct mesh *mesh, const struct
         }
         else
         {
-            const struct BVHNode *left = node + n->bt_child[0];
-            const struct BVHNode *right = node + n->bt_child[1];
+            const struct BVHOldNode *left = node + n->bt_child[0];
+            const struct BVHOldNode *right = node + n->bt_child[1];
             if (AabbTest(bbox, &right->bbox))
             {
                 ds_Assert(stack_count < mesh->depth + 1);
@@ -2467,7 +2467,7 @@ ds_Array(u32) MeshQuery(struct arena *mem, const struct mesh *mesh, const struct
 }
 
 /* the box's queue key: the entry t into its volume (0 if the origin is inside), F32_INFINITY on a miss */
-static f32 BVHNodeRayCastParameter(const struct rayAabb *ray, const struct aabb *bbox)
+static f32 BVHOldNodeRayCastParameter(const struct rayAabb *ray, const struct aabb *bbox)
 {
 	const intv t = AabbRayCastInterval(ray, bbox);
 	const f32 t_entry = F32Max(t.low, 0.0f);
@@ -2476,19 +2476,19 @@ static f32 BVHNodeRayCastParameter(const struct rayAabb *ray, const struct aabb 
 		: F32_INFINITY;
 }
 
-struct BVHCastInfo BVHRayCastInit(struct arena *mem, const struct BVH *bvh, const struct ray *ray)
+struct BVHCastInfo BVHRayCastInit(struct arena *mem, const struct BVHOld *bvh, const struct ray *ray)
 {
 	struct BVHCastInfo info =
 	{
 		.hit = u32f32_inline(U32_MAX, F32_INFINITY),
-		.node = (struct BVHNode *) bvh->pool.buf,
+		.node = (struct BVHOldNode *) bvh->pool.buf,
 		.ray = RayAabb(ray),
 		.bvh = bvh,
 	};
 
 	if (bvh->bt.count) 
 	{
-		const f32 root_hit_param = BVHNodeRayCastParameter(&info.ray, &info.node[info.bvh->bt.root].bbox);
+		const f32 root_hit_param = BVHOldNodeRayCastParameter(&info.ray, &info.node[info.bvh->bt.root].bbox);
 		if (root_hit_param < F32_INFINITY) 
 		{
 			info.hit_queue = MQAllocAll(mem);
@@ -2499,13 +2499,13 @@ struct BVHCastInfo BVHRayCastInit(struct arena *mem, const struct BVH *bvh, cons
 	return info;
 }
 
-struct BVHCastInfo BVHAabbCastInit(struct arena *mem, const struct BVH *bvh, const struct aabb *box, const v3 translation)
+struct BVHCastInfo BVHAabbCastInit(struct arena *mem, const struct BVHOld *bvh, const struct aabb *box, const v3 translation)
 {
 	const struct ray ray = { .origin = V3Zero(), .dir = translation };
 	struct BVHCastInfo info =
 	{
 		.hit = u32f32_inline(U32_MAX, F32_INFINITY),
-		.node = (struct BVHNode *) bvh->pool.buf,
+		.node = (struct BVHOldNode *) bvh->pool.buf,
 		.ray = RayAabb(&ray),
 		.bvh = bvh,
 	};
@@ -2514,7 +2514,7 @@ struct BVHCastInfo BVHAabbCastInit(struct arena *mem, const struct BVH *bvh, con
 
 	if (bvh->bt.count)
 	{
-		const f32 root_hit_param = BVHNodeRayCastParameter(&info.ray, &info.node[info.bvh->bt.root].bbox);
+		const f32 root_hit_param = BVHOldNodeRayCastParameter(&info.ray, &info.node[info.bvh->bt.root].bbox);
 		if (root_hit_param < F32_INFINITY)
 		{
 			info.hit_queue = MQAllocAll(mem);
@@ -2527,9 +2527,9 @@ struct BVHCastInfo BVHAabbCastInit(struct arena *mem, const struct BVH *bvh, con
 
 void BVHCastTestAndPushChildren(struct BVHCastInfo *info, const u32f32 popped_tuple)
 {
-	const struct BVHNode *node = info->node;
-	const f32 distance_left = BVHNodeRayCastParameter(&info->ray, &node[node[popped_tuple.u].bt_child[0]].bbox);
-	const f32 distance_right = BVHNodeRayCastParameter(&info->ray, &node[node[popped_tuple.u].bt_child[1]].bbox);
+	const struct BVHOldNode *node = info->node;
+	const f32 distance_left = BVHOldNodeRayCastParameter(&info->ray, &node[node[popped_tuple.u].bt_child[0]].bbox);
+	const f32 distance_right = BVHOldNodeRayCastParameter(&info->ray, &node[node[popped_tuple.u].bt_child[1]].bbox);
 
 	if (distance_left < F32_INFINITY)
 	{
