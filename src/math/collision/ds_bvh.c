@@ -490,17 +490,16 @@ ds_Array(u32) DBVHWideSubtreesOnWalk(struct arena *mem, struct DBVHWideWalk *wal
         depth += 1;
     }
 
-    const u32 budget = U32Min(leaf_rebuild_budget, nodes[DBVH_WIDE_ROOT].count);
     u64 path = walk->path;
     u32 leaves_rebuilt = 0;
-    while (leaves_rebuilt < budget)
+    while (leaves_rebuilt < leaf_rebuild_budget)
     {
         if (move == DBVH_WIDE_UP)
         {
+            /* back at the root: the walk stays here, moving up, whatever is left of the budget */
             if (at == DBVH_WIDE_ROOT)
             {
-                move = DBVH_WIDE_DOWN_0;
-                continue;
+                break;
             }
 
             move = NodeSlotInParent(nodes + at) + 1;
@@ -518,11 +517,6 @@ ds_Array(u32) DBVHWideSubtreesOnWalk(struct arena *mem, struct DBVHWideWalk *wal
 
         if (nodes[child].count <= subtree_limit || depth + 1 == 32)
         {
-            if (subtrees.length && child == subtrees.buf[0])
-            {
-                break;
-            }
-
             if (subtrees.length == mem_arr.len)
             {
                 LogString(T_PHYSICS, S_FATAL, "out-of-memory in subtree set, increase arena size!");

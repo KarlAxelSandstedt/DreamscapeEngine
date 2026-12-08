@@ -2171,9 +2171,10 @@ static u32 DBVHWideTestSubtrees(u32 *subtree, u32 *deepest, const struct DBVHWid
 }
 
 /*
-DBVHWideSubtreesOnWalk with a leaf budget of 1, calls times: every call returns one subtree, the one after the
-subtree of the call before, in DBVHWideTestSubtrees's order, the first after the last; the first call's may be
-any of them.
+DBVHWideSubtreesOnWalk with a leaf budget of 1, calls times: a call returns one subtree, the one after the subtree
+of the call before, in DBVHWideTestSubtrees's order; the first call's may be any of them. The call after the last
+subtree returns none and leaves the walk at the root moving up, and so does one more call there; the walk is then
+started again ({ 0 }) and the next call returns the first subtree.
 */
 static u32 DBVHWideTestWalk(struct arena *mem, struct DBVHWideWalk *walk, const struct DBVHWide *bvh, const u32 subtree_limit, const u32 calls)
 {
@@ -2186,27 +2187,43 @@ static u32 DBVHWideTestWalk(struct arena *mem, struct DBVHWideWalk *walk, const 
     {
         ArenaPushRecord(mem);
         const ds_Array(u32) set = DBVHWideSubtreesOnWalk(mem, walk, bvh, subtree_limit, 1);
-        if (set.length != 1)
+        if (set.length == 0)
         {
-            fprintf(stderr, "walk call %u: %u subtrees returned for a budget of 1 leaf\n", call, (u32) set.length);
-            ok = 0;
-        }
-
-        for (u32 i = 0; ok && expected == U32_MAX && i < subtree_count; ++i)
-        {
-            if (subtree[i] == set.buf[0])
+            const ds_Array(u32) again = DBVHWideSubtreesOnWalk(mem, walk, bvh, subtree_limit, 1);
+            if ((expected != U32_MAX && expected != subtree_count) || again.length != 0 || walk->depth != 0 || walk->next != DBVH_WIDE_UP)
             {
-                expected = i;
+                fprintf(stderr, "walk call %u: no subtree before subtree number %u of %u, then %u; the walk at depth %u, next %u\n",
+                    call, expected, subtree_count, (u32) again.length, walk->depth, (u32) walk->next);
+                ok = 0;
             }
-        }
 
-        if (ok && (expected == U32_MAX || subtree[expected] != set.buf[0]))
+            *walk = (struct DBVHWideWalk) { 0 };
+            expected = 0;
+        }
+        else
         {
-            fprintf(stderr, "walk call %u: node %u returned, expected subtree number %u of %u\n", call, set.buf[0], expected, subtree_count);
-            ok = 0;
-        }
+            if (set.length != 1)
+            {
+                fprintf(stderr, "walk call %u: %u subtrees returned for a budget of 1 leaf\n", call, (u32) set.length);
+                ok = 0;
+            }
 
-        expected = (expected + 1) % subtree_count;
+            for (u32 i = 0; ok && expected == U32_MAX && i < subtree_count; ++i)
+            {
+                if (subtree[i] == set.buf[0])
+                {
+                    expected = i;
+                }
+            }
+
+            if (ok && (expected >= subtree_count || subtree[expected] != set.buf[0]))
+            {
+                fprintf(stderr, "walk call %u: node %u returned, expected subtree number %u of %u\n", call, set.buf[0], expected, subtree_count);
+                ok = 0;
+            }
+
+            expected += 1;
+        }
         ArenaPopRecord(mem);
     }
 
@@ -2230,11 +2247,12 @@ DBVHWideSubtreesOnWalk:
     1. a subtree_limit under 4 returns nothing; the empty tree and a tree at or under the limit return the
        root alone and leave the walk as it is;
     2. random leaves, subtree_limit 8: two rounds of calls with a budget of 1 return every subtree twice, one
-       a call, in order (DBVHWideTestWalk);
+       a call, in order; a round ends with a call that returns none and leaves the walk at the root moving up,
+       where calls go on returning none (DBVHWideTestWalk);
     3. the budget: a new walk with a budget of 100 leaves returns the subtrees from the first up to the one
        with which their leaves reach 100;
-    4. no subtree twice: a new walk with a budget of every leaf returns every subtree once, and so does the
-       call after it;
+    4. a round ends at the root: a new walk with a budget above every leaf returns every subtree once and
+       stands at the root moving up; the call after it returns none;
     5. a walk stopped in the middle of a round, then half of the leaves removed and inserted again elsewhere:
        the walk goes on through the new tree's subtrees in order;
     6. nested boxes, subtree_limit 4: a tree 84 levels deep with two subtrees under the root; the node 32
@@ -2275,7 +2293,7 @@ struct test_Output DBVHWideSubtreesOnWalkTest(struct test_Environment *env)
     }
     DBVHWideValidate(&bvh);
     const u32 subtree_count = DBVHWideTestSubtrees(subtree, &deepest, &bvh, 8, DBVH_WIDE_ROOT, 0, 0);
-    ok = ok && DBVHWideTestWalk(env->mem_1, &walk, &bvh, 8, 2*subtree_count);
+    ok = ok && DBVHWideTestWalk(env->mem_1, &walk, &bvh, 8, 2*subtree_count + 2);
 
     u32 reached = 0;
     u32 leaves = 0;
@@ -2295,14 +2313,18 @@ struct test_Output DBVHWideSubtreesOnWalkTest(struct test_Environment *env)
     }
     ArenaPopRecord(env->mem_1);
 
-    fresh = (struct DBVHWideWalk) { 0 };
     for (u32 round = 0; round < 2; ++round)
     {
         ArenaPushRecord(env->mem_1);
-        const ds_Array(u32) all = DBVHWideSubtreesOnWalk(env->mem_1, &fresh, &bvh, 8, count);
-        if (!DBVHWideTestWalkSetIs(all, subtree, subtree_count, 0, subtree_count))
+        fresh = (struct DBVHWideWalk) { 0 };
+        const ds_Array(u32) all = DBVHWideSubtreesOnWalk(env->mem_1, &fresh, &bvh, 8, U32_MAX);
+        const u32 every_one = DBVHWideTestWalkSetIs(all, subtree, subtree_count, 0, subtree_count);
+        const u32 at_root = (fresh.depth == 0 && fresh.next == DBVH_WIDE_UP);
+        const ds_Array(u32) none = DBVHWideSubtreesOnWalk(env->mem_1, &fresh, &bvh, 8, U32_MAX);
+        if (!every_one || !at_root || none.length != 0 || fresh.depth != 0 || fresh.next != DBVH_WIDE_UP)
         {
-            fprintf(stderr, "walk with a budget of every leaf, call %u: %u subtrees returned, expected every one of %u once\n", round, (u32) all.length, subtree_count);
+            fprintf(stderr, "walk with a budget above every leaf, round %u: %u subtrees, then %u, expected every one of %u once, then none\n",
+                round, (u32) all.length, (u32) none.length, subtree_count);
             ok = 0;
         }
         ArenaPopRecord(env->mem_1);
@@ -2409,10 +2431,10 @@ struct test_Output DBVHWideSubtreeRebuildTest(struct test_Environment *env)
             leaf[i].node = DBVHWideInsert(&bvh, leaf[i].body, i, DBVH3TestCategory(i), DBVH3TestGroup(i), &leaf[i].box);
         }
 
-        struct DBVHWideWalk walk = { 0 };
         for (u32 round = 0; round < 2; ++round)
         {
             ArenaPushRecord(env->mem_1);
+            struct DBVHWideWalk walk = { 0 };
             const ds_Array(u32) subtrees = DBVHWideSubtreesOnWalk(env->mem_1, &walk, &bvh, limit[pass / 3], count);
             if (subtrees.length == 0)
             {
