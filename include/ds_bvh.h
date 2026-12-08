@@ -151,22 +151,27 @@ void                DBVHRemove(struct BVH *bvh, const u32 leaf);
 /* Reinsert the provided leaf. */
 void                DBVHReinsertGreedy(struct BVH *bvh, const u32 leaf, const struct aabb *bbox);
 /*
- * TODO re-formulate
- * BVHQuery for the broadphase, each pair reported once by one of its shapes and never two shapes of one body: a
- * shape with a body index > node's (bt_child[1]), or a shape of another body whose bit in dirty is clear. node's
- * shape (bt_child[0]) must be dirty: only dirty shapes query, so a pair of two dirty shapes comes from the
- * smaller body index and a pair with one dirty shape from that shape. filter: as in BVHQuery.
+ * Broadphase BVHQuery except for additional filtering on body index: If an overlapping pair's
+ * two shapes are both dirty, we only wish to report such pairs once, and we do so by only
+ * reporting overlap if other.body < leaf.body.
  */
 ds_Array(u32)       DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, const struct BVHLeaf *leaf, const struct ds_BitSet *dirty, const u32 filter);
+/* Rebuild provided subtree from its leaves */
+void                DBVHSubtreeRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree);
+//TODO Merge SubtreeLine into TopRebuild
+/* 
+ * Rebuild provided bvh from the line of largest subtrees of count <= subtree_limit.
+ *
+ * Returns: The fraction measuring work rebuilding the bvh from subtrees vs. leaves: 
+ *      
+ *              subtree_count / bvh.leaf_count
+ */
+void                DBVHTopRebuild(struct arena *tmp, struct BVH *bvh, const ds_Array(u32) line, ds_Array(u32) free);
 
 //TODO
 ds_Array(u32)       DBVHSubtreesOnWalk(struct arena *mem, struct BVHWalk *walk, const struct BVH *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget);
-//TODO
-void                DBVHSubtreeRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree);
-//TODO
+//TODO Merge
 void                DBVHSubtreeLine(struct arena *mem, ds_Array(u32) *line, ds_Array(u32) *free, const struct BVH *bvh, const u32 subtree_limit);
-//TODO
-void                DBVHTopRebuild(struct arena *tmp, struct BVH *bvh, const ds_Array(u32) line, ds_Array(u32) free);
 
 #ifdef __cplusplus
 }

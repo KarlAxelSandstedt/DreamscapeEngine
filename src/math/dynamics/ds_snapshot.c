@@ -58,8 +58,8 @@ Example (repetition testing):
 
 /*************************** configs ***************************/
 
-#define DS_NUMERICS_CONFIG_VERSION  5u
-#define DS_NUMERICS_CONFIG_BITS     (32 + 15*32)
+#define DS_NUMERICS_CONFIG_VERSION  6u
+#define DS_NUMERICS_CONFIG_BITS     (32 + 14*32)
 
 u64 ds_NumericsConfigSerializeBitPackedSize(const struct ds_NumericsConfig *config)
 {
@@ -71,7 +71,6 @@ void ds_NumericsConfigSerializeBitPacked(struct SS *ss, const struct ds_Numerics
     ds_Assert(DS_NUMERICS_CONFIG_BITS <= SSBitsLeft(ss));
 
     SSWriteU64Partial(ss, DS_NUMERICS_CONFIG_VERSION, 32);
-    SSWriteU64Partial(ss, (b32) { .f = config->dbvh_reinsert_threshold }.u, 32);
     SSWriteU64Partial(ss, config->cache_count_max, 32);
     SSWriteU64Partial(ss, (b32) { .f = config->capsule_parallel_max_degrees }.u, 32);
     SSWriteU64Partial(ss, (b32) { .f = config->face_parallel_max_degrees }.u, 32);
@@ -97,7 +96,6 @@ u32 ds_NumericsConfigTryDeserializeBitPacked(struct SS *ss, struct ds_NumericsCo
         return 0;
     }
 
-    config->dbvh_reinsert_threshold = (b32) { .u = (u32) SSReadU64Partial(&ss_mut, 32) }.f;
     config->cache_count_max = (u32) SSReadU64Partial(&ss_mut, 32);
     config->capsule_parallel_max_degrees = (b32) { .u = (u32) SSReadU64Partial(&ss_mut, 32) }.f;
     config->face_parallel_max_degrees = (b32) { .u = (u32) SSReadU64Partial(&ss_mut, 32) }.f;
@@ -1773,6 +1771,8 @@ u32 ds_CGraphTryDeserialize(struct SS *ss, struct ds_Dynamics *pipeline)
 /* a copy restored onto mem holds its tri cache slab there: twice what the original carved, at least this */
 #define DS_SNAPSHOT_TRI_CACHE_LENGTH_MIN 256
 #define DS_SNAPSHOT_MANIFOLD_LENGTH_MIN 256
+/* the dynamic tree's walk, after the three trees: path, depth, next */
+#define DS_SNAPSHOT_BVH_WALK_SIZE (sizeof(u64) + 2*sizeof(u32))
 
 /*
  * Every contact's ds_ContactNarrow is serialized after the contact pool; computes by their owners: cgraph
@@ -1800,10 +1800,10 @@ u64 ds_DynamicsSerializeSize(const struct ds_Dynamics *pipeline)
 		+ ds_HashMapSerializeSize(&pipeline->sensor_body_pair_map)
 		+ ds_HashMapSerializeSize(&pipeline->sensor_shape_pair_map)
 		+ ds_BitSetSerializeSize(&pipeline->sensor_shape_pair_usage_set)
-		+ ds_BitSetSerializeSize(&pipeline->shape_dynamic_usage_set)
-		+ BVHOldSerializeSize(&pipeline->bvh[DS_MOTION_DYNAMIC])
-		+ BVHOldSerializeSize(&pipeline->bvh[DS_MOTION_STATIC])
-		+ BVHOldSerializeSize(&pipeline->bvh[DS_MOTION_KINEMATIC])
+		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_DYNAMIC])
+		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_STATIC])
+		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_KINEMATIC])
+		+ DS_SNAPSHOT_BVH_WALK_SIZE
 		+ ds_BitSetSerializeSize(&pipeline->shape_dirty_set)
 		+ ds_ProxyQueryCPoolSerializeSize(&pipeline->dirty_shape_query)
 		+ ds_PhysicsEventPoolSerializeSize(&pipeline->event_pool)
@@ -1897,10 +1897,12 @@ void ds_DynamicsSerialize(struct SS *ss, const struct ds_Dynamics *pipeline)
 	ds_HashMapSerialize(ss, &pipeline->sensor_body_pair_map);
 	ds_HashMapSerialize(ss, &pipeline->sensor_shape_pair_map);
 	ds_BitSetSerialize(ss, &pipeline->sensor_shape_pair_usage_set);
-	ds_BitSetSerialize(ss, &pipeline->shape_dynamic_usage_set);
-	BVHOldSerialize(ss, &pipeline->bvh[DS_MOTION_DYNAMIC]);
-	BVHOldSerialize(ss, &pipeline->bvh[DS_MOTION_STATIC]);
-	BVHOldSerialize(ss, &pipeline->bvh[DS_MOTION_KINEMATIC]);
+	BVHSerialize(ss, &pipeline->bvh[DS_MOTION_DYNAMIC]);
+	BVHSerialize(ss, &pipeline->bvh[DS_MOTION_STATIC]);
+	BVHSerialize(ss, &pipeline->bvh[DS_MOTION_KINEMATIC]);
+	SSWriteU64Le(ss, pipeline->dbvh_walk.path);
+	SSWriteU32Le(ss, pipeline->dbvh_walk.depth);
+	SSWriteU32Le(ss, pipeline->dbvh_walk.next);
 	ds_BitSetSerialize(ss, &pipeline->shape_dirty_set);
 	ds_ProxyQueryCPoolSerialize(ss, &pipeline->dirty_shape_query);
 	ds_PhysicsEventPoolSerialize(ss, &pipeline->event_pool);
@@ -2008,7 +2010,13 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		pipeline->runtime.worker[i].frame = pipeline->runtime.worker[i].frame_arr + f;
 	}
 
-	/* the contact pool precedes its owners, which check their contact indices against it */
+	u64 bvh_node_slots = g_config->vm_size_dbvh_node_allocator / sizeof(struct BVHNode);
+	if (bvh_node_slots > BVH_LEAF)
+	{
+		bvh_node_slots = BVH_LEAF;
+	}
+
+	const u32 bvh_node_length = (u32) bvh_node_slots;
 	if (!ds_BodyPoolTryDeserialize(NULL, ss, &pipeline->body_pool, GROWABLE)
 		|| !ds_BodyPoolFreeTryDeserialize(ss, &pipeline->body_pool)
 		|| !ds_ExternalCPoolTryDeserialize(NULL, ss, &pipeline->body_external_pool, GROWABLE)
@@ -2028,10 +2036,21 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		|| !ds_HashMapTryDeserialize(NULL, ss, &pipeline->sensor_body_pair_map, GROWABLE)
 		|| !ds_HashMapTryDeserialize(NULL, ss, &pipeline->sensor_shape_pair_map, GROWABLE)
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->sensor_shape_pair_usage_set, GROWABLE)
-		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->shape_dynamic_usage_set, GROWABLE)
-		|| !BVHOldTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_DYNAMIC], GROWABLE)
-		|| !BVHOldTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_STATIC], GROWABLE)
-		|| !BVHOldTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_KINEMATIC], GROWABLE)
+		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_DYNAMIC], bvh_node_length, g_config->thread_count, GROWABLE)
+		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_STATIC], bvh_node_length, g_config->thread_count, GROWABLE)
+		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_KINEMATIC], bvh_node_length, g_config->thread_count, GROWABLE)
+		|| SSBytesLeft(ss) < DS_SNAPSHOT_BVH_WALK_SIZE)
+	{
+		goto failure;
+	}
+
+	pipeline->dbvh_walk.path = SSReadU64Le(ss);
+	pipeline->dbvh_walk.depth = SSReadU32Le(ss);
+	pipeline->dbvh_walk.next = SSReadU32Le(ss);
+
+	/* the contact pool precedes its owners, which check their contact indices against it */
+	if (pipeline->dbvh_walk.depth > 32
+		|| pipeline->dbvh_walk.next > BVH_UP
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->shape_dirty_set, GROWABLE)
 		|| !ds_ProxyQueryCPoolTryDeserialize(NULL, ss, &pipeline->dirty_shape_query, GROWABLE)
 		|| !ds_PhysicsEventPoolTryDeserialize(NULL, ss, &pipeline->event_pool, GROWABLE)
@@ -2101,28 +2120,6 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		if (ds_PoolSlotAllocated(pipeline->solver_set_pool.buf + i) && !ds_SolverSetTryDeserialize(ss, pipeline, i))
 		{
 			goto failure;
-		}
-	}
-
-	/* DBVH3 and DBVH are not in the stream: fill them from the dynamic tree's leaves */
-	pipeline->dbvh3 = DBVH3Alloc(NULL, pipeline->shape_pool.length, 512, 1, GROWABLE);
-	pipeline->dbvh3_sweep_debt = 0;
-	u64 dbvh_node_slots = g_config->vm_size_dbvh_node_allocator / sizeof(struct BVHNode);
-	if (dbvh_node_slots > BVH_LEAF)
-	{
-		dbvh_node_slots = BVH_LEAF;
-	}
-
-	pipeline->dbvh_wide = DBVHAlloc(NULL, pipeline->shape_pool.length, (u32) dbvh_node_slots, g_config->thread_count, GROWABLE);
-	pipeline->dbvh_wide_walk = (struct BVHWalk) { .next = BVH_UP };
-	for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
-	{
-		struct ds_Shape *shape = pipeline->shape_pool.buf + i;
-		if (ds_PoolSlotAllocated(shape) && ds_ShapeDynamicCheck(shape))
-		{
-			const struct BVHOldNode *leaf = pipeline->bvh[DS_MOTION_DYNAMIC].pool.buf + shape->proxy;
-			shape->proxy_dbvh3 = DBVH3Insert(&pipeline->dbvh3, shape->body, i, shape->pool_flags, 0, &leaf->bbox);
-			shape->proxy_dbvh_wide = DBVHInsert(&pipeline->dbvh_wide, shape->body, i, shape->pool_flags, 0, &leaf->bbox);
 		}
 	}
 

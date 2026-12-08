@@ -26,7 +26,6 @@ struct ds_NumericsConfig ds_NumericsConfigDerive(const struct ds_NumericsConfig 
 {
     struct ds_NumericsConfig config = *pending;
 
-    config.dbvh_reinsert_threshold = F32Clamp(config.dbvh_reinsert_threshold, 0.0f, 1.0f);
     config.cache_count_max = U32Max(config.cache_count_max, 1);
     config.gjk_max_iterations = U32Max(config.gjk_max_iterations, 1);
     config.geometric_mover_max_iterations = U32Max(config.geometric_mover_max_iterations, 1);
@@ -56,7 +55,6 @@ struct ds_NumericsConfig ds_NumericsConfigDerive(const struct ds_NumericsConfig 
 struct ds_NumericsConfig ds_NumericsConfigDefault(void)
 {
     struct ds_NumericsConfig config = { 0 };
-    config.dbvh_reinsert_threshold = 0.25f;
     config.cache_count_max = 32;
     config.gjk_max_iterations = 32;
     config.geometric_mover_max_iterations = 5;

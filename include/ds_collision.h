@@ -92,13 +92,6 @@ void 		        BVHOldValidate(const struct BVHOld *bvh);
 f32 		        BVHOldCost(const struct BVHOld *bvh);
 /* the shapes whose leaf boxes overlap bbox, without the leaves whose filtered_by shares a bit with filter */
 ds_Array(u32)       BVHOldQuery(struct arena *mem, const struct BVHOld *bvh, const struct aabb *bbox, const u32 filter);
-/*
- * BVHOldQuery for the broadphase, each pair reported once by one of its shapes and never two shapes of one body: a
- * shape with a body index > node's (bt_child[1]), or a shape of another body whose bit in dirty is clear. node's
- * shape (bt_child[0]) must be dirty: only dirty shapes query, so a pair of two dirty shapes comes from the
- * smaller body index and a pair with one dirty shape from that shape. filter: as in BVHOldQuery.
- */
-ds_Array(u32)       DBVHOldQueryOnGreaterBody(struct arena *mem, const struct BVHOld *bvh, const struct BVHOldNode *node, const struct ds_BitSet *dirty, const u32 filter);
 
 /* an empty dynamic bvh */
 struct BVHOld		    DBVHOldAlloc(struct arena *mem, const u32 initial_length, const u32 growable);
@@ -111,66 +104,6 @@ void 			    DBVHOldFlush(struct BVHOld *bvh);
 u32 			    DBVHOldInsert(struct BVHOld *bvh, const u32 body, const u32 shape, const u32 filtered_by, const struct aabb *bbox);
 /* remove the leaf at node index index (DBVHOldInsert's return) */
 void 			    DBVHOldRemove(struct BVHOld *bvh, const u32 index);
-
-/********************************** DBVH3 **********************************/
-
-struct DBVH3Leaf
-{
-    u32         pool_flags;
-    struct aabb bbox;
-    u32         category;
-    i32         group;
-    u32         shape;
-    u32         parent;
-};
-DEFINE_POOL(DBVH3Leaf);
-
-struct DBVH3Node
-{
-    struct aabb bbox;
-    u32         child[2];
-    u32         parent;
-    u32         count;
-    u32         dirty;
-};
-DEFINE_CPOOL_STRUCT(DBVH3Node);
-
-enum DBVH3Move
-{
-    DBVH3_LEFT,
-    DBVH3_RIGHT,
-    DBVH3_UP,
-};
-
-struct DBVH3
-{
-    ds_Pool(DBVH3Leaf)  leaf;
-    ds_CPool(DBVH3Node) node;
-    u32                 root;
-    u32                 rebuild_window_size;
-    u32                 rebuild_window_advance;
-    u64                 rebuild_path;
-    u32                 rebuild_depth;
-    enum DBVH3Move      rebuild_next;
-    u32                 rebuild_cursor;
-    u32                 rebuild_order;
-    u32                 rebuild_step;
-    u32                 rebuild_sweep;
-    struct MQ           cost_queue;
-};
-
-struct DBVH3        DBVH3Alloc(struct arena *mem, const u32 initial_length, const u32 rebuild_window_size, const u32 rebuild_window_advance, const u32 growable);
-void                DBVH3Free(struct DBVH3 *bvh);
-void                DBVH3Flush(struct DBVH3 *bvh);
-void                DBVH3Validate(const struct DBVH3 *bvh);
-u32                 DBVH3Insert(struct DBVH3 *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox);
-void                DBVH3Remove(struct DBVH3 *bvh, const u32 leaf);
-void                DBVH3Reinsert(struct DBVH3 *bvh, const u32 leaf, const struct aabb *bbox);
-void                DBVH3RebuildPartial1(struct DBVH3 *bvh, const u32 rotations);
-void                DBVH3RebuildPartial2(struct DBVH3 *bvh, const u32 count);
-void                DBVH3RebuildPartial3(struct DBVH3 *bvh, const u32 leaf_limit, const u32 node_budget);
-ds_Array(u32)       DBVH3Query(struct arena *mem, const struct DBVH3 *bvh, const struct aabb *bbox, const u32 filter, const i32 group);
-ds_Array(u32)       DBVH3QueryOnGreaterBody(struct arena *mem, const struct DBVH3 *bvh, const struct DBVH3Leaf *leaf, const struct ds_BitSet *dirty, const u32 filter);
 
 /********************************** DBVH **********************************/
 

@@ -52,9 +52,6 @@ ds_NumericsConfig stores configurable values to be used in numerical calculation
 
 struct ds_NumericsConfig
 {
-    /* Fraction of dirty dbvh proxies that may be re-inserted before triggering a dbvh rebuild  */
-    f32 dbvh_reinsert_threshold;
-
     /* Max s_SatCache count per contact (Applies to mesh contacts in which we cache triangle ops)  */
     u32 cache_count_max;
 
@@ -164,13 +161,6 @@ struct ds_DynamicsProfile
     u64 ns_removalphase_start;    
     u64 ns_removalphase_end;    
     u64 ns_removalphase_duration;    
-
-    /* DBVH3 beside the dynamic tree: its re-inserts and its sweep (ns), and both trees' areas */
-    u64 ns_dbvh3_reinsert_duration;
-    u64 ns_dbvh3_partial_duration;
-    u32 dbvh3_reinsert_count;
-    f32 dbvh_area;
-    f32 dbvh3_area;
 };
 
 /* print the frame's duration and each phase's duration and share of it, in ms, to file */
@@ -325,8 +315,6 @@ struct ds_Shape
     ds_ShapeId      id;                 /* Generational identifier                          */
 	u32 			body;		        /* ds_Body owner of node 			                */
 	u32			    proxy;		        /* BVH index 					                    */
-    u32             proxy_dbvh3;
-    u32             proxy_dbvh_wide;
     struct DLL   contact_list;       /* list of the shape's contacts                     */
 
 	enum c_ShapeType cshape_type;	    /* collisionShape type 				                */
@@ -1908,7 +1896,6 @@ struct ds_ProxyDirty
 {
     struct aabb bbox;
     u32         shape;
-    u32         reinsert; 
 };
 
 struct ds_ProxyQuery
@@ -1921,8 +1908,6 @@ DEFINE_CPOOL_STRUCT(ds_ProxyQuery);
 struct ds_ProxyRange
 {
     u32                     count;
-    u32                     reinsert_count;
-    u32                     kinematic_count;    /* kinematic entries in the list; reinsert_count leaves them out */
     struct ds_ProxyDirty *  proxy;
 };
 
@@ -1952,84 +1937,6 @@ struct ds_SolverJobPhase
 
 /* see ds_BroadJobPhaseDispatch */
 u32 ds_SolverJobPhaseDispatch(const ds_JobId job);
-
-/*
-ds_DeprecatedRebuildJobPhase
-============================
-*/
-
-enum ds_DeprecatedRebuildJobType
-{
-    DEPRECATED_REBUILD_JOB_SETUP,
-    DEPRECATED_REBUILD_JOB_RANGE,
-    DEPRECATED_REBUILD_JOB_COUNT
-};
-
-struct ds_RebuildLeaf 
-{
-    v3      center;
-    u32     index;
-};
-
-
-struct ds_RebuildRange
-{
-    u32 low;
-    u32 high;
-    u32 internal_index;
-    u32 axis;
-    f32 pivot;
-};
-
-struct ds_Align(DS_CACHE_LINE) ds_RebuildThreadCompute
-{
-    u32     count[2];
-    v3      min[2];
-    v3      max[2];
-};
-
-struct ds_Align(DS_CACHE_LINE) ds_RebuildJob
-{
-    u32                     a_range_ready;      /* Only used for setup jobs */
-    struct ds_RebuildRange  range;
-};
-
-struct ds_Align(DS_CACHE_LINE) ds_DeprecatedRebuildJobPhase
-{
-    struct ds_JobPhase              phase;
-    struct ds_RebuildJob *          setup_job;
-    struct ds_RebuildJob *          range_job;
-    u32                             setup_job_length;
-    u32                             range_job_length;
-    struct ds_ParallelForChain      pf_proxy_update;
-    struct ds_Dynamics *            pipeline;
-
-    u32 *                           internal_buf;
-    u32                             internal_count;
-
-    struct ds_RebuildLeaf *         leaf_buf;
-    u32                             leaf_count;
-    u32                             leaf_block_size; 
-
-    u32                             small_leaf_limit; 
-
-    struct ds_RebuildThreadCompute *setup_compute;
-
-    u8                              pad0[DS_CACHE_LINE];
-    u32                             a_setup_completed;     
-    u8                              pad1[DS_CACHE_LINE];
-
-    u32                             a_internal_next;
-    u8                              pad2[DS_CACHE_LINE];
-
-    u32                             a_leaves_completed;
-    u8                              pad3[DS_CACHE_LINE];
-
-    u32                             a_range_seed_count;
-};
-
-/* see ds_BroadJobPhaseDispatch; the job's tag (ds_JobIdTag) selects the setup, range or leaf job */
-u32 ds_DeprecatedRebuildJobPhaseDispatch(const ds_JobId job);
 
 /*
 ds_RemovalJobPhase
@@ -2300,7 +2207,6 @@ struct ds_DynamicsRuntime
     struct ds_BroadJobPhase *       broad_phase;
     struct ds_NarrowJobPhase *      narrow_phase;
     struct ds_SolverJobPhase *      solver_phase;
-    struct ds_DeprecatedRebuildJobPhase * deprecated_rebuild_phase;
     struct ds_RemovalJobPhase *     removal_phase;
     struct ds_SensorJobPhase *      sensor_phase;
     struct ds_RebuildJobPhase *     rebuild_phase;
@@ -2356,12 +2262,8 @@ struct ds_Dynamics
     ds_Pool(ds_SensorShapePair)     sensor_shape_pair_pool;
     struct ds_HashMap               sensor_shape_pair_map;  /* (sensor index, visitor ds_ShapeId) -> shape pair */
     struct ds_BitSet                sensor_shape_pair_usage_set; /* Shape pairs in use */
-    struct ds_BitSet                shape_dynamic_usage_set;/* Shapes in use */
-	struct BVHOld 		                bvh[3];                 /* [motion]: the bvh of the static, dynamic and kinematic shapes */
-    struct DBVH3                    dbvh3;
-    u32                             dbvh3_sweep_debt;
-    struct BVH                      dbvh_wide;
-    struct BVHWalk                  dbvh_wide_walk;
+    struct BVH                      bvh[3];                 /* [motion]: the bvh of the static, dynamic and kinematic shapes */
+    struct BVHWalk                  dbvh_walk;              /* bvh[DS_MOTION_DYNAMIC]: where its subtree rebuilds go on */
 
     struct ds_BitSet                shape_dirty_set;        /* the shapes whose proxy box changed since the last broadphase: they query for pairs, then the set is cleared */
     ds_CPool(ds_ProxyQuery)         dirty_shape_query;      /* per shape index: the broadphase's new pairs of the frame */

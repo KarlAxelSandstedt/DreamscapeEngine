@@ -247,8 +247,8 @@ static struct test_Output KinematicProxyTest(struct test_Environment *env)
     /* two leaves: the root box spans both, so a small move of one is absorbed by enlarging its proxy in place */
     const ds_BodyId near = KinematicTestBodyAdd(&world, world.cube, DS_MOTION_KINEMATIC, V3F64(0.0, 0.0, 0.0), 1);
     const ds_BodyId far = KinematicTestBodyAdd(&world, world.cube, DS_MOTION_KINEMATIC, V3F64(100.0, 0.0, 0.0), 2);
-    TEST_EQUAL(BTLeafCount(world.pipeline.bvh[DS_MOTION_KINEMATIC].bt), 2);
-    TEST_EQUAL(BTLeafCount(world.pipeline.bvh[DS_MOTION_DYNAMIC].bt), 0);
+    TEST_EQUAL(world.pipeline.bvh[DS_MOTION_KINEMATIC].leaf.count, 2);
+    TEST_EQUAL(world.pipeline.bvh[DS_MOTION_DYNAMIC].leaf.count, 0);
     TEST_TRUE(KinematicTestRayFindsCheck(&world, near));
     TEST_TRUE(KinematicTestRayFindsCheck(&world, far));
 
@@ -264,7 +264,7 @@ static struct test_Output KinematicProxyTest(struct test_Environment *env)
     TEST_TRUE(KinematicTestRayFindsCheck(&world, near));
     TEST_EQUAL(KinematicTestRayDown(&world, 0.1, 0.0).u, U32_MAX);
     TEST_TRUE(KinematicTestRayFindsCheck(&world, far));
-    TEST_EQUAL(BTLeafCount(world.pipeline.bvh[DS_MOTION_KINEMATIC].bt), 2);
+    TEST_EQUAL(world.pipeline.bvh[DS_MOTION_KINEMATIC].leaf.count, 2);
 
     KinematicTestWorldFree(&world);
     return output;
@@ -374,7 +374,7 @@ static struct test_Output KinematicRebuildTest(struct test_Environment *env)
         ds_BodyVelocitySet(&world.pipeline, kinematic[i], V3(30.0f, 0.0f, 0.0f), V3Zero());
     }
     KinematicTestTick(&world, 30);
-    TEST_EQUAL(BTLeafCount(world.pipeline.bvh[DS_MOTION_DYNAMIC].bt), 0);
+    TEST_EQUAL(world.pipeline.bvh[DS_MOTION_DYNAMIC].leaf.count, 0);
     for (u32 i = 0; i < 4; ++i)
     {
         TEST_TRUE(KinematicTestRayFindsCheck(&world, kinematic[i]));
@@ -397,8 +397,8 @@ static struct test_Output KinematicRebuildTest(struct test_Environment *env)
     {
         TEST_TRUE(KinematicTestRayFindsCheck(&world, dynamic[i]));
     }
-    TEST_EQUAL(BTLeafCount(world.pipeline.bvh[DS_MOTION_KINEMATIC].bt), 4);
-    TEST_EQUAL(BTLeafCount(world.pipeline.bvh[DS_MOTION_DYNAMIC].bt), 8);
+    TEST_EQUAL(world.pipeline.bvh[DS_MOTION_KINEMATIC].leaf.count, 4);
+    TEST_EQUAL(world.pipeline.bvh[DS_MOTION_DYNAMIC].leaf.count, 8);
 
     KinematicTestWorldFree(&world);
     return output;
@@ -416,10 +416,10 @@ static struct test_Output KinematicRemoveTest(struct test_Environment *env)
     ds_BodyVelocitySet(&world.pipeline, awake, V3(1.0f, 0.0f, 0.0f), V3Zero());
     KinematicTestTick(&world, 2);
     TEST_FALSE(KinematicTestAsleepCheck(&world, awake));
-    TEST_EQUAL(BTLeafCount(world.pipeline.bvh[DS_MOTION_KINEMATIC].bt), 1);
+    TEST_EQUAL(world.pipeline.bvh[DS_MOTION_KINEMATIC].leaf.count, 1);
     const f64 x = KinematicTestPose(&world, awake).position.x;
     ds_BodyRemove(&world.mem, &world.pipeline, awake);
-    TEST_EQUAL(BTLeafCount(world.pipeline.bvh[DS_MOTION_KINEMATIC].bt), 0);
+    TEST_EQUAL(world.pipeline.bvh[DS_MOTION_KINEMATIC].leaf.count, 0);
     TEST_EQUAL(KinematicTestRayDown(&world, x, 0.0).u, U32_MAX);
     KinematicTestTick(&world, 2);
 
@@ -427,9 +427,9 @@ static struct test_Output KinematicRemoveTest(struct test_Environment *env)
     const ds_BodyId asleep = KinematicTestBodyAdd(&world, world.cube, DS_MOTION_KINEMATIC, V3F64(0.0, 0.0, 0.0), 2);
     KinematicTestTick(&world, 40);
     TEST_TRUE(KinematicTestAsleepCheck(&world, asleep));
-    TEST_EQUAL(BTLeafCount(world.pipeline.bvh[DS_MOTION_KINEMATIC].bt), 1);
+    TEST_EQUAL(world.pipeline.bvh[DS_MOTION_KINEMATIC].leaf.count, 1);
     ds_BodyRemove(&world.mem, &world.pipeline, asleep);
-    TEST_EQUAL(BTLeafCount(world.pipeline.bvh[DS_MOTION_KINEMATIC].bt), 0);
+    TEST_EQUAL(world.pipeline.bvh[DS_MOTION_KINEMATIC].leaf.count, 0);
     TEST_EQUAL(KinematicTestRayDown(&world, 0.0, 0.0).u, U32_MAX);
     KinematicTestTick(&world, 2);
 

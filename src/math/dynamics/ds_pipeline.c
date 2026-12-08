@@ -29,11 +29,8 @@ void ds_DynamicsStaticAssert(void)
     ds_StaticAssert(sizeof(struct ds_BodyCompute) == DS_CACHE_LINE, "");
     ds_StaticAssert(sizeof(struct ds_Body) <= 64, "Not required, but nice to keep bodies cache-aligned when body-walking.");
     ds_StaticAssert(sizeof(struct ds_Contact) == 64, "Not required, but nice to keep contacts cache-aligned when contact-walking.");
-    ds_StaticAssert(sizeof(struct ds_RebuildThreadCompute) == DS_CACHE_LINE, "");
-    ds_StaticAssert(sizeof(struct ds_RebuildJob) == DS_CACHE_LINE, "");
     ds_StaticAssert(sizeof(struct ds_RemovalJob) == DS_CACHE_LINE, "");
     ds_StaticAssert(sizeof(struct ds_SensorJob) == DS_CACHE_LINE, "");
-    ds_StaticAssert(sizeof(struct ds_DeprecatedRebuildJobPhase) % DS_CACHE_LINE == 0, "");
     ds_StaticAssert(sizeof(struct ds_DynamicsWorker) % DS_CACHE_LINE == 0, "");
 }
 
@@ -113,7 +110,6 @@ void ds_DynamicsRuntimeAlloc(struct arena *mem, struct ds_DynamicsRuntime *runti
         runtime->broad_phase = ArenaPushAligned(mem, sizeof(struct ds_BroadJobPhase), DS_CACHE_LINE);
         runtime->narrow_phase = ArenaPushAligned(mem, sizeof(struct ds_NarrowJobPhase), DS_CACHE_LINE);
         runtime->solver_phase = ArenaPushAligned(mem, sizeof(struct ds_SolverJobPhase), DS_CACHE_LINE);
-        runtime->deprecated_rebuild_phase = ArenaPushAligned(mem, sizeof(struct ds_DeprecatedRebuildJobPhase), DS_CACHE_LINE);
         runtime->removal_phase = ArenaPushAligned(mem, sizeof(struct ds_RemovalJobPhase), DS_CACHE_LINE);
         runtime->sensor_phase = ArenaPushAligned(mem, sizeof(struct ds_SensorJobPhase), DS_CACHE_LINE);
         runtime->rebuild_phase = ArenaPushAligned(mem, sizeof(struct ds_RebuildJobPhase), DS_CACHE_LINE);
@@ -125,7 +121,6 @@ void ds_DynamicsRuntimeAlloc(struct arena *mem, struct ds_DynamicsRuntime *runti
         runtime->broad_phase = ds_Alloc(sizeof(struct ds_BroadJobPhase), DS_CACHE_LINE);
         runtime->narrow_phase = ds_Alloc(sizeof(struct ds_NarrowJobPhase), DS_CACHE_LINE);
         runtime->solver_phase = ds_Alloc(sizeof(struct ds_SolverJobPhase), DS_CACHE_LINE);
-        runtime->deprecated_rebuild_phase = ds_Alloc(sizeof(struct ds_DeprecatedRebuildJobPhase), DS_CACHE_LINE);
         runtime->removal_phase = ds_Alloc(sizeof(struct ds_RemovalJobPhase), DS_CACHE_LINE);
         runtime->sensor_phase = ds_Alloc(sizeof(struct ds_SensorJobPhase), DS_CACHE_LINE);
         runtime->rebuild_phase = ds_Alloc(sizeof(struct ds_RebuildJobPhase), DS_CACHE_LINE);
@@ -136,7 +131,6 @@ void ds_DynamicsRuntimeAlloc(struct arena *mem, struct ds_DynamicsRuntime *runti
     ds_JobPhaseAlloc(mem, &runtime->broad_phase->phase, BROAD_JOB_COUNT, ds_BroadJobPhaseDispatch);
     ds_JobPhaseAlloc(mem, &runtime->narrow_phase->phase, NARROW_JOB_COUNT, ds_NarrowJobPhaseDispatch);
     ds_JobPhaseAlloc(mem, &runtime->solver_phase->phase, SOLVER_JOB_COUNT, ds_SolverJobPhaseDispatch);
-    ds_JobPhaseAlloc(mem, &runtime->deprecated_rebuild_phase->phase, DEPRECATED_REBUILD_JOB_COUNT, ds_DeprecatedRebuildJobPhaseDispatch);
     ds_JobPhaseAlloc(mem, &runtime->removal_phase->phase, REMOVAL_JOB_COUNT, ds_RemovalJobPhaseDispatch);
     ds_JobPhaseAlloc(mem, &runtime->sensor_phase->phase, SENSOR_JOB_COUNT, ds_SensorJobPhaseDispatch);
     ds_JobPhaseAlloc(mem, &runtime->rebuild_phase->phase, REBUILD_JOB_COUNT, ds_RebuildJobPhaseDispatch);
@@ -183,7 +177,6 @@ void ds_DynamicsRuntimeDealloc(struct ds_DynamicsRuntime *runtime)
         ds_JobPhaseDealloc(&runtime->broad_phase->phase);
         ds_JobPhaseDealloc(&runtime->narrow_phase->phase);
         ds_JobPhaseDealloc(&runtime->solver_phase->phase);
-        ds_JobPhaseDealloc(&runtime->deprecated_rebuild_phase->phase);
         ds_JobPhaseDealloc(&runtime->removal_phase->phase);
         ds_JobPhaseDealloc(&runtime->sensor_phase->phase);
         ds_JobPhaseDealloc(&runtime->rebuild_phase->phase);
@@ -193,7 +186,6 @@ void ds_DynamicsRuntimeDealloc(struct ds_DynamicsRuntime *runtime)
         ds_Free(runtime->broad_phase);
         ds_Free(runtime->narrow_phase);
         ds_Free(runtime->solver_phase);
-        ds_Free(runtime->deprecated_rebuild_phase);
         ds_Free(runtime->removal_phase);
         ds_Free(runtime->sensor_phase);
         ds_Free(runtime->rebuild_phase);
@@ -256,19 +248,16 @@ struct ds_Dynamics ds_DynamicsAlloc(const struct ds_DynamicsConfig *config, cons
     pipeline.sensor_body_pair_map = ds_HashMapAlloc(NULL, 8*initial_size, 8*initial_size, GROWABLE);
     pipeline.sensor_shape_pair_map = ds_HashMapAlloc(NULL, 8*initial_size, 8*initial_size, GROWABLE);
     pipeline.sensor_shape_pair_usage_set = ds_BitSetAlloc(NULL, 256, 0, GROWABLE);
-    pipeline.shape_dynamic_usage_set = ds_BitSetAlloc(NULL, initial_size, 0, GROWABLE);
-	pipeline.bvh[DS_MOTION_DYNAMIC] = DBVHOldAlloc(NULL, 2*initial_size, GROWABLE);
-	pipeline.bvh[DS_MOTION_STATIC] = DBVHOldAlloc(NULL, 2*initial_size, GROWABLE);
-	pipeline.bvh[DS_MOTION_KINEMATIC] = DBVHOldAlloc(NULL, 2*initial_size, GROWABLE);
-    pipeline.dbvh3 = DBVH3Alloc(NULL, initial_size, 512, 1, GROWABLE);
-    u64 dbvh_node_slots = g_config->vm_size_dbvh_node_allocator / sizeof(struct BVHNode);
-    if (dbvh_node_slots > BVH_LEAF)
+    u64 bvh_node_slots = g_config->vm_size_dbvh_node_allocator / sizeof(struct BVHNode);
+    if (bvh_node_slots > BVH_LEAF)
     {
-        dbvh_node_slots = BVH_LEAF;
+        bvh_node_slots = BVH_LEAF;
     }
 
-    pipeline.dbvh_wide = DBVHAlloc(NULL, initial_size, (u32) dbvh_node_slots, g_config->thread_count, GROWABLE);
-    pipeline.dbvh_wide_walk = (struct BVHWalk) { .next = BVH_UP };
+    pipeline.bvh[DS_MOTION_DYNAMIC] = DBVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
+    pipeline.bvh[DS_MOTION_STATIC] = DBVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
+    pipeline.bvh[DS_MOTION_KINEMATIC] = DBVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
+    pipeline.dbvh_walk = (struct BVHWalk) { .next = BVH_UP };
     pipeline.shape_dirty_set = ds_BitSetAlloc(NULL, initial_size, 0, GROWABLE);
     ds_CPoolAlloc(NULL, pipeline.dirty_shape_query, initial_size, GROWABLE);
 
@@ -316,14 +305,11 @@ void ds_DynamicsDealloc(struct ds_Dynamics *pipeline)
     ds_TSlabDealloc(pipeline->manifold_slab);
     ds_DynamicsRuntimeDealloc(&pipeline->runtime);
 
-    ds_BitSetDealloc(&pipeline->shape_dynamic_usage_set);
     ds_BitSetDealloc(&pipeline->shape_dirty_set);
     ds_CPoolDealloc(pipeline->dirty_shape_query);
-	BVHOldFree(&pipeline->bvh[DS_MOTION_DYNAMIC]);
-	BVHOldFree(&pipeline->bvh[DS_MOTION_STATIC]);
-	BVHOldFree(&pipeline->bvh[DS_MOTION_KINEMATIC]);
-    DBVH3Free(&pipeline->dbvh3);
-    BVHFree(&pipeline->dbvh_wide);
+    BVHFree(&pipeline->bvh[DS_MOTION_DYNAMIC]);
+    BVHFree(&pipeline->bvh[DS_MOTION_STATIC]);
+    BVHFree(&pipeline->bvh[DS_MOTION_KINEMATIC]);
     ds_PoolDealloc(pipeline->contact_pool);
     ds_CPoolDealloc(pipeline->contact_narrow_pool);
     ds_HashMapDealloc(&pipeline->contact_map);
@@ -416,16 +402,12 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
 	ds_CPoolFlush(pipeline->body_external_pool);
     ds_BitSetClear(&pipeline->body_usage_set, 0);
 
-    ds_BitSetClear(&pipeline->shape_dynamic_usage_set, 0);
     ds_BitSetClear(&pipeline->shape_dirty_set, 0);
     ds_CPoolFlush(pipeline->dirty_shape_query);
-	DBVHOldFlush(&pipeline->bvh[DS_MOTION_DYNAMIC]);
-	DBVHOldFlush(&pipeline->bvh[DS_MOTION_STATIC]);
-	DBVHOldFlush(&pipeline->bvh[DS_MOTION_KINEMATIC]);
-    DBVH3Flush(&pipeline->dbvh3);
-    pipeline->dbvh3_sweep_debt = 0;
-    DBVHFlush(&pipeline->dbvh_wide);
-    pipeline->dbvh_wide_walk = (struct BVHWalk) { .next = BVH_UP };
+    DBVHFlush(&pipeline->bvh[DS_MOTION_DYNAMIC]);
+    DBVHFlush(&pipeline->bvh[DS_MOTION_STATIC]);
+    DBVHFlush(&pipeline->bvh[DS_MOTION_KINEMATIC]);
+    pipeline->dbvh_walk = (struct BVHWalk) { .next = BVH_UP };
 	ds_PoolFlush(pipeline->shape_pool);
 	ds_CPoolFlush(pipeline->shape_auxilliary_pool);
 	ds_PoolFlush(pipeline->sensor_pool);
@@ -460,7 +442,7 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
 
     /* a sensor shape and its sensor name each other and hold the same flags; a solid shape names none */
     u32 sensor_shape_count = 0;
-    u32 dynamic_shape_count = 0;
+    u32 leaf_count[3] = { 0 };
     for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
     {
         const struct ds_Shape *shape = pipeline->shape_pool.buf + i;
@@ -470,25 +452,13 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
         }
 
         /* a shape's leaf names it and its body, and carries its flags */
-        const struct BVHOldNode *leaf = pipeline->bvh[ ds_ShapeMotion(shape) ].pool.buf + shape->proxy;
-        ds_Assert(leaf->bt_child[0] == i);
-        ds_Assert(leaf->bt_child[1] == shape->body);
-        ds_Assert(leaf->pool_flags == shape->pool_flags);
-        if (ds_ShapeDynamicCheck(shape))
-        {
-            const struct DBVH3Leaf *leaf_dbvh3 = pipeline->dbvh3.leaf.buf + shape->proxy_dbvh3;
-            ds_Assert(shape->proxy_dbvh3 < pipeline->dbvh3.leaf.count_max && ds_PoolSlotAllocated(leaf_dbvh3));
-            ds_Assert(leaf_dbvh3->shape == i);
-            ds_Assert(leaf_dbvh3->pool_flags == shape->body);
-            ds_Assert(leaf_dbvh3->category == shape->pool_flags);
-
-            const struct BVHLeaf *leaf_wide = pipeline->dbvh_wide.leaf.buf + shape->proxy_dbvh_wide;
-            ds_Assert(shape->proxy_dbvh_wide < pipeline->dbvh_wide.leaf.count_max && ds_PoolSlotAllocated(leaf_wide));
-            ds_Assert(leaf_wide->shape == i);
-            ds_Assert(leaf_wide->body == shape->body);
-            ds_Assert(leaf_wide->category == shape->pool_flags);
-            dynamic_shape_count += 1;
-        }
+        const struct BVH *bvh = pipeline->bvh + ds_ShapeMotion(shape);
+        const struct BVHLeaf *leaf = bvh->leaf.buf + shape->proxy;
+        ds_Assert(shape->proxy < bvh->leaf.count_max && ds_PoolSlotAllocated(leaf));
+        ds_Assert(leaf->shape == i);
+        ds_Assert(leaf->body == shape->body);
+        ds_Assert(leaf->category == shape->pool_flags);
+        leaf_count[ ds_ShapeMotion(shape) ] += 1;
 
         ds_Assert((ds_ShapeConcaveCheck(shape) != 0) == (shape->cshape_type == C_SHAPE_TRI_MESH));
         if (ds_ShapeSensorCheck(shape))
@@ -505,10 +475,11 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
             ds_Assert(shape->sensor == POOL_NULL);
         }
     }
-    ds_Assert(pipeline->dbvh3.leaf.count == dynamic_shape_count);
-    DBVH3Validate(&pipeline->dbvh3);
-    ds_Assert(pipeline->dbvh_wide.leaf.count == dynamic_shape_count);
-    BVHValidate(&pipeline->dbvh_wide);
+    for (u32 m = 0; m < 3; ++m)
+    {
+        ds_Assert(pipeline->bvh[m].leaf.count == leaf_count[m]);
+        BVHValidate(pipeline->bvh + m);
+    }
     ds_Assert(sensor_shape_count == pipeline->sensor_pool.count);
     for (u32 i = 0; i < pipeline->sensor_pool.count_max; ++i)
     {
@@ -589,7 +560,7 @@ u32 ds_BroadJobPhaseDispatch(const ds_JobId job)
 
                 const u32 si = (u32) ds_BitBlockNext(&it);
                 const struct ds_Shape *shape = pipeline->shape_pool.buf + si;
-                const struct BVHOldNode *node = pipeline->bvh[ ds_ShapeMotion(shape) ].pool.buf + shape->proxy;
+                const struct BVHLeaf *leaf = pipeline->bvh[ ds_ShapeMotion(shape) ].leaf.buf + shape->proxy;
 
                 memset(query + si, 0, sizeof(struct ds_ProxyQuery));
 
@@ -603,7 +574,7 @@ u32 ds_BroadJobPhaseDispatch(const ds_JobId job)
                 /* a kinematic shape pairs with dynamic shapes only; a dirty one reports the pair itself */
                 if (ds_ShapeMotion(shape) == DS_MOTION_KINEMATIC)
                 {
-                    const ds_Array(u32) hits = BVHOldQuery(tmp, pipeline->bvh + DS_MOTION_DYNAMIC, &node->bbox, DS_SHAPE_SENSOR);
+                    const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + DS_MOTION_DYNAMIC, &leaf->bbox, DS_SHAPE_SENSOR, leaf->group);
                     query[si].query[DS_MOTION_DYNAMIC] = ArenaPushPacked(frame, hits.length*sizeof(u32));
                     for (u32 qi = 0; qi < hits.length; ++qi)
                     {
@@ -622,8 +593,8 @@ u32 ds_BroadJobPhaseDispatch(const ds_JobId job)
                     for (u32 m = 0; m < 3; ++m)
                     {
                         const ds_Array(u32) hits = (m == DS_MOTION_DYNAMIC) 
-                                                 ? DBVHOldQueryOnGreaterBody(tmp, pipeline->bvh + m, node, dirty, DS_SHAPE_SENSOR) 
-                                                 : BVHOldQuery(tmp, pipeline->bvh + m, &node->bbox, DS_SHAPE_SENSOR);
+                                                 ? DBVHQueryOnGreaterBody(tmp, pipeline->bvh + m, leaf, dirty, DS_SHAPE_SENSOR) 
+                                                 : BVHQuery(tmp, pipeline->bvh + m, &leaf->bbox, DS_SHAPE_SENSOR, leaf->group);
                         query[si].query[m] = ArenaPushPacked(frame, hits.length*sizeof(u32));
                         for (u32 qi = 0; qi < hits.length; ++qi)
                         {
@@ -1159,362 +1130,6 @@ u32 ds_SolverJobPhaseDispatch(const ds_JobId job)
     return U32_MAX;
 }
 
-static void ds_RebuildThreadComputeInit(struct ds_RebuildThreadCompute *t)
-{
-    t->count[0] = 0;
-    t->count[1] = 0;
-    t->min[0] = V3(F32_INFINITY, F32_INFINITY, F32_INFINITY);
-    t->max[0] = V3(-F32_INFINITY, -F32_INFINITY, -F32_INFINITY);
-    t->min[1] = V3(F32_INFINITY, F32_INFINITY, F32_INFINITY);
-    t->max[1] = V3(-F32_INFINITY, -F32_INFINITY, -F32_INFINITY);
-}
-
-static struct ds_RebuildRange ds_RebuildRangeInit(const u32 node_index, const u32 base, const u32 count, const u32 axis, const f32 pivot)
-{
-    struct ds_RebuildRange range =
-    {
-        .low = base,
-        .high = base + count,
-        .internal_index = node_index,
-        .axis = axis,
-        .pivot = pivot,
-    };
-
-    return range;
-}
-
-static void ds_RebuildJobPushDeque(struct ds_DeprecatedRebuildJobPhase *phase, const struct ds_RebuildRange *range)
-{
-    const u32 i = ds_JobPhaseReserve(&phase->phase, DEPRECATED_REBUILD_JOB_RANGE, 1);
-    if (i >= phase->range_job_length)
-    {
-        LogString(T_PHYSICS, S_FATAL, "RebuildPhase: range job max count reached, Exiting.");
-        FatalCleanupAndExit();
-    }
-
-    struct ds_RebuildJob *job = phase->range_job + i;
-    job->range = *range;
-
-    ds_WSDequePushBottom(g_scheduler->deque + ds_ThreadSelfIndex(), ds_JobIdInit(DEPRECATED_REBUILD_JOB_RANGE, i));
-}
-
-static u32 ds_RebuildJobPush(struct ds_DeprecatedRebuildJobPhase *phase, const struct ds_RebuildRange *range)
-{
-    u32 job_pushed = 0;
-    u32 seed_count = AtomicLoadRlx32(&phase->a_range_seed_count);
-    if (seed_count < phase->setup_job_length)
-    {
-        seed_count = AtomicFetchAddRlx32(&phase->a_range_seed_count, 1); 
-    }
-
-    if (seed_count < phase->setup_job_length)
-    {
-        u32 i = 0;
-        for (; i < phase->setup_job_length; ++i)
-        {
-            struct ds_RebuildJob *job = phase->setup_job + i;
-            u32 lock = 0;
-            if (AtomicCompareExchangeRlxRlx32(&job->a_range_ready, &lock, U32_MAX))
-            {
-                job->range = *range;
-                AtomicStoreRel32(&job->a_range_ready, 1);
-                break;
-            }
-        }
-        ds_Assert(i < phase->setup_job_length);
-    }
-    else
-    {
-        job_pushed += 1;
-        ds_RebuildJobPushDeque(phase, range);
-    }
-
-    return job_pushed;
-}
-
-static void ds_RebuildLeafSetMinMax(v3 *min, v3 *max, const struct ds_RebuildLeaf *base, const u32 count)
-{
-	*min = V3(F32_INFINITY, F32_INFINITY, F32_INFINITY);
-	*max = V3(-F32_INFINITY, -F32_INFINITY, -F32_INFINITY);
-	for (u32 i = 0; i < count; ++i)
-	{
-        *min = V3Min(*min, base[i].center);
-        *max = V3Max(*max, base[i].center);
-	}
-}
-
-static void ds_RebuildAxisPivot(u32 axis[2], f32 pivot[2], const v3 min[2], const v3 max[2])
-{
-    for (u32 i = 0; i < 2; ++i)
-    {
-        const v3 diff = V3Sub(max[i], min[i]);
-        axis[i] = 0;
-        for (u32 a = 1; a < 3; ++a)
-        {
-            if (diff.buf[axis[i]] < diff.buf[a])
-            {
-                axis[i] = a;
-            }
-        }
-        pivot[i] = min[i].buf[axis[i]] + diff.buf[axis[i]] / 2.0f;
-    }
-}
-
-static u32 ds_RebuildJobSetup(const u32 job_index)
-{
-    /*
-     *  Dispatch Strategy:
-     *
-     *      After the initial bounding boxes calculations, each worker waits until either the rebuild phase
-     *      has been completed (The dynamic bvh has been rebuilt), or it is assigned an initial range to work 
-     *      within (which will seed the worker's work-stealing deque with new range jobs). The worker that 
-     *      finalizes the bounding box pass is the first to be assigned range work.
-     *
-     *      Any further work generated is first prioritized to seed waiting workers, after which any remaining
-     *      work generated by a worker is pushed onto its work-stealing deque.
-     */
-
-    ProfZone;
-
-    struct ds_DeprecatedRebuildJobPhase *phase = (struct ds_DeprecatedRebuildJobPhase *) g_scheduler->phase;
-    struct ds_RebuildJob *job = phase->setup_job + job_index;
-    struct ds_Dynamics *pipeline = phase->pipeline;
-    struct BVHOld *bvh = pipeline->bvh + DS_MOTION_DYNAMIC;
-    struct ds_ParallelForChain *chain;
-    struct ds_ParallelFor *pf;
-    u32 low, high;
-
-    ds_Assert(bvh->pool.count >= 2);
-    
-    /* Update DBVH leaf bounding boxes */
-    chain = &phase->pf_proxy_update;
-    {
-        ProfZoneNamed("Leaf Array Setup");
-
-        struct ds_RebuildThreadCompute *thread = phase->setup_compute + job_index;
-
-        pf = chain->parallel_for + 0;
-        ds_ParallelFor(pf, range_index)
-        {
-            ds_ParallelForRange(&low, &high, pf, range_index);
-            for (u32 li = low; li < high; ++li)
-            {
-                struct ds_RebuildLeaf *leaf = phase->leaf_buf + li;
-                struct BVHOldNode *node = bvh->pool.buf + leaf->index;
-                const struct ds_Shape *shape = pipeline->shape_pool.buf + node->bt_child[0];
-                node->bbox = ds_ShapeWorldBbox(pipeline, shape);
-                node->bbox.min = V3AddConstant(node->bbox.min, -(pipeline->config.solver.speculative_distance + shape->margin));
-                node->bbox.max = V3AddConstant(node->bbox.max, pipeline->config.solver.speculative_distance + shape->margin);
-                leaf->center = V3Scale(V3Add(node->bbox.min, node->bbox.max), 0.5f);
-                thread->min[0] = V3Min(thread->min[0], leaf->center);
-                thread->max[0] = V3Max(thread->max[0], leaf->center);
-            }
-        }
-
-        ProfZoneEnd;
-    }
-    ds_ParallelForChainWait(chain);
-
-    u32 lock = 0;
-    if (AtomicCompareExchangeRlxRlx32(&phase->a_setup_completed, &lock, U32_MAX))
-    {
-        v3 min[2] = 
-        {
-            V3(F32_INFINITY, F32_INFINITY, F32_INFINITY),
-            V3(F32_INFINITY, F32_INFINITY, F32_INFINITY),
-        };
-    
-        v3 max[2] = 
-        {
-            V3(-F32_INFINITY, -F32_INFINITY, -F32_INFINITY),
-            V3(-F32_INFINITY, -F32_INFINITY, -F32_INFINITY),
-        };
-    
-        for (u32 t = 0; t < phase->setup_job_length; ++t)
-        {
-            min[0] = V3Min(min[0], phase->setup_compute[t].min[0]);
-            max[0] = V3Max(max[0], phase->setup_compute[t].max[0]);
-        }
-
-        u32 axis[2];
-        f32 pivot[2];
-        ds_RebuildAxisPivot(axis, pivot, min, max);
-
-        const u32 next = AtomicFetchAddRlx32(&phase->a_internal_next, 1);
-        const u32 index = phase->internal_buf[next];
-        ds_Assert(next < phase->internal_count);
-        bvh->bt.root = index;
-        bvh->pool.buf[index].bt_parent = BT_INDEX_NULL;
-
-        job->range = ds_RebuildRangeInit(index, 0, phase->leaf_count, axis[0], pivot[0]);
-        AtomicFetchAddRlx32(&phase->a_range_seed_count, 1);
-        AtomicStoreRlx32(&job->a_range_ready, 1);
-    }
-
-    u32 push_job;
-    ds_Spin(    (push_job = AtomicLoadAcq32(&job->a_range_ready)) != 1
-             && AtomicLoadRlx32(&phase->a_leaves_completed) < phase->leaf_count
-            , 64
-            , U32_MAX);
-
-    if (push_job)
-    {
-        ds_RebuildJobPushDeque(phase, &job->range);
-    }
-
-    ProfZoneEnd;
-
-    return push_job;
-}
-
-static u32 ds_RebuildJobRange(const u32 job_index)
-{
-    ProfZone;
-
-    struct ds_DeprecatedRebuildJobPhase *phase = (struct ds_DeprecatedRebuildJobPhase *) g_scheduler->phase;
-    struct BVHOld *bvh = phase->pipeline->bvh + DS_MOTION_DYNAMIC;
-    struct ds_RebuildJob *job = phase->range_job + job_index;
-    struct ds_RebuildLeaf *leaf = phase->leaf_buf;
-    struct ds_Dynamics *pipeline = phase->pipeline;
-
-    struct arena *mem = ArenaPushScratch();
-    const struct memArray range_arr = ArenaPushAlignedAll(mem, sizeof(struct ds_RebuildRange), 4);
-    struct ds_RebuildRange *range_buf = range_arr.addr;
-
-    range_buf[0] = job->range;
-    u32 work_count = 1;
-    u32 jobs_pushed = 0;
-    u32 leaves_completed = 0;
-    while (work_count--)
-    {
-        struct ds_RebuildThreadCompute t;
-        ds_RebuildThreadComputeInit(&t);
-        
-        const struct ds_RebuildRange *range = range_buf + work_count;
-        u32 low = range->low;
-        u32 high = range->high;
-
-        while (low < high)
-        {
-            while (low < high)
-            {
-                if (leaf[low].center.buf[range->axis] >= range->pivot)
-                {
-                    break;
-                }
-
-                t.min[0] = V3Min(t.min[0], leaf[low].center);
-                t.max[0] = V3Max(t.max[0], leaf[low].center);
-                low += 1;
-            }
-
-            while (low < high)
-            {
-                if (leaf[high-1].center.buf[range->axis] < range->pivot)
-                {
-                    const struct ds_RebuildLeaf tmp = leaf[low];
-                    leaf[low] = leaf[high-1];
-                    leaf[high-1] = tmp;
-                    t.min[0] = V3Min(t.min[0], leaf[low].center);
-                    t.max[0] = V3Max(t.max[0], leaf[low].center);
-                    t.min[1] = V3Min(t.min[1], leaf[high-1].center);
-                    t.max[1] = V3Max(t.max[1], leaf[high-1].center);
-                    low += 1;
-                    high -= 1;
-                    break;
-                }
-
-                t.min[1] = V3Min(t.min[1], leaf[high-1].center);
-                t.max[1] = V3Max(t.max[1], leaf[high-1].center);
-                high -= 1;
-            }
-        }
-
-        t.count[0] = low - range->low;
-        t.count[1] = range->high - low;
-        if (t.count[0] == 0 || t.count[1] == 0)
-        {
-            t.count[0] = (range->high - range->low) / 2;
-            t.count[1] = range->high - range->low - t.count[0];
-            ds_RebuildLeafSetMinMax(&t.min[0], &t.max[0], leaf + range->low, t.count[0]);
-            ds_RebuildLeafSetMinMax(&t.min[1], &t.max[1], leaf + range->low + t.count[0], t.count[1]);
-        }
- 
-        const u32 parent = range->internal_index;
-        const u32 base[2] =
-        {
-            range->low,
-            range->low + t.count[0],
-        };
-
-        u32 axis[2];
-        f32 pivot[2];
-        ds_RebuildAxisPivot(axis, pivot, t.min, t.max);
-
-        for (u32 s = 0; s < 2; ++s)
-        {
-            if (t.count[s] <= 1)
-            {
-                leaves_completed += 1;
-                const u32 index = leaf[base[s]].index;
-                bvh->pool.buf[parent].bt_child[s] = index;
-                bvh->pool.buf[index].bt_parent = BT_LEAF_MASK | parent;
-            }
-            else
-            {
-                const u32 next = AtomicFetchAddRlx32(&phase->a_internal_next, 1);
-                const u32 index = phase->internal_buf[next];
-                ds_Assert(next < phase->internal_count);
-                bvh->pool.buf[parent].bt_child[s] = index;
-                bvh->pool.buf[index].bt_parent = parent;
-                if (t.count[s] <= phase->small_leaf_limit || work_count == 0)
-                {
-                    range_buf[ work_count++ ] = ds_RebuildRangeInit(index, base[s], t.count[s], axis[s], pivot[s]);
-                }
-                else
-                {
-                    struct ds_RebuildRange new_range = ds_RebuildRangeInit(index, base[s], t.count[s], axis[s], pivot[s]);
-                    jobs_pushed += ds_RebuildJobPush(phase, &new_range);
-                }
-            }
-        }
-    }
-
-    AtomicFetchAddRlx32(&phase->a_leaves_completed, leaves_completed);
-
-    ArenaPopScratch();
-
-    ProfZoneEnd;
-
-    return jobs_pushed;
-}
-
-u32 ds_DeprecatedRebuildJobPhaseDispatch(const ds_JobId job_id)
-{
-    const u32 job_index = ds_JobIdIndex(job_id);
-
-    u32 jobs_pushed = 0;
-    switch (ds_JobIdTag(job_id))
-    {
-        case DEPRECATED_REBUILD_JOB_SETUP:
-        {
-            jobs_pushed = ds_RebuildJobSetup(job_index);
-        } break;
-
-        case DEPRECATED_REBUILD_JOB_RANGE:
-        {
-            jobs_pushed = ds_RebuildJobRange(job_index);
-        } break;
-
-        default:
-        { 
-            ds_AssertString(0, "Unreachable");
-        } break;
-    }
-
-    return U32_MAX + jobs_pushed;
-}
-
 u32 ds_RemovalJobPhaseDispatch(const ds_JobId job_id)
 {
     ProfZone;
@@ -1755,189 +1370,49 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
 
     {
         struct ds_ParallelFor *pf = solver_phase->pf_orientation.parallel_for + 0;
-        /* the rebuild decision counts the dynamic proxies only: the kinematic tree is never rebuilt */
-        f32 dirty_count = 0; 
-        f32 reinsert_count = 0;
-        u32 kinematic_count = 0;
+        u32 dirty_count = 0;
         for (u32 ri = 0; ri < pf->range_count; ++ri)
         {
-            const struct ds_ProxyRange *range = solver_phase->proxy_range + ri;
-            dirty_count += range->count - range->kinematic_count;
-            reinsert_count += range->reinsert_count;
-            kinematic_count += range->kinematic_count;
+            dirty_count += solver_phase->proxy_range[ri].count;
         }
 
-        ds_Assert(dirty_count >= reinsert_count);
-        if (dirty_count || kinematic_count)
+        pipeline->runtime.profile->ns_rebuildphase_start = ds_TimeNs();
         {
-            pipeline->runtime.profile->ns_rebuildphase_start = ds_TimeNs();
-
-            const u32 rebuild = !(dirty_count <= 1 || reinsert_count / dirty_count < g_numerics_config->dbvh_reinsert_threshold);
-            if (!rebuild)
+            ProfZoneNamed("BVH Reinsert");
+            for (u32 ri = 0; ri < pf->range_count; ++ri)
             {
-                ProfZoneNamed("DBVH Update");
-                for (u32 ri = 0; ri < pf->range_count; ++ri)
+                const struct ds_ProxyRange *range = solver_phase->proxy_range + ri;
+                for (u32 pi = 0; pi < range->count; ++pi)
                 {
-                    const struct ds_ProxyRange *range = solver_phase->proxy_range + ri;
-                    for (u32 pi = 0; pi < range->count; ++pi)
-                    {
-                        const struct ds_ProxyDirty *dirty = range->proxy + pi;
-                        ds_BitSetSet(&pipeline->shape_dirty_set, dirty->shape, 1);
-                        if (dirty->reinsert)
-                        {
-                            ProfZoneNamed("Reinsert");
-                            struct ds_Shape *shape = pipeline->shape_pool.buf + dirty->shape;
-                            struct BVHOld *bvh = pipeline->bvh + ds_ShapeMotion(shape);
-                    	    DBVHOldRemove(bvh, shape->proxy);
-                    	    shape->proxy = DBVHOldInsert(bvh, shape->body, dirty->shape, shape->pool_flags, &dirty->bbox);
-                            ProfZoneEnd;
-                        }
-                    }
+                    const struct ds_ProxyDirty *dirty = range->proxy + pi;
+                    const struct ds_Shape *shape = pipeline->shape_pool.buf + dirty->shape;
+                    ds_BitSetSet(&pipeline->shape_dirty_set, dirty->shape, 1);
+                    DBVHReinsertGreedy(pipeline->bvh + ds_ShapeMotion(shape), shape->proxy, &dirty->bbox);
                 }
-                ProfZoneEnd;
             }
-            else
-            {       
-                /* 
-                 * the rebuild sets every dynamic leaf. Kinematic proxies must still be
-                 * dirtied and possibly reset. 
-                 */
-                for (u32 ri = 0; ri < pf->range_count; ++ri)
-                {
-                    const struct ds_ProxyRange *range = solver_phase->proxy_range + ri;
-                    if (range->kinematic_count == 0)
-                    {
-                        continue;
-                    }
+            ProfZoneEnd;
+        }
 
-                    for (u32 pi = 0; pi < range->count; ++pi)
-                    {
-                        const struct ds_ProxyDirty *dirty = range->proxy + pi;
-                        struct ds_Shape *shape = pipeline->shape_pool.buf + dirty->shape;
-                        if (ds_ShapeDynamicCheck(shape))
-                        {
-                            continue;
-                        }
+        /* the dynamic tree's walk is back at the root: the top is rebuilt, alone in its tick, and the next tick starts a new round */
+        struct BVH *dbvh = pipeline->bvh + DS_MOTION_DYNAMIC;
+        if (pipeline->dbvh_walk.depth == 0 && pipeline->dbvh_walk.next == BVH_UP)
+        {
+            ArenaPushRecord(pipeline->runtime.mem_tick);
+            ds_Array(u32) line;
+            ds_Array(u32) free;
+            DBVHSubtreeLine(pipeline->runtime.mem_tick, &line, &free, dbvh, g_config->dynamics_top_rebuild_limit);
+            DBVHTopRebuild(pipeline->runtime.mem_tick, dbvh, line, free);
+            ArenaPopRecord(pipeline->runtime.mem_tick);
+            pipeline->dbvh_walk = (struct BVHWalk) { 0 };
+        }
+        else
+        {
+            RebuildSubtrees(pipeline, dbvh, &pipeline->dbvh_walk, g_config->dynamics_subtree_limit, g_config->dynamics_leaf_rebuild_budget);
+        }
+        pipeline->runtime.profile->ns_rebuildphase_end = ds_TimeNs();
 
-                        ds_BitSetSet(&pipeline->shape_dirty_set, dirty->shape, 1);
-                        if (dirty->reinsert)
-                        {
-                            struct BVHOld *bvh = pipeline->bvh + DS_MOTION_KINEMATIC;
-                            DBVHOldRemove(bvh, shape->proxy);
-                            shape->proxy = DBVHOldInsert(bvh, shape->body, dirty->shape, shape->pool_flags, &dirty->bbox);
-                        }
-                    }
-                }
-
-                struct ds_DeprecatedRebuildJobPhase *deprecated_rebuild_phase = pipeline->runtime.deprecated_rebuild_phase;
-                {
-                	ProfZoneNamed("JobPhase(DeprecatedRebuild)");
-
-                    ArenaPushRecord(pipeline->runtime.mem_tick);
-
-                    ds_JobPhaseBegin(&deprecated_rebuild_phase->phase);
-
-                    deprecated_rebuild_phase->pf_proxy_update = ds_ParallelForChainAlloc(pipeline->runtime.mem_tick, 1); 
-                    {
-                        ProfZoneNamed("LeafArray Ordering");
-
-                        const struct ds_BitSet *leaf_usage = &pipeline->bvh[DS_MOTION_DYNAMIC].leaf_set;
-                        deprecated_rebuild_phase->leaf_count = BTLeafCount(pipeline->bvh[DS_MOTION_DYNAMIC].bt);
-                        deprecated_rebuild_phase->leaf_buf = ArenaPushAligned(pipeline->runtime.mem_tick, deprecated_rebuild_phase->leaf_count*sizeof(struct ds_RebuildLeaf), DS_CACHE_LINE);
-
-                        u32 li = 0;
-                        for (u32 block = 0; block < leaf_usage->block_count; ++block)
-                        {
-                            struct ds_BitBlock it = ds_BitBlockInit(leaf_usage->bits[block], block);
-                            while (ds_BitBlockHasNext(&it))
-                            {
-                                deprecated_rebuild_phase->leaf_buf[li++].index = (u32) ds_BitBlockNext(&it);
-                            }
-                        }
-
-                        ProfZoneEnd;
-                    }
-
-                    {
-                        ProfZoneNamed("InternalArray Setup");
-
-                        const struct ds_BitSet *internal_usage = &pipeline->bvh[DS_MOTION_DYNAMIC].internal_set;
-                        deprecated_rebuild_phase->internal_count = pipeline->bvh[DS_MOTION_DYNAMIC].bt.count - deprecated_rebuild_phase->leaf_count;
-                        deprecated_rebuild_phase->internal_buf = ArenaPushAligned(pipeline->runtime.mem_tick, deprecated_rebuild_phase->internal_count*sizeof(u32), DS_CACHE_LINE);
-
-                        u32 ii = 0;
-                        for (u32 block = 0; block < internal_usage->block_count; ++block)
-                        {
-                            struct ds_BitBlock it = ds_BitBlockInit(internal_usage->bits[block], block);
-                            while (ds_BitBlockHasNext(&it))
-                            {
-                                deprecated_rebuild_phase->internal_buf[ii++] = (u32) ds_BitBlockNext(&it);
-                            }
-                        }
-
-                        ProfZoneEnd;
-                    }
-
-                    //TODO: this range size and limit are non-tested values (for performance)
-                    deprecated_rebuild_phase->leaf_block_size = 8;
-                    ds_ParallelForInit(deprecated_rebuild_phase->pf_proxy_update.parallel_for, deprecated_rebuild_phase->leaf_count, deprecated_rebuild_phase->leaf_block_size);
-
-                    deprecated_rebuild_phase->small_leaf_limit = 256;
-                    deprecated_rebuild_phase->pipeline = pipeline;
-                    deprecated_rebuild_phase->setup_job_length = g_scheduler->worker_count;
-                    deprecated_rebuild_phase->setup_job = ArenaPushAlignedZero(pipeline->runtime.mem_tick, deprecated_rebuild_phase->setup_job_length*sizeof(struct ds_RebuildJob), DS_CACHE_LINE);
-                    AtomicStoreRlx32(&deprecated_rebuild_phase->a_setup_completed, 0);
-                    AtomicStoreRlx32(&deprecated_rebuild_phase->a_leaves_completed, 0);
-                    AtomicStoreRlx32(&deprecated_rebuild_phase->a_internal_next, 0);
-                    AtomicStoreRlx32(&deprecated_rebuild_phase->a_range_seed_count, 0);
-
-                    deprecated_rebuild_phase->setup_compute = ArenaPushAligned(pipeline->runtime.mem_tick, deprecated_rebuild_phase->setup_job_length*sizeof(struct ds_RebuildThreadCompute), DS_CACHE_LINE);
-                    for (u32 i = 0; i < deprecated_rebuild_phase->setup_job_length; ++i)
-                    {
-                        AtomicStoreRlx32(&deprecated_rebuild_phase->setup_job[i].a_range_ready, 0);
-                        ds_RebuildThreadComputeInit(deprecated_rebuild_phase->setup_compute + i);
-                    }
-
-                    struct memArray range_arr = ArenaPushAlignedAll(pipeline->runtime.mem_tick, sizeof(struct ds_RebuildJob), DS_CACHE_LINE);
-                    deprecated_rebuild_phase->range_job = range_arr.addr;
-                    deprecated_rebuild_phase->range_job_length = (u32) range_arr.len;
-
-                    ds_JobPhaseReserve(&deprecated_rebuild_phase->phase, DEPRECATED_REBUILD_JOB_SETUP, deprecated_rebuild_phase->setup_job_length);
-
-                    for (u32 i = 0; i < deprecated_rebuild_phase->setup_job_length; ++i)
-                    {
-                        ds_WSDequePushBottom(g_scheduler->seed_deque, ds_JobIdInit(DEPRECATED_REBUILD_JOB_SETUP, i));
-                    }
-
-                    AtomicStoreRlx32(&g_scheduler->a_seeds_remaining, deprecated_rebuild_phase->setup_job_length);
-                    ds_JobPhaseAddFetchRemaining(&deprecated_rebuild_phase->phase, deprecated_rebuild_phase->setup_job_length);
-                    ds_WSDequePublish(g_scheduler->seed_deque);
-                    for (u32 i = 1; i < g_scheduler->worker_count; ++i)
-                    {
-                        SemaphorePost(&g_scheduler->jobs_are_available);
-                    }
-
-	                ds_MasterRunAvailableJobs();
-                    
-                    ds_JobPhaseEnd();
-
-                    /* 
-                     * Note: We can essentially make this cost-free by extending RebuildPhase to also
-                     * have threads doing thin range work derive the root-box withing that thin range.
-                     * The master thread would then gather all thin boxes + necessary leaves and from
-                     * there propagate bounding boxes up to the root. However, the serial propagation 
-                     * is quite cheap so we skip the parallelization work for now.
-                     */
-                    BVHPropagateBoundingBoxesFromLeaves(&pipeline->bvh[DS_MOTION_DYNAMIC]);
-
-                    ArenaPopRecord(pipeline->runtime.mem_tick);
-
-                    ProfZoneEnd;
-                }
-            } 
-
-            pipeline->runtime.profile->ns_rebuildphase_end = ds_TimeNs();
-
+        if (dirty_count)
+        {
             pipeline->runtime.profile->ns_removalphase_start = ds_TimeNs();
 
             struct ds_RemovalJobPhase *removal_phase = pipeline->runtime.removal_phase;
@@ -1998,144 +1473,8 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
                 ProfZoneEnd;
             } 
 
-            if (rebuild)
-            {
-                const struct ds_BitSet *usage = &pipeline->shape_dynamic_usage_set;
-                for (u64 block = 0; block < usage->block_count; ++block)
-                {
-                    pipeline->shape_dirty_set.bits[block] = usage->bits[block];
-                }
-            }
-
             pipeline->runtime.profile->ns_removalphase_end = ds_TimeNs();
         }
-    }
-        
-    /* DBVH3 and DBVH beside the dynamic tree: re-insert the shapes that left their leaf, sweep, and measure the trees */
-    {
-        const struct ds_SolverSet *awake = pipeline->solver_set_pool.buf + SOLVER_SET_ACTIVE;
-        struct ds_DynamicsProfile *profile = pipeline->runtime.profile;
-        struct DBVH3 *dbvh3 = &pipeline->dbvh3;
-
-        ArenaPushRecord(pipeline->runtime.mem_tick);
-        struct memArray arr = ArenaPushAlignedAll(pipeline->runtime.mem_tick, sizeof(struct ds_ProxyDirty), 8);
-        struct ds_ProxyDirty *dirty = arr.addr;
-        u32 dirty_count = 0;
-        const struct ds_Shape *shape = NULL;
-        for (u32 i = 0; i < awake->body_sim_pool.count; ++i)
-        {
-            const struct ds_Body *body = pipeline->body_pool.buf + awake->body_sim_pool.buf[i].body;
-            if (!ds_BodyDynamicCheck(body))
-            {
-                continue;
-            }
-
-            for (u32 j = body->shape_list.first; (i32) j != DLL_SENTINEL; j = shape->body_shape.next)
-            {
-                shape = pipeline->shape_pool.buf + j;
-                struct aabb bbox = ds_ShapeWorldBbox(pipeline, shape);
-                bbox.min = V3AddConstant(bbox.min, -g_solver_config->speculative_distance);
-                bbox.max = V3AddConstant(bbox.max, g_solver_config->speculative_distance);
-                if (AabbContains(&dbvh3->leaf.buf[shape->proxy_dbvh3].bbox, &bbox))
-                {
-                    continue;
-                }
-
-                if (dirty_count == arr.len)
-                {
-                    Log(T_SYSTEM, S_FATAL, "Out of memory in %s\n", __func__);
-                    FatalCleanupAndExit();
-                }
-
-                dirty[dirty_count] = (struct ds_ProxyDirty)
-                {
-                    .bbox =
-                    {
-                        .min = V3AddConstant(bbox.min, -shape->margin),
-                        .max = V3AddConstant(bbox.max, shape->margin),
-                    },
-                    .shape = j,
-                };
-                dirty_count += 1;
-            }
-        }
-
-        const u64 ns_reinsert_start = ds_TimeNs();
-        {
-            ProfZoneNamed("DBVH3 Reinsert");
-            for (u32 i = 0; i < dirty_count; ++i)
-            {
-                DBVH3Reinsert(dbvh3, pipeline->shape_pool.buf[dirty[i].shape].proxy_dbvh3, &dirty[i].bbox);
-            }
-            ProfZoneEnd;
-        }
-
-        {
-            ProfZoneNamed("DBVH Reinsert");
-            for (u32 i = 0; i < dirty_count; ++i)
-            {
-                DBVHReinsertGreedy(&pipeline->dbvh_wide, pipeline->shape_pool.buf[dirty[i].shape].proxy_dbvh_wide, &dirty[i].bbox);
-            }
-            ProfZoneEnd;
-        }
-
-        const u64 ns_partial_start = ds_TimeNs();
-        /* a re-insert buys 4 nodes of the rebuild sweep, paid 1024 at a time; unpaid nodes carry over, up to about one sweep */
-        pipeline->dbvh3_sweep_debt = U32Min(pipeline->dbvh3_sweep_debt + 4*dirty_count, 8*dbvh3->node.count);
-        if (pipeline->dbvh3_sweep_debt >= 1024)
-        {
-            ProfZoneNamed("DBVH3 Partial3");
-            pipeline->dbvh3_sweep_debt -= 1024;
-            DBVH3RebuildPartial3(dbvh3, dbvh3->rebuild_window_size, 1024);
-            ProfZoneEnd;
-        }
-        const u64 ns_partial_end = ds_TimeNs();
-        ArenaPopRecord(pipeline->runtime.mem_tick);
-
-        /* the walk is back at the root: the top is rebuilt, alone in its tick, and the next tick starts a new round */
-        if (pipeline->dbvh_wide_walk.depth == 0 && pipeline->dbvh_wide_walk.next == BVH_UP)
-        {
-            ArenaPushRecord(pipeline->runtime.mem_tick);
-            ds_Array(u32) line;
-            ds_Array(u32) free;
-            DBVHSubtreeLine(pipeline->runtime.mem_tick, &line, &free, &pipeline->dbvh_wide, g_config->dynamics_top_rebuild_limit);
-            DBVHTopRebuild(pipeline->runtime.mem_tick, &pipeline->dbvh_wide, line, free);
-            ArenaPopRecord(pipeline->runtime.mem_tick);
-            pipeline->dbvh_wide_walk = (struct BVHWalk) { 0 };
-        }
-        else
-        {
-            RebuildSubtrees(pipeline, &pipeline->dbvh_wide, &pipeline->dbvh_wide_walk, g_config->dynamics_subtree_limit, g_config->dynamics_leaf_rebuild_budget);
-        }
-
-        /* a tree's area: the boxes of its internal nodes, summed */
-        const struct BVHOld *dbvh = pipeline->bvh + DS_MOTION_DYNAMIC;
-        f32 dbvh_area = 0.0f;
-        for (u32 i = 0; i < dbvh->pool.count_max; ++i)
-        {
-            const struct BVHOldNode *node = dbvh->pool.buf + i;
-            if (ds_PoolSlotAllocated(node) && !BTLeafCheck(node))
-            {
-                const v3 hw = V3Scale(V3Sub(node->bbox.max, node->bbox.min), 0.5f);
-                dbvh_area += hw.x*(hw.y + hw.z) + hw.y*hw.z;
-            }
-        }
-
-        f32 dbvh3_area = 0.0f;
-        for (u32 i = 0; i < dbvh3->node.count; ++i)
-        {
-            const struct DBVH3Node *node = dbvh3->node.buf + i;
-            const v3 hw = V3Scale(V3Sub(node->bbox.max, node->bbox.min), 0.5f);
-            dbvh3_area += hw.x*(hw.y + hw.z) + hw.y*hw.z;
-        }
-
-        profile->ns_dbvh3_reinsert_duration = ns_partial_start - ns_reinsert_start;
-        profile->ns_dbvh3_partial_duration = ns_partial_end - ns_partial_start;
-        profile->dbvh3_reinsert_count = dirty_count;
-        profile->dbvh_area = dbvh_area;
-        profile->dbvh3_area = dbvh3_area;
-
-        fprintf(stderr, "dbvh: %f\t dbhv3: %f\t New/Old: %f\n", dbvh_area, dbvh3_area, dbvh3_area / dbvh_area);
     }
 
     struct ds_SolverSet *active = pipeline->solver_set_pool.buf + SOLVER_SET_ACTIVE;
@@ -2360,10 +1699,6 @@ void ds_DynamicsProfilePrint(FILE *file, const struct ds_DynamicsProfile *p)
     fprintf(file, " Solverphase: %fms (%f%%)\n", ms_solverphase_duration, ms_solverphase_perc);
     fprintf(file, "Rebuildphase: %fms (%f%%)\n", ms_rebuildphase_duration, ms_rebuildphase_perc);
     fprintf(file, "Removalphase: %fms (%f%%)\n", ms_removalphase_duration, ms_removalphase_perc);
-    fprintf(file, "   DBVH area: %f\n", p->dbvh_area);
-    fprintf(file, "  DBVH3 area: %f\n", p->dbvh3_area);
-    fprintf(file, "DBVH3 insert: %fms (%u re-inserts)\n", (f32) p->ns_dbvh3_reinsert_duration / NSEC_PER_MSEC, p->dbvh3_reinsert_count);
-    fprintf(file, " DBVH3 sweep: %fms\n", (f32) p->ns_dbvh3_partial_duration / NSEC_PER_MSEC);
 }
 
 
@@ -2445,7 +1780,7 @@ u32f32 ds_DynamicsRayCastParameter(const struct ds_Dynamics *pipeline, const str
     u32f32 hit = u32f32_inline(U32_MAX, F32_INFINITY);
     for (u32 b = 0; b < 3; ++b)
     {
-        struct BVHOldCastInfo info = BVHOldRayCastInit(tmp, pipeline->bvh + b, &ray_bvh);
+        struct BVHCastInfo info = BVHRayCastInit(tmp, pipeline->bvh + b, &ray_bvh);
         info.hit = hit;
         while (info.hit_queue.count)
         {
@@ -2455,14 +1790,15 @@ u32f32 ds_DynamicsRayCastParameter(const struct ds_Dynamics *pipeline, const str
                 break;
             }
 
-            if (BTLeafCheck(info.node + tuple.u))
+            if (tuple.u & BVH_LEAF)
             {
-                if (info.node[tuple.u].pool_flags & filter)
+                const struct BVHLeaf *leaf = info.bvh->leaf.buf + (tuple.u & ~BVH_LEAF);
+                if (leaf->category & filter)
                 {
                     continue;
                 }
 
-                const u32 si = info.node[tuple.u].bt_child[0];
+                const u32 si = leaf->shape;
                 const struct ds_Shape *shape = pipeline->shape_pool.buf + si;
                 const f32 t = ds_ShapeRayCastParameter(pipeline, shape, ray);
                 if (t < info.hit.f)
@@ -2472,7 +1808,7 @@ u32f32 ds_DynamicsRayCastParameter(const struct ds_Dynamics *pipeline, const str
             }
             else
             {
-                BVHOldCastTestAndPushChildren(&info, tuple);
+                BVHCastTestAndPushChildren(&info, tuple);
             }
         }
 
@@ -2499,7 +1835,7 @@ void ds_DynamicsPrintUsage(const struct ds_Dynamics *pipeline)
     fprintf(stderr, "Physics:\n");
     fprintf(stderr, "\tbodies:                      %u\n", pipeline->body_pool.count);
     fprintf(stderr, "\tshapes:                      %u\n", pipeline->shape_pool.count);
-    fprintf(stderr, "\tdynamic_bvh nodes:           %u\n", pipeline->bvh[DS_MOTION_DYNAMIC].pool.count);
+    fprintf(stderr, "\tdynamic_bvh leaves:          %u\n", pipeline->bvh[DS_MOTION_DYNAMIC].leaf.count);
     fprintf(stderr, "\tevents:                      %u\n", pipeline->event_pool.count);
     fprintf(stderr, "\tislands:                     %u\n", pipeline->island_pool.count);
     fprintf(stderr, "\tcontacts:                    %u\n", pipeline->contact_pool.count);

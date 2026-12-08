@@ -242,8 +242,8 @@ u32 ds_ContactCheckBVHOverlap(const struct ds_Dynamics *pipeline, const u32 cont
     
     const struct aabb *bbox[2] =
     {
-        &pipeline->bvh[ ds_ShapeMotion(shape[0]) ].pool.buf[ shape[0]->proxy ].bbox,
-        &pipeline->bvh[ ds_ShapeMotion(shape[1]) ].pool.buf[ shape[1]->proxy ].bbox,
+        &pipeline->bvh[ ds_ShapeMotion(shape[0]) ].leaf.buf[ shape[0]->proxy ].bbox,
+        &pipeline->bvh[ ds_ShapeMotion(shape[1]) ].leaf.buf[ shape[1]->proxy ].bbox,
     };
     
     return AabbTest(bbox[0], bbox[1]);

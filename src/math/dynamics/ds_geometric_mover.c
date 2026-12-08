@@ -205,7 +205,7 @@ static ds_Array(ds_GeometricMoverPlane) ds_GeometricMoverPlanes(struct ds_Geomet
     ds_Array(ds_GeometricMoverPlane) planes = { .buf = buf, .length = 0, .base = U32_MAX };
     for (u32 b = 0; b < 3; ++b)
     {
-        const ds_Array(u32) query = BVHOldQuery(tmp, dynamics->bvh + b, &bbox, 0);
+        const ds_Array(u32) query = BVHQuery(tmp, dynamics->bvh + b, &bbox, 0, 0);
         for (u32 i = 0; i < query.length; ++i)
         {
             const struct ds_Shape *shape = dynamics->shape_pool.buf + query.buf[i];
@@ -462,7 +462,7 @@ static f32 ds_GeometricMoverCast(const struct ds_Dynamics *dynamics, const struc
     u32f32 hit = u32f32_inline(U32_MAX, 1.0f);
     for (u32 b = 0; b < 3; ++b)
     {
-        struct BVHOldCastInfo info = BVHOldAabbCastInit(tmp, dynamics->bvh + b, &bbox_world, delta);
+        struct BVHCastInfo info = BVHAabbCastInit(tmp, dynamics->bvh + b, &bbox_world, delta);
         info.hit = hit;
         while (info.hit_queue.count)
         {
@@ -472,9 +472,9 @@ static f32 ds_GeometricMoverCast(const struct ds_Dynamics *dynamics, const struc
                 break;
             }
 
-            if (BTLeafCheck(info.node + tuple.u))
+            if (tuple.u & BVH_LEAF)
             {
-                const u32 si = info.node[tuple.u].bt_child[0];
+                const u32 si = info.bvh->leaf.buf[tuple.u & ~BVH_LEAF].shape;
                 const struct ds_Shape *shape = dynamics->shape_pool.buf + si;
                 const struct c_Shape *c_shape = c_ShapeDBShape(dynamics->external->cshape_db, shape->cshape_handle);
                 ds_TransformWorld t_world;
@@ -512,7 +512,7 @@ static f32 ds_GeometricMoverCast(const struct ds_Dynamics *dynamics, const struc
             }
             else
             {
-                BVHOldCastTestAndPushChildren(&info, tuple);
+                BVHCastTestAndPushChildren(&info, tuple);
             }
         }
 

@@ -131,62 +131,81 @@ end:
 	return mesh;
 }
 
-static struct r_Mesh *BVHMesh(struct arena *mem, const struct BVHOld *bvh, const v3f64 position, const q rotation, const v3f64 origin, const v4 color)
+/* the tree's boxes as lines: a box per used slot, so every leaf and every node but the root; NULL for an empty tree */
+static struct r_Mesh *BVHMesh(struct arena *mem, const struct BVH *bvh, const v3f64 position, const q rotation, const v3f64 origin, const v4 color)
 {
+	if (bvh->leaf.count == 0)
+	{
+		return NULL;
+	}
+
 	const m3 rot = M3QUnit(rotation);
 
+	/* a node other than the root holds two children or more: at most 2*leaf.count boxes */
 	ArenaPushRecord(mem);
-	const u32 vertex_count = 3*8*bvh->pool.count;
- 	struct r_Mesh *mesh = NULL;
-	struct r_Mesh *tmp = ArenaPush(mem, sizeof(struct r_Mesh));
-	u8 *vertex_data = ArenaPush(mem, vertex_count * L_COLOR_STRIDE);
-	if (!tmp || !vertex_data) 
+	const u32 vertex_max = 3*8*2*bvh->leaf.count;
+	struct r_Mesh *mesh = ArenaPush(mem, sizeof(struct r_Mesh));
+	u8 *vertex_data = ArenaPush(mem, vertex_max * L_COLOR_STRIDE);
+	if (!mesh || !vertex_data) 
 	{ 
-		Log(T_RENDERER, S_ERROR, "bvh: %u vertices do not fit the renderer's frame arena, drawn as the stub box", vertex_count);
-		mesh = &g_r_core->mesh_stub_color;
-		goto end;
+		Log(T_RENDERER, S_ERROR, "bvh: %u vertices do not fit the renderer's frame arena, drawn as the stub box", vertex_max);
+		ArenaPopRecord(mem);
+		return &g_r_core->mesh_stub_color;
 	}
 	ArenaRemoveRecord(mem);
 
-	mesh = tmp;
 	mesh->index_count = 0;
 	mesh->index_max_used = 0;
 	mesh->index_data = NULL;
-	mesh->vertex_count = vertex_count; 
+	mesh->vertex_count = 0; 
 	mesh->vertex_data = vertex_data;
 	mesh->local_stride = L_COLOR_STRIDE;
 
-	ArenaPushRecord(mem);
-	struct memArray arr = ArenaPushAlignedAll(mem, sizeof(u32), 4); 
-	u32 *stack = arr.addr;
-	u32 sc = 1;
-    stack[0] = bvh->bt.root;
-
-	const struct BVHOldNode *nodes = bvh->pool.buf;
-	u64 mem_left = vertex_count*L_COLOR_STRIDE;
-	while (sc--)
+	const struct BVHNode *nodes = bvh->node.buf;
+	u64 mem_left = vertex_max*L_COLOR_STRIDE;
+	u32 at = BVH_ROOT;
+	u32 slot = 0;
+	for (;;)
 	{
-	    u32 i = stack[sc];
-		const u64 bytes_written = AabbTransformPushLinesBuffered(vertex_data, mem_left, &nodes[i].bbox, rot, color);
+		const struct BVHNode *node = nodes + at;
+		if (slot == 4)
+		{
+			if (at == BVH_ROOT)
+			{
+				break;
+			}
 
-        ds_Assert(bytes_written == 24*L_COLOR_STRIDE);
+			slot = ((node->flags & BVH_PARENT_SLOT_MASK) >> BVH_PARENT_SLOT_SHIFT) + 1;
+			at = node->parent;
+			continue;
+		}
+
+		const u32 child = node->child[slot];
+		if (child == U32_MAX)
+		{
+			slot += 1;
+			continue;
+		}
+
+		const struct aabb box = AABBWideGet(&node->box, slot);
+		const u64 bytes_written = AabbTransformPushLinesBuffered(vertex_data, mem_left, &box, rot, color);
+		ds_Assert(bytes_written == 24*L_COLOR_STRIDE);
 		vertex_data += bytes_written;
 		mem_left -= bytes_written;
+		mesh->vertex_count += 24;
 
-		if (!BTLeafCheck(nodes + i))
+		if (child & BVH_LEAF)
 		{
-			if (sc+2 > arr.len)
-			{
-				goto end;	
-			}
-			stack[sc++] = nodes[i].bt_child[0];
-			stack[sc++] = nodes[i].bt_child[1];
+			slot += 1;
+		}
+		else
+		{
+			at = child;
+			slot = 0;
 		}
 	}
-	ColorVerticesToView(mesh->vertex_data, (mesh->vertex_count*L_COLOR_STRIDE - mem_left) / L_COLOR_STRIDE, position, origin);
-	ds_Assert(mem_left == 0);
-end:
-	ArenaPopRecord(mem);
+	ColorVerticesToView(mesh->vertex_data, mesh->vertex_count, position, origin);
+
 	return mesh;
 }
 
@@ -645,7 +664,7 @@ static void r_EditorDraw(const struct led *led)
 
 	/* the proxy trees, in world space: rebuilt every frame */
 	const struct ds_DynamicsDrawConfig *draw_config = &led->physics->runtime.draw_config;
-	const struct BVHOld *tree[3] =
+	const struct BVH *tree[3] =
 	{
 		&led->physics->bvh[DS_MOTION_DYNAMIC],
 		&led->physics->bvh[DS_MOTION_STATIC],

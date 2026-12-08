@@ -3408,14 +3408,14 @@ static u32 SensorFilterTestRun(void)
     const ds_ShapeId big = ds_ShapeAdd(&pipeline, &prefab, &t_identity, big_body, 41);
 
     const struct ds_Shape *big_shape = ds_ShapeLookup(&pipeline, big).address;
-    const struct aabb box = pipeline.bvh[DS_MOTION_STATIC].pool.buf[big_shape->proxy].bbox;
+    const struct aabb box = pipeline.bvh[DS_MOTION_STATIC].leaf.buf[big_shape->proxy].bbox;
     const u32 filter[3] = { 0, DS_SHAPE_SENSOR, DS_SHAPE_SENSOR | DS_SHAPE_SENSOR_UNDETECTABLE };
     for (u32 m = 0; m < 3; ++m)
     {
         for (u32 f = 0; f < 3; ++f)
         {
             ArenaPushRecord(&mem);
-            const ds_Array(u32) hits = BVHOldQuery(&mem, pipeline.bvh + motion[m], &box, filter[f]);
+            const ds_Array(u32) hits = BVHQuery(&mem, pipeline.bvh + motion[m], &box, filter[f], 0);
             u32 ok = hits.length == SensorFilterTestExpected(&pipeline, motion[m], filter[f]);
             for (u32 h = 0; ok && h < hits.length; ++h)
             {
@@ -3678,7 +3678,7 @@ static u32 SensorElevatorTestRun(void)
         struct aabb limit = ds_ShapeWorldBbox(&pipeline, part);
         limit.min = V3AddConstant(limit.min, -padding);
         limit.max = V3AddConstant(limit.max, padding);
-        const struct aabb *proxy = &pipeline.bvh[DS_MOTION_KINEMATIC].pool.buf[part->proxy].bbox;
+        const struct aabb *proxy = &pipeline.bvh[DS_MOTION_KINEMATIC].leaf.buf[part->proxy].bbox;
         if (!AabbContains(&limit, proxy))
         {
             const f32 tall = proxy->max.y - proxy->min.y;
@@ -8615,7 +8615,7 @@ static struct test_Output DynamicsNumericsConfigTest(struct test_Environment *en
     struct ds_NumericsConfig config = ds_NumericsConfigDefault();
     ds_NumericsConfigPush(&config);
     TEST_NOT_ZERO(g_numerics_config == &config);
-    TEST_NOT_ZERO(config.dbvh_reinsert_threshold == 0.25f && config.gjk_max_iterations >= 1);
+    TEST_NOT_ZERO(config.gjk_max_iterations >= 1);
     TEST_NOT_ZERO(F32Abs(config.capsule_parallel_tan_sq - 0.00249579f) < 1e-6f);
     TEST_NOT_ZERO(F32Abs(config.face_parallel_cos - 0.99800475f) < 1e-6f);
     TEST_NOT_ZERO(F32Abs(config.edge_parallel_sin_sq - 7.6152422e-5f) < 1e-8f);
@@ -10414,7 +10414,7 @@ static struct test_Output DynamicsProxyTreeRoundTest(struct test_Environment *en
     struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
     ds_DynamicsConfigPush(&pipeline);
 
-    const struct BVHWalk *walk = &pipeline.dbvh_wide_walk;
+    const struct BVHWalk *walk = &pipeline.dbvh_walk;
     u32 ok = 1;
     if (walk->depth != 0 || walk->next != BVH_UP)
     {
@@ -10470,6 +10470,157 @@ static struct test_Output DynamicsProxyTreeRoundTest(struct test_Environment *en
     ArenaFree(&mem);
 
     TEST_TRUE(ok);
+
+    return output;
+}
+
+#define BROADPHASE_TEST_SIDE         4       /* the dynamic boxes: a lattice of SIDE^3 */
+#define BROADPHASE_TEST_SHAPE_MAX    128
+#define BROADPHASE_TEST_TICKS        240
+
+/*
+Every two proxies that overlap have a contact, and no contact outlives its overlap. A static ground with four
+static posts, a lattice of dynamic boxes dropped onto it (each off its lattice point by up to 0.1 m, from a fixed
+integer sequence) and two kinematic boxes driven through the pile; sleeping is off. After each tick, for every
+two shapes of different bodies, one of them dynamic, with their boxes in the trees:
+    1. a contact means the boxes overlap;
+    2. boxes that overlapped after the tick before and overlap now have a contact (a pair that began to overlap
+       in this tick gets its contact in the next one's broadphase).
+The run must have had contacts of a dynamic box with a static, a dynamic and a kinematic shape.
+*/
+static struct test_Output DynamicsBroadphaseCompleteTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 16, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    pipeline.config_pending.solver.sleep_enabled = 0;
+    ds_DynamicsConfigUpdatePending(&pipeline);
+
+    const struct c_Shape ground_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(20.0f, 0.5f, 20.0f)) };
+    const struct c_Shape post_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.25f, 1.0f, 0.25f)) };
+    const struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.25f, 0.25f, 0.25f)) };
+    const u32 ground_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("broad_ground"), &ground_src).index;
+    const u32 post_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("broad_post"), &post_src).index;
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("broad_box"), &box_src).index;
+    struct ds_ShapePrefab prefab =
+    {
+        .cshape = ground_cshape,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    const ds_Transform t_identity = ds_TransformIdentity();
+    u64 id = 1;
+
+    const ds_BodyId ground = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, -0.5f, 0.0f), id);
+    ds_ShapeAdd(&pipeline, &prefab, &t_identity, ground, id);
+    prefab.cshape = post_cshape;
+    for (u32 i = 0; i < 4; ++i)
+    {
+        id += 1;
+        const v3 position = V3((i & 1) ? 1.5f : -1.5f, 1.0f, (i & 2) ? 1.5f : -1.5f);
+        const ds_BodyId post = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, position, id);
+        ds_ShapeAdd(&pipeline, &prefab, &t_identity, post, id);
+    }
+
+    prefab.cshape = box_cshape;
+    u32 sequence = 12345;
+    for (u32 i = 0; i < BROADPHASE_TEST_SIDE*BROADPHASE_TEST_SIDE*BROADPHASE_TEST_SIDE; ++i)
+    {
+        f32 offset[3];
+        for (u32 k = 0; k < 3; ++k)
+        {
+            sequence = sequence*1664525u + 1013904223u;
+            offset[k] = 0.2f*((f32) (sequence >> 16) / 65535.0f - 0.5f);
+        }
+
+        const u32 ix = i % BROADPHASE_TEST_SIDE;
+        const u32 iy = (i / BROADPHASE_TEST_SIDE) % BROADPHASE_TEST_SIDE;
+        const u32 iz = i / (BROADPHASE_TEST_SIDE*BROADPHASE_TEST_SIDE);
+        const v3 position = V3(0.6f*(f32) ix - 0.9f + offset[0], 1.0f + 0.7f*(f32) iy + offset[1], 0.6f*(f32) iz - 0.9f + offset[2]);
+        id += 1;
+        const ds_BodyId box = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, position, id);
+        ds_ShapeAdd(&pipeline, &prefab, &t_identity, box, id);
+    }
+
+    for (u32 i = 0; i < 2; ++i)
+    {
+        const f32 side = (i == 0) ? -1.0f : 1.0f;
+        id += 1;
+        const ds_BodyId kinematic = SensorFetchTestBody(&pipeline, DS_MOTION_KINEMATIC, V3(4.0f*side, 0.3f, 0.4f*side), id);
+        ds_ShapeAdd(&pipeline, &prefab, &t_identity, kinematic, id);
+        ds_BodyVelocitySet(&pipeline, kinematic, V3(-side, 0.0f, 0.0f), V3(0.0f, 0.0f, 0.0f));
+    }
+
+    const u32 shape_count = pipeline.shape_pool.count_max;
+    ds_Assert(shape_count <= BROADPHASE_TEST_SHAPE_MAX);
+    struct aabb box_before[BROADPHASE_TEST_SHAPE_MAX];
+    struct aabb box_now[BROADPHASE_TEST_SHAPE_MAX];
+    u32 partner_contacts[3] = { 0 };    /* [motion]: contacts of a dynamic shape with a shape of that motion, over the run */
+    u32 failures = 0;
+    for (u32 tick = 0; tick < BROADPHASE_TEST_TICKS; ++tick)
+    {
+        ds_DynamicsTick(DynamicsTestTickArena(), &pipeline, NSEC_PER_SEC / 60);
+        ds_PoolFlush(pipeline.event_pool);
+        DLLFlush(pipeline.event_list);
+
+        for (u32 i = 0; i < shape_count; ++i)
+        {
+            const struct ds_Shape *shape = pipeline.shape_pool.buf + i;
+            box_now[i] = pipeline.bvh[ds_ShapeMotion(shape)].leaf.buf[shape->proxy].bbox;
+        }
+
+        for (u32 i = 0; i < shape_count; ++i)
+        {
+            const struct ds_Shape *shape_i = pipeline.shape_pool.buf + i;
+            for (u32 j = i + 1; j < shape_count; ++j)
+            {
+                const struct ds_Shape *shape_j = pipeline.shape_pool.buf + j;
+                const u32 one_dynamic = ds_ShapeMotion(shape_i) == DS_MOTION_DYNAMIC || ds_ShapeMotion(shape_j) == DS_MOTION_DYNAMIC;
+                if (shape_i->body == shape_j->body || !one_dynamic)
+                {
+                    continue;
+                }
+
+                const u32 contact = ds_ContactKeyLookup(&pipeline, ds_ContactKeyCanonical(i, j)).address != NULL;
+                const u32 overlap = AabbTest(box_now + i, box_now + j);
+                const u32 overlap_before = tick > 0 && AabbTest(box_before + i, box_before + j);
+                if (contact)
+                {
+                    const struct ds_Shape *partner = (ds_ShapeMotion(shape_i) == DS_MOTION_DYNAMIC) ? shape_j : shape_i;
+                    partner_contacts[ds_ShapeMotion(partner)] += 1;
+                }
+
+                if ((contact && !overlap) || (overlap && overlap_before && !contact))
+                {
+                    if (failures < 8)
+                    {
+                        fprintf(stderr, "broadphase: tick %u, shapes %u (motion %u) and %u (motion %u): contact %u, overlap %u, overlap the tick before %u\n",
+                            tick, i, ds_ShapeMotion(shape_i), j, ds_ShapeMotion(shape_j), contact, overlap, overlap_before);
+                    }
+
+                    failures += 1;
+                }
+            }
+        }
+
+        memcpy(box_before, box_now, shape_count*sizeof(struct aabb));
+    }
+    fprintf(stdout, "\tbroadphase: %u shapes, %u ticks; contacts of a dynamic shape, summed over the ticks: %u static, %u dynamic, %u kinematic\n",
+        shape_count, BROADPHASE_TEST_TICKS, partner_contacts[DS_MOTION_STATIC], partner_contacts[DS_MOTION_DYNAMIC], partner_contacts[DS_MOTION_KINEMATIC]);
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+
+    TEST_TRUE(failures == 0);
+    TEST_TRUE(partner_contacts[DS_MOTION_STATIC] > 0 && partner_contacts[DS_MOTION_DYNAMIC] > 0 && partner_contacts[DS_MOTION_KINEMATIC] > 0);
 
     return output;
 }
@@ -10552,6 +10703,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsLeaningBoxTest,
     DynamicsTiltedLandingTest,
     DynamicsProxyTreeRoundTest,
+    DynamicsBroadphaseCompleteTest,
 };
 
 struct suite_Correctness m_dynamics_suite =

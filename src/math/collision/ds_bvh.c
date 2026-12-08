@@ -330,7 +330,6 @@ void DBVHReinsertGreedy(struct BVH *bvh, const u32 leaf, const struct aabb *bbox
     DBVHInsertAt(bvh, leaf, at);
 }
 
-/* the traversal of BVHQuery and DBVHQueryOnGreaterBody */
 static ds_ForceInline ds_Array(u32) BVHQueryInternal(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 filter, const i32 group, const u32 body, const struct ds_BitSet *dirty, const u32 filter_on_canonical_body_ordering)
 {
     const struct BVHLeaf *leaves = bvh->leaf.buf;
@@ -1251,6 +1250,175 @@ void BVHValidate(const struct BVH *bvh)
     ds_Assert(at == U32_MAX && leaf_count == bvh->leaf.count && node_count <= node_count_max);
 }
 
+f32 BVHCost(const struct BVH *bvh)
+{
+    const struct BVHNode *nodes = bvh->node.buf;
+    if (nodes[BVH_ROOT].count == 0)
+    {
+        return 0.0f;
+    }
+
+    const struct aabb root_box = AABBWideUnion(&nodes[BVH_ROOT].box);
+    const v3 size = V3Sub(root_box.max, root_box.min);
+    f64 cost = 2.0f*(size.x*(size.y + size.z) + size.y*size.z);
+
+    /* depth first through the links in slot order: the sum's order is the tree's, not the node indices' */
+    u32 at = BVH_ROOT;
+    u32 slot = 0;
+    while (1)
+    {
+        const struct BVHNode *node = nodes + at;
+
+        /* the next child node from slot on; an empty slot holds U32_MAX, which carries BVH_LEAF */
+        while (slot < 4 && (node->child[slot] & BVH_LEAF))
+        {
+            slot += 1;
+        }
+
+        if (slot < 4)
+        {
+            f32 area[4];
+            AABBWideArea(area, &node->box);
+            cost += area[slot];
+            at = node->child[slot];
+            slot = 0;
+        }
+        else if (at != BVH_ROOT)
+        {
+            slot = NodeSlotInParent(node) + 1;
+            at = node->parent;
+        }
+        else
+        {
+            break;
+        }
+    }
+
+    return (f32) cost;
+}
+
+f32 BVHCostRelativeBaseline(struct arena *tmp, const struct BVH *bvh)
+{
+    const u32 count = bvh->leaf.count;
+    if (count == 0)
+    {
+        return 1.0f;
+    }
+
+    ProfZone;
+
+    /* a tree of count leaves holds at most count nodes */
+    ArenaPushRecord(tmp);
+    struct BVH rebuilt = DBVHAlloc(tmp, count, count, bvh->node.shared.magazine.thread_count, NOT_GROWABLE);
+    for (u32 i = 0; i < bvh->leaf.count_max; ++i)
+    {
+        const struct BVHLeaf *leaf = bvh->leaf.buf + i;
+        if (ds_PoolSlotAllocated(leaf))
+        {
+            DBVHInsert(&rebuilt, leaf->body, leaf->shape, leaf->category, leaf->group, &leaf->bbox);
+        }
+    }
+    DBVHSubtreeRebuild(tmp, &rebuilt, BVH_ROOT);
+    const f32 baseline = BVHCost(&rebuilt);
+    BVHFree(&rebuilt);
+    ArenaPopRecord(tmp);
+
+    f32 relative = 1.0f;
+    if (baseline > 0.0f)
+    {
+        relative = BVHCost(bvh) / baseline;
+    }
+
+    ProfZoneEnd;
+
+    return relative;
+}
+
+/* the box's queue key: the entry t into its volume (0 if the origin is inside), F32_INFINITY on a miss */
+static f32 BVHNodeRayCastParameter(const struct rayAabb *ray, const struct aabb *bbox)
+{
+    const intv t = AabbRayCastInterval(ray, bbox);
+    const f32 t_entry = F32Max(t.low, 0.0f);
+    return (t_entry <= t.high)
+        ? t_entry
+        : F32_INFINITY;
+}
+
+struct BVHCastInfo BVHRayCastInit(struct arena *mem, const struct BVH *bvh, const struct ray *ray)
+{
+    struct BVHCastInfo info =
+    {
+        .hit = u32f32_inline(U32_MAX, F32_INFINITY),
+        .ray = RayAabb(ray),
+        .bvh = bvh,
+    };
+
+    if (bvh->leaf.count)
+    {
+        const struct aabb root_box = AABBWideUnion(&bvh->node.buf[BVH_ROOT].box);
+        const f32 root_hit_param = BVHNodeRayCastParameter(&info.ray, &root_box);
+        if (root_hit_param < F32_INFINITY)
+        {
+            info.hit_queue = MQAllocAll(mem);
+            MQPush(&info.hit_queue, BVH_ROOT, root_hit_param);
+        }
+    }
+
+    return info;
+}
+
+struct BVHCastInfo BVHAabbCastInit(struct arena *mem, const struct BVH *bvh, const struct aabb *box, const v3 translation)
+{
+    const struct ray ray = { .origin = V3Zero(), .dir = translation };
+    struct BVHCastInfo info =
+    {
+        .hit = u32f32_inline(U32_MAX, F32_INFINITY),
+        .ray = RayAabb(&ray),
+        .bvh = bvh,
+    };
+
+    info.ray.origin = *box;
+
+    if (bvh->leaf.count)
+    {
+        const struct aabb root_box = AABBWideUnion(&bvh->node.buf[BVH_ROOT].box);
+        const f32 root_hit_param = BVHNodeRayCastParameter(&info.ray, &root_box);
+        if (root_hit_param < F32_INFINITY)
+        {
+            info.hit_queue = MQAllocAll(mem);
+            MQPush(&info.hit_queue, BVH_ROOT, root_hit_param);
+        }
+    }
+
+    return info;
+}
+
+void BVHCastTestAndPushChildren(struct BVHCastInfo *info, const u32f32 popped_tuple)
+{
+    const struct BVHNode *node = info->bvh->node.buf + popped_tuple.u;
+
+    f32 low[4];
+    f32 high[4];
+    AABBWideRayCastInterval(low, high, &info->ray, &node->box);
+
+    /* BVHNodeRayCastParameter of the four slots */
+    f32 distance[4];
+    const f32w128 t_entry = F32W128Max(F32W128Load(low), F32W128Broadcast(0.0f));
+    F32W128Store(distance, t_entry);
+    const u32 entered = F32W128SignBitMask(F32W128LessEqual(t_entry, F32W128Load(high)));
+    u32 hit = entered & node->flags & BVH_SLOTS_ALLOCATED;
+    while (hit)
+    {
+        const u32 slot = Ctz32(hit);
+        hit &= hit - 1;
+
+        if (distance[slot] < F32_INFINITY)
+        {
+            MQPush(&info->hit_queue, node->child[slot], distance[slot]);
+        }
+    }
+}
+
 /* a leaf in the stream: bbox, category, group, shape, body; its parent and its slot are set when its node is read */
 #define BVH_STREAM_LEAF_SIZE (6*sizeof(f32) + 4*sizeof(u32))
 
@@ -1512,173 +1680,4 @@ failure:
     *bvh = (struct BVH) { 0 };
     ss->bit_index = bit_index;
     return 0;
-}
-
-f32 BVHCost(const struct BVH *bvh)
-{
-    const struct BVHNode *nodes = bvh->node.buf;
-    if (nodes[BVH_ROOT].count == 0)
-    {
-        return 0.0f;
-    }
-
-    const struct aabb root_box = AABBWideUnion(&nodes[BVH_ROOT].box);
-    const v3 size = V3Sub(root_box.max, root_box.min);
-    f64 cost = 2.0f*(size.x*(size.y + size.z) + size.y*size.z);
-
-    /* depth first through the links in slot order: the sum's order is the tree's, not the node indices' */
-    u32 at = BVH_ROOT;
-    u32 slot = 0;
-    while (1)
-    {
-        const struct BVHNode *node = nodes + at;
-
-        /* the next child node from slot on; an empty slot holds U32_MAX, which carries BVH_LEAF */
-        while (slot < 4 && (node->child[slot] & BVH_LEAF))
-        {
-            slot += 1;
-        }
-
-        if (slot < 4)
-        {
-            f32 area[4];
-            AABBWideArea(area, &node->box);
-            cost += area[slot];
-            at = node->child[slot];
-            slot = 0;
-        }
-        else if (at != BVH_ROOT)
-        {
-            slot = NodeSlotInParent(node) + 1;
-            at = node->parent;
-        }
-        else
-        {
-            break;
-        }
-    }
-
-    return (f32) cost;
-}
-
-f32 BVHCostRelativeBaseline(struct arena *tmp, const struct BVH *bvh)
-{
-    const u32 count = bvh->leaf.count;
-    if (count == 0)
-    {
-        return 1.0f;
-    }
-
-    ProfZone;
-
-    /* a tree of count leaves holds at most count nodes */
-    ArenaPushRecord(tmp);
-    struct BVH rebuilt = DBVHAlloc(tmp, count, count, bvh->node.shared.magazine.thread_count, NOT_GROWABLE);
-    for (u32 i = 0; i < bvh->leaf.count_max; ++i)
-    {
-        const struct BVHLeaf *leaf = bvh->leaf.buf + i;
-        if (ds_PoolSlotAllocated(leaf))
-        {
-            DBVHInsert(&rebuilt, leaf->body, leaf->shape, leaf->category, leaf->group, &leaf->bbox);
-        }
-    }
-    DBVHSubtreeRebuild(tmp, &rebuilt, BVH_ROOT);
-    const f32 baseline = BVHCost(&rebuilt);
-    BVHFree(&rebuilt);
-    ArenaPopRecord(tmp);
-
-    f32 relative = 1.0f;
-    if (baseline > 0.0f)
-    {
-        relative = BVHCost(bvh) / baseline;
-    }
-
-    ProfZoneEnd;
-
-    return relative;
-}
-
-/* the box's queue key: the entry t into its volume (0 if the origin is inside), F32_INFINITY on a miss */
-static f32 BVHNodeRayCastParameter(const struct rayAabb *ray, const struct aabb *bbox)
-{
-    const intv t = AabbRayCastInterval(ray, bbox);
-    const f32 t_entry = F32Max(t.low, 0.0f);
-    return (t_entry <= t.high)
-        ? t_entry
-        : F32_INFINITY;
-}
-
-struct BVHCastInfo BVHRayCastInit(struct arena *mem, const struct BVH *bvh, const struct ray *ray)
-{
-    struct BVHCastInfo info =
-    {
-        .hit = u32f32_inline(U32_MAX, F32_INFINITY),
-        .ray = RayAabb(ray),
-        .bvh = bvh,
-    };
-
-    if (bvh->leaf.count)
-    {
-        const struct aabb root_box = AABBWideUnion(&bvh->node.buf[BVH_ROOT].box);
-        const f32 root_hit_param = BVHNodeRayCastParameter(&info.ray, &root_box);
-        if (root_hit_param < F32_INFINITY)
-        {
-            info.hit_queue = MQAllocAll(mem);
-            MQPush(&info.hit_queue, BVH_ROOT, root_hit_param);
-        }
-    }
-
-    return info;
-}
-
-struct BVHCastInfo BVHAabbCastInit(struct arena *mem, const struct BVH *bvh, const struct aabb *box, const v3 translation)
-{
-    const struct ray ray = { .origin = V3Zero(), .dir = translation };
-    struct BVHCastInfo info =
-    {
-        .hit = u32f32_inline(U32_MAX, F32_INFINITY),
-        .ray = RayAabb(&ray),
-        .bvh = bvh,
-    };
-
-    info.ray.origin = *box;
-
-    if (bvh->leaf.count)
-    {
-        const struct aabb root_box = AABBWideUnion(&bvh->node.buf[BVH_ROOT].box);
-        const f32 root_hit_param = BVHNodeRayCastParameter(&info.ray, &root_box);
-        if (root_hit_param < F32_INFINITY)
-        {
-            info.hit_queue = MQAllocAll(mem);
-            MQPush(&info.hit_queue, BVH_ROOT, root_hit_param);
-        }
-    }
-
-    return info;
-}
-
-void BVHCastTestAndPushChildren(struct BVHCastInfo *info, const u32f32 popped_tuple)
-{
-    const struct BVHNode *node = info->bvh->node.buf + popped_tuple.u;
-
-    f32 low[4];
-    f32 high[4];
-    AABBWideRayCastInterval(low, high, &info->ray, &node->box);
-
-    /* BVHNodeRayCastParameter of the four slots */
-    f32 distance[4];
-    const f32w128 t_entry = F32W128Max(F32W128Load(low), F32W128Broadcast(0.0f));
-    F32W128Store(distance, t_entry);
-    const u32 entered = F32W128SignBitMask(F32W128LessEqual(t_entry, F32W128Load(high)));
-    u32 hit = entered & node->flags & BVH_SLOTS_ALLOCATED;
-    while (hit)
-    {
-        const u32 slot = Ctz32(hit);
-        hit &= hit - 1;
-
-        if (distance[slot] < F32_INFINITY)
-        {
-            MQPush(&info->hit_queue, node->child[slot], distance[slot]);
-        }
-    }
 }
