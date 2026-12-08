@@ -1251,6 +1251,269 @@ void BVHValidate(const struct BVH *bvh)
     ds_Assert(at == U32_MAX && leaf_count == bvh->leaf.count && node_count <= node_count_max);
 }
 
+/* a leaf in the stream: bbox, category, group, shape, body; its parent and its slot are set when its node is read */
+#define BVH_STREAM_LEAF_SIZE (6*sizeof(f32) + 4*sizeof(u32))
+
+static u64 BVHLeafSerializeSize(const struct BVHLeaf *leaf)
+{
+    return BVH_STREAM_LEAF_SIZE;
+}
+
+static void BVHLeafSerialize(struct SS *ss, const struct BVHLeaf *leaf)
+{
+    V3Serialize(ss, leaf->bbox.min);
+    V3Serialize(ss, leaf->bbox.max);
+    SSWriteU32Le(ss, leaf->category);
+    SSWriteI32Le(ss, leaf->group);
+    SSWriteU32Le(ss, leaf->shape);
+    SSWriteU32Le(ss, leaf->body);
+}
+
+static u32 BVHLeafTryDeserialize(struct SS *ss, struct BVHLeaf *leaf)
+{
+    if (SSBytesLeft(ss) < BVH_STREAM_LEAF_SIZE)
+    {
+        return 0;
+    }
+
+    V3Deserialize(ss, &leaf->bbox.min);
+    V3Deserialize(ss, &leaf->bbox.max);
+    leaf->category = SSReadU32Le(ss);
+    leaf->group = SSReadI32Le(ss);
+    leaf->shape = SSReadU32Le(ss);
+    leaf->body = SSReadU32Le(ss);
+    leaf->parent = U32_MAX;
+    return 1;
+}
+
+DEFINE_POOL_SERIALIZE(BVHLeaf, BVHLeaf)
+
+/*
+A node in the stream: its four boxes, then its four children. A leaf child and an empty slot are written as they
+are, a child node as BVH_STREAM_CHILD_NODE: the nodes come depth first (BVHSerializeNodes), which tells the read
+which node it is. Parent, count and flags are set by the read.
+*/
+#define BVH_STREAM_NODE_SIZE     (24*sizeof(f32) + 4*sizeof(u32))
+#define BVH_STREAM_CHILD_NODE    ((u32) 0)
+
+static void BVHNodeSerialize(struct SS *ss, const struct BVHNode *node)
+{
+    SSWriteF32LeN(ss, node->box.min_x, 4);
+    SSWriteF32LeN(ss, node->box.min_y, 4);
+    SSWriteF32LeN(ss, node->box.min_z, 4);
+    SSWriteF32LeN(ss, node->box.max_x, 4);
+    SSWriteF32LeN(ss, node->box.max_y, 4);
+    SSWriteF32LeN(ss, node->box.max_z, 4);
+    for (u32 slot = 0; slot < 4; ++slot)
+    {
+        u32 child = BVH_STREAM_CHILD_NODE;
+        if (node->child[slot] & BVH_LEAF)
+        {
+            child = node->child[slot];
+        }
+
+        SSWriteU32Le(ss, child);
+    }
+}
+
+/* ss holds BVH_STREAM_NODE_SIZE bytes */
+static void BVHNodeDeserialize(struct SS *ss, struct BVHNode *node)
+{
+    SSReadF32LeN(ss, node->box.min_x, 4);
+    SSReadF32LeN(ss, node->box.min_y, 4);
+    SSReadF32LeN(ss, node->box.min_z, 4);
+    SSReadF32LeN(ss, node->box.max_x, 4);
+    SSReadF32LeN(ss, node->box.max_y, 4);
+    SSReadF32LeN(ss, node->box.max_z, 4);
+    SSReadU32LeN(ss, node->child, 4);
+}
+
+/*
+The nodes depth first from the root, a node before its children, slots in order: the order is the tree's, not the
+node indices'. Returns their count; ss == NULL: nothing is written.
+*/
+static u32 BVHSerializeNodes(struct SS *ss, const struct BVH *bvh)
+{
+    const struct BVHNode *nodes = bvh->node.buf;
+    u32 node_count = 0;
+    u32 at = BVH_ROOT;
+    u32 slot = 0;
+    while (1)
+    {
+        const struct BVHNode *node = nodes + at;
+
+        /* slot 0: the node is entered from its parent */
+        if (slot == 0)
+        {
+            node_count += 1;
+        }
+
+        if (slot == 0 && ss)
+        {
+            BVHNodeSerialize(ss, node);
+        }
+
+        /* the next child node from slot on; an empty slot holds U32_MAX, which carries BVH_LEAF */
+        while (slot < 4 && (node->child[slot] & BVH_LEAF))
+        {
+            slot += 1;
+        }
+
+        if (slot < 4)
+        {
+            at = node->child[slot];
+            slot = 0;
+        }
+        else if (at != BVH_ROOT)
+        {
+            slot = NodeSlotInParent(node) + 1;
+            at = node->parent;
+        }
+        else
+        {
+            break;
+        }
+    }
+
+    return node_count;
+}
+
+u64 BVHSerializeSize(const struct BVH *bvh)
+{
+    const u64 node_count = BVHSerializeNodes(NULL, bvh);
+    return BVHLeafPoolSerializeSize(&bvh->leaf) + sizeof(u32) + node_count*BVH_STREAM_NODE_SIZE;
+}
+
+void BVHSerialize(struct SS *ss, const struct BVH *bvh)
+{
+    ds_Assert(BVHSerializeSize(bvh) <= SSBytesLeft(ss));
+
+    BVHLeafPoolSerialize(ss, &bvh->leaf);
+    SSWriteU32Le(ss, BVHSerializeNodes(NULL, bvh));
+    BVHSerializeNodes(ss, bvh);
+}
+
+u32 BVHTryDeserialize(struct arena *mem, struct SS *ss, struct BVH *bvh, const u32 node_length, const u32 thread_count, const u32 growable)
+{
+    ds_Assert(!mem || !growable);
+    const u64 bit_index = ss->bit_index;
+    const u64 mem_left = (mem) ? mem->mem_left : 0;
+    *bvh = (struct BVH) { 0 };
+    if (!BVHLeafPoolTryDeserialize(mem, ss, &bvh->leaf, growable))
+    {
+        goto failure;
+    }
+
+    u32 node_count = 0;
+    if (SSBytesLeft(ss) >= sizeof(u32))
+    {
+        node_count = SSReadU32Le(ss);
+    }
+
+    if (node_count == 0
+        || node_count > node_length
+        || SSBytesLeft(ss) < (u64) node_count*BVH_STREAM_NODE_SIZE
+        || !ds_TPoolAlloc(mem, bvh->node, node_length, thread_count))
+    {
+        goto failure;
+    }
+
+    /* depth first as written: at is the node whose slots are linked from slot on */
+    struct BVHLeaf *leaves = bvh->leaf.buf;
+    u32 leaves_linked = 0;
+    u32 nodes_read = 1;
+    u32 slot = 0;
+    u32 at = DBVHNodeAdd(bvh);
+    ds_Assert(at == BVH_ROOT);
+    struct BVHNode *nodes = bvh->node.buf;
+    BVHNodeDeserialize(ss, nodes + at);
+    while (1)
+    {
+        struct BVHNode *node = nodes + at;
+        if (slot == 4)
+        {
+            if (at == BVH_ROOT)
+            {
+                break;
+            }
+
+            /* a node other than the root holds at least two children */
+            const u32 used = node->flags & BVH_SLOTS_ALLOCATED;
+            if ((used & (used - 1)) == 0)
+            {
+                goto failure;
+            }
+
+            nodes[node->parent].count += node->count;
+            slot = NodeSlotInParent(node) + 1;
+            at = node->parent;
+            continue;
+        }
+
+        const u32 child = node->child[slot];
+        if (child == U32_MAX)
+        {
+            AABBWideClear(&node->box, slot);
+            slot += 1;
+            continue;
+        }
+
+        node->flags |= (u32) 1 << slot;
+        if (child & BVH_LEAF)
+        {
+            /* an allocated leaf that no slot before this one holds */
+            const u32 index = child & ~BVH_LEAF;
+            const u32 allocated = (index < bvh->leaf.count_max && ds_PoolSlotAllocated(leaves + index));
+            if (!allocated || leaves[index].parent != U32_MAX)
+            {
+                goto failure;
+            }
+
+            leaves[index].parent = at;
+            leaves[index].pool_flags = slot << BVH_PARENT_SLOT_SHIFT;
+            leaves_linked += 1;
+            node->count += 1;
+            slot += 1;
+            continue;
+        }
+
+        if (child != BVH_STREAM_CHILD_NODE || nodes_read == node_count)
+        {
+            goto failure;
+        }
+
+        const u32 added = DBVHNodeAdd(bvh);
+        BVHNodeDeserialize(ss, nodes + added);
+        nodes_read += 1;
+        nodes[added].parent = at;
+        nodes[added].flags = slot << BVH_PARENT_SLOT_SHIFT;
+        node->child[slot] = added;
+        at = added;
+        slot = 0;
+    }
+
+    if (nodes_read != node_count || leaves_linked != bvh->leaf.count)
+    {
+        goto failure;
+    }
+
+    return 1;
+
+failure:
+    if (mem)
+    {
+        ArenaPopPacked(mem, mem_left - mem->mem_left);
+    }
+    else
+    {
+        ds_TPoolDealloc(bvh->node);
+        ds_PoolDealloc(bvh->leaf);
+    }
+    *bvh = (struct BVH) { 0 };
+    ss->bit_index = bit_index;
+    return 0;
+}
+
 f32 BVHCost(const struct BVH *bvh)
 {
     const struct BVHNode *nodes = bvh->node.buf;

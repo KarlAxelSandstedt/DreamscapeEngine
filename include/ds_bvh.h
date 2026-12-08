@@ -116,15 +116,12 @@ void                BVHFree(struct BVH *bvh);
 /* Assert internal coherence of bvh */
 void                BVHValidate(const struct BVH *bvh);
 
-//TODO implement
 /* Return the required size when serializing the bvh. */
 u64                 BVHSerializeSize(const struct BVH *bvh);
-//TODO implement
 /* Serialize the bvh (aligned). WARNING: Assumes bvh fits in the stream. */
 void                BVHSerialize(struct SS *ss, const struct BVH *bvh);
-//TODO implement
 /* Returns 1 on success and 0 on failure. WARNING: Must free with BVHFree. */
-u32                 BVHTryDeserialize(struct arena *mem, struct SS *ss, struct BVH *bvh, const u32 growable);
+u32                 BVHTryDeserialize(struct arena *mem, struct SS *ss, struct BVH *bvh, const u32 node_length, const u32 thread_count, const u32 growable);
 
 
 /* Return the tree's quality measure (lower is better) */

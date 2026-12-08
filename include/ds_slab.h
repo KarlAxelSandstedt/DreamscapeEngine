@@ -22,6 +22,10 @@ ds_slab.h
 =========
 ds_TSlab: per-struct thread-safe slab alloactor.
 ds_TPool: per-struct thread-safe slot allocator (ds_TSlab restricted to 1-class)
+
+Determinism: the index an add returns depends on the calling thread, the thread count and the
+threads' scheduling. Indices are handles: never an order, a tie-break, a hash input or a saved
+value. Save a slab's contents in an order the data defines and re-link on load.
 */
 
 #ifndef __DS_SLAB_H__

@@ -3240,6 +3240,366 @@ struct test_Output BVHCastTest(struct test_Environment *env)
     return output;
 }
 
+/* the stream's layout, as BVHSerialize writes it: the leaf pool, a node count, the nodes */
+#define BVH_TEST_LEAF_BYTES 40
+#define BVH_TEST_NODE_BYTES 112
+
+static u32 BVHTestStreamU32(u8 *buf, const u64 offset)
+{
+    struct SS view = SSBuffered(buf + offset, sizeof(u32));
+    return SSReadU32Le(&view);
+}
+
+static void BVHTestStreamSetU32(u8 *buf, const u64 offset, const u32 value)
+{
+    struct SS view = SSBuffered(buf + offset, sizeof(u32));
+    SSWriteU32Le(&view, value);
+}
+
+/* 1 if a and b serialize to the same bytes, of the size BVHSerializeSize gives */
+static u32 BVHTestSerializeEqual(struct arena *mem, const struct BVH *a, const struct BVH *b)
+{
+    ArenaPushRecord(mem);
+    const u64 size = BVHSerializeSize(a);
+    u32 ok = (size == BVHSerializeSize(b));
+    if (ok)
+    {
+        struct SS stream_a = SSAlloc(mem, size);
+        struct SS stream_b = SSAlloc(mem, size);
+        BVHSerialize(&stream_a, a);
+        BVHSerialize(&stream_b, b);
+        ok = (stream_a.bit_index == 8*size && stream_b.bit_index == 8*size);
+        for (u64 i = 0; ok && i < size; ++i)
+        {
+            ok = (stream_a.buf[i] == stream_b.buf[i]);
+        }
+    }
+    ArenaPopRecord(mem);
+
+    return ok;
+}
+
+/* 1 if BVHQuery returns the same leaves in the same order on a and b for count random boxes */
+static u32 BVHTestQueriesEqual(struct arena *mem, const struct BVH *a, const struct BVH *b, const u32 count)
+{
+    u32 ok = 1;
+    for (u32 q = 0; ok && q < count; ++q)
+    {
+        const struct aabb box = BVHTestRandomBox(10.0f, 3.0f);
+        ArenaPushRecord(mem);
+        const ds_Array(u32) set_a = BVHQuery(mem, a, &box, 0, 0);
+        const ds_Array(u32) set_b = BVHQuery(mem, b, &box, 0, 0);
+        ok = (set_a.length == set_b.length);
+        for (u32 i = 0; ok && i < set_a.length; ++i)
+        {
+            ok = (set_a.buf[i] == set_b.buf[i]);
+        }
+        ArenaPopRecord(mem);
+    }
+
+    return ok;
+}
+
+/*
+1 if BVHTryDeserialize fails on stream[0, size), onto mem and onto the heap, and leaves everything as it was: the
+tree zeroed, the stream at its start, mem's free bytes unchanged.
+*/
+static u32 BVHTestDeserializeFails(struct arena *mem, u8 *stream, const u64 size, const u32 node_length)
+{
+    const u64 mem_left = mem->mem_left;
+    struct SS in = SSBuffered(stream, size);
+    struct BVH bvh;
+    const u32 loaded = BVHTryDeserialize(mem, &in, &bvh, node_length, 1, NOT_GROWABLE);
+    const u32 zeroed = (bvh.leaf.buf == NULL && bvh.node.buf == NULL);
+    const u32 untouched = (zeroed && in.bit_index == 0 && mem->mem_left == mem_left);
+
+    struct SS heap_in = SSBuffered(stream, size);
+    struct BVH heap_bvh;
+    const u32 heap_loaded = BVHTryDeserialize(NULL, &heap_in, &heap_bvh, node_length, 1, GROWABLE);
+    const u32 heap_zeroed = (heap_bvh.leaf.buf == NULL && heap_bvh.node.buf == NULL);
+    const u32 heap_untouched = (heap_zeroed && heap_in.bit_index == 0);
+    if (heap_loaded)
+    {
+        BVHFree(&heap_bvh);
+    }
+
+    return !loaded && untouched && !heap_loaded && heap_untouched;
+}
+
+#define BVH_TEST_SERIALIZE_BOXES (BVH_TEST_LEAF_MAX + 40 + 64)
+
+/*
+The serialize test's history on an empty bvh: box[0, 256) inserted, every third removed, 40 boxes inserted into
+the freed leaves, 64 leaves re-inserted with new boxes. leaf[i] is the leaf of the i'th insert.
+*/
+static void BVHTestSerializeHistory(struct BVH *bvh, u32 *leaf, const struct aabb *box)
+{
+    const u32 count = BVH_TEST_LEAF_MAX;
+    for (u32 i = 0; i < count; ++i)
+    {
+        leaf[i] = DBVHInsert(bvh, i, i, (u32) 1 << (i % 5), (i32) (i % 3) - 1, box + i);
+    }
+
+    for (u32 i = 0; i < count; i += 3)
+    {
+        DBVHRemove(bvh, leaf[i]);
+    }
+
+    for (u32 i = 0; i < 40; ++i)
+    {
+        leaf[3*i] = DBVHInsert(bvh, 3*i, 3*i, 1, 0, box + count + i);
+    }
+
+    for (u32 i = 0; i < 64; ++i)
+    {
+        DBVHReinsertGreedy(bvh, leaf[3*i + 1], box + count + 40 + i);
+    }
+}
+
+/*
+BVHSerializeSize, BVHSerialize, BVHTryDeserialize:
+    1. an empty tree: read back, it serializes to the same bytes;
+    2. a tree with a history (BVHTestSerializeHistory) and a second one given the same history after 7 node slots
+       were taken from its slab, so its nodes have other indices: the same bytes;
+    3. the first tree read back (heap with 1 thread, heap with thread_count + 3 threads and no spare node, arena):
+       valid, its nodes packed, the same bytes and the same query results;
+    4. the written tree and the one read back, given the same 64 inserts (the same leaf indices come back), 32
+       removals and 32 re-inserts, then DBVHSubtreeRebuild from the root: the same bytes and query results
+       after each;
+    5. failures, each leaving tree, stream and arena as they were: the stream cut short (every 13th length and
+       the last 16), node_length one under the node count, the node count one off either way, a leaf child
+       that is out of range, free, or held by a second slot, a leaf child emptied, an empty slot made a child
+       node, a child node written as 5 instead of the stream's 0.
+*/
+struct test_Output BVHSerializeTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    const u32 count = BVH_TEST_LEAF_MAX;
+    const u32 node_length = 2*BVH_TEST_LEAF_MAX;
+    struct aabb box[BVH_TEST_SERIALIZE_BOXES];
+    u32 leaf[BVH_TEST_LEAF_MAX + 64];
+    u32 shifted_leaf[BVH_TEST_LEAF_MAX];
+    u32 ok = 1;
+
+    struct BVH bvh = DBVHAlloc(NULL, 4, node_length, g_config->thread_count, GROWABLE);
+    struct BVH read;
+
+    /* 1 */
+    const u64 empty_size = BVHSerializeSize(&bvh);
+    struct SS empty = SSAlloc(NULL, empty_size);
+    BVHSerialize(&empty, &bvh);
+    struct SS empty_in = SSBuffered(empty.buf, empty_size);
+    ok = BVHTryDeserialize(NULL, &empty_in, &read, node_length, 1, GROWABLE);
+    if (ok)
+    {
+        BVHValidate(&read);
+        ok = (empty_in.bit_index == 8*empty_size && read.leaf.count == 0);
+        ok = ok && BVHTestSerializeEqual(env->mem_1, &bvh, &read);
+        BVHFree(&read);
+    }
+    SSDealloc(&empty);
+    TEST_TRUE(ok);
+
+    /* 2 */
+    for (u32 i = 0; i < BVH_TEST_SERIALIZE_BOXES; ++i)
+    {
+        box[i] = BVHTestRandomBox(10.0f, 1.0f);
+    }
+
+    struct BVH shifted = DBVHAlloc(NULL, 4, node_length, g_config->thread_count, GROWABLE);
+    for (u32 i = 0; i < 7; ++i)
+    {
+        ds_TPoolAdd(shifted.node);
+    }
+
+    BVHTestSerializeHistory(&bvh, leaf, box);
+    BVHTestSerializeHistory(&shifted, shifted_leaf, box);
+    BVHValidate(&bvh);
+    BVHValidate(&shifted);
+    TEST_EQUAL(bvh.node.shared.a_count_max + 7, shifted.node.shared.a_count_max);
+    TEST_TRUE(BVHTestSerializeEqual(env->mem_1, &bvh, &shifted));
+    BVHFree(&shifted);
+
+    /* 3 */
+    const u64 size = BVHSerializeSize(&bvh);
+    struct SS stream = SSAlloc(NULL, size);
+    BVHSerialize(&stream, &bvh);
+    TEST_EQUAL(stream.bit_index, 8*size);
+
+    const u64 leaf_bytes = (u64) bvh.leaf.count_max*sizeof(u32) + (u64) bvh.leaf.count*BVH_TEST_LEAF_BYTES;
+    const u64 node_count_offset = 3*sizeof(u32) + leaf_bytes;
+    const u64 nodes_offset = node_count_offset + sizeof(u32);
+    const u32 node_count = BVHTestStreamU32(stream.buf, node_count_offset);
+    const u32 leaf_count_max = bvh.leaf.count_max;
+    TEST_EQUAL(size, nodes_offset + (u64) node_count*BVH_TEST_NODE_BYTES);
+
+    u32 free_leaf = U32_MAX;
+    for (u32 pass = 0; ok && pass < 3; ++pass)
+    {
+        struct SS in = SSBuffered(stream.buf, size);
+        ArenaPushRecord(env->mem_1);
+        if (pass == 0)
+        {
+            ok = BVHTryDeserialize(NULL, &in, &read, node_length, 1, GROWABLE);
+        }
+        else if (pass == 1)
+        {
+            ok = BVHTryDeserialize(NULL, &in, &read, node_count, g_config->thread_count + 3, NOT_GROWABLE);
+        }
+        else
+        {
+            ok = BVHTryDeserialize(env->mem_1, &in, &read, node_count, 1, NOT_GROWABLE);
+        }
+
+        if (ok)
+        {
+            BVHValidate(&read);
+            ok = (in.bit_index == 8*size);
+            ok = ok && (read.leaf.count == bvh.leaf.count && read.leaf.count_max == bvh.leaf.count_max);
+            ok = ok && (read.node.shared.a_count_max == node_count);
+            ok = ok && BVHTestSerializeEqual(env->mem_2, &bvh, &read);
+            ok = ok && BVHTestQueriesEqual(env->mem_2, &bvh, &read, 64);
+        }
+
+        /* a leaf index that is free in the stream's tree, for 5 */
+        for (u32 i = 0; ok && i < read.leaf.count_max; ++i)
+        {
+            if (!ds_PoolSlotAllocated(read.leaf.buf + i))
+            {
+                free_leaf = i;
+            }
+        }
+
+        if (ok && pass < 2)
+        {
+            BVHFree(&read);
+        }
+        ArenaPopRecord(env->mem_1);
+    }
+    TEST_TRUE(ok);
+    TEST_TRUE(free_leaf != U32_MAX);
+
+    /* 4 */
+    struct SS in = SSBuffered(stream.buf, size);
+    ok = BVHTryDeserialize(NULL, &in, &read, node_length, 1, GROWABLE);
+    TEST_TRUE(ok);
+    for (u32 i = 0; ok && i < 64; ++i)
+    {
+        const struct aabb added = BVHTestRandomBox(10.0f, 1.0f);
+        leaf[count + i] = DBVHInsert(&bvh, count + i, count + i, 1, 0, &added);
+        ok = (DBVHInsert(&read, count + i, count + i, 1, 0, &added) == leaf[count + i]);
+    }
+
+    for (u32 i = 0; ok && i < 32; ++i)
+    {
+        const struct aabb moved = BVHTestRandomBox(10.0f, 1.0f);
+        DBVHRemove(&bvh, leaf[3*i + 2]);
+        DBVHRemove(&read, leaf[3*i + 2]);
+        DBVHReinsertGreedy(&bvh, leaf[count + i], &moved);
+        DBVHReinsertGreedy(&read, leaf[count + i], &moved);
+    }
+    BVHValidate(&bvh);
+    BVHValidate(&read);
+    ok = ok && BVHTestSerializeEqual(env->mem_1, &bvh, &read) && BVHTestQueriesEqual(env->mem_1, &bvh, &read, 64);
+    TEST_TRUE(ok);
+
+    DBVHSubtreeRebuild(env->mem_1, &bvh, BVH_ROOT);
+    DBVHSubtreeRebuild(env->mem_1, &read, BVH_ROOT);
+    BVHValidate(&read);
+    ok = BVHTestSerializeEqual(env->mem_1, &bvh, &read) && BVHTestQueriesEqual(env->mem_1, &bvh, &read, 64);
+    TEST_TRUE(ok);
+    BVHFree(&read);
+
+    /* 5 */
+    u64 cut = 0;
+    while (ok && cut < size)
+    {
+        ok = BVHTestDeserializeFails(env->mem_1, stream.buf, cut, node_count);
+        if (cut + 16 < size)
+        {
+            cut += 13;
+        }
+        else
+        {
+            cut += 1;
+        }
+    }
+    TEST_TRUE(ok);
+    TEST_TRUE(BVHTestDeserializeFails(env->mem_1, stream.buf, size, node_count - 1));
+
+    /* in the stream's nodes: a leaf child, another leaf child, an empty slot and a child node */
+    u64 leaf_child = 0;
+    u64 other_leaf_child = 0;
+    u64 empty_child = 0;
+    u64 child_node = 0;
+    for (u32 n = 0; n < node_count; ++n)
+    {
+        for (u32 slot = 0; slot < 4; ++slot)
+        {
+            const u64 offset = nodes_offset + (u64) n*BVH_TEST_NODE_BYTES + 24*sizeof(f32) + slot*sizeof(u32);
+            const u32 child = BVHTestStreamU32(stream.buf, offset);
+            if (child == U32_MAX)
+            {
+                empty_child = offset;
+            }
+            else if (!(child & BVH_LEAF))
+            {
+                child_node = offset;
+            }
+            else if (leaf_child == 0)
+            {
+                leaf_child = offset;
+            }
+            else
+            {
+                other_leaf_child = offset;
+            }
+        }
+    }
+    TEST_TRUE(leaf_child && other_leaf_child && empty_child && child_node);
+
+    const u64 corrupt_offset[8] =
+    {
+        node_count_offset,
+        node_count_offset,
+        leaf_child,
+        leaf_child,
+        leaf_child,
+        leaf_child,
+        empty_child,
+        child_node,
+    };
+    const u32 corrupt_value[8] =
+    {
+        node_count + 1,
+        node_count - 1,
+        BVH_LEAF | leaf_count_max,
+        BVH_LEAF | free_leaf,
+        BVHTestStreamU32(stream.buf, other_leaf_child),
+        U32_MAX,
+        0,
+        5,
+    };
+    u8 *bad = ArenaPush(env->mem_2, size);
+    for (u32 c = 0; ok && c < 8; ++c)
+    {
+        memcpy(bad, stream.buf, size);
+        BVHTestStreamSetU32(bad, corrupt_offset[c], corrupt_value[c]);
+        ok = BVHTestDeserializeFails(env->mem_1, bad, size, node_length);
+        if (!ok)
+        {
+            fprintf(stderr, "serialize: corrupted stream %u was read\n", c);
+        }
+    }
+    TEST_TRUE(ok);
+
+    SSDealloc(&stream);
+    BVHFree(&bvh);
+
+    return output;
+}
+
 struct test_Output DBVHPerfQueryInputsTest(struct test_Environment *env);
 
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
@@ -3264,6 +3624,7 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     DBVHTopRebuildTest,
     BVHCostTest,
     BVHCastTest,
+    BVHSerializeTest,
     DBVHPerfQueryInputsTest,
     MeshTest,
     MeshQueryTest,
