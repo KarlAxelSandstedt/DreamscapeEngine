@@ -105,7 +105,7 @@ static const struct
     DS_CONFIG_FIELD(headless,             DS_CONFIG_FIELD_U32, 1, 0, 1,       "1: no graphics (SDL, windows, UI, GL)"),
     DS_CONFIG_FIELD(dynamics_worker_framesize, DS_CONFIG_FIELD_U64, 1, 1, U64_MAX, "per dynamics worker frame arena, bytes"),
     DS_CONFIG_FIELD(dynamics_subtree_limit, DS_CONFIG_FIELD_U32, 1, 4, U32_MAX, "proxy tree partial rebuild: leaves a subtree holds at most"),
-    DS_CONFIG_FIELD(dynamics_leaf_rebuild_budget, DS_CONFIG_FIELD_U32, 1, 1, U32_MAX, "proxy tree partial rebuild: least number of leaves rebuilt per tick"),
+    DS_CONFIG_FIELD(dynamics_leaf_rebuild_budget, DS_CONFIG_FIELD_U32, 1, 1, U32_MAX, "proxy tree partial rebuild: a tick rebuilds subtrees until they hold this many leaves"),
     DS_CONFIG_FIELD(dynamics_top_rebuild_limit, DS_CONFIG_FIELD_U32, 1, 4, U32_MAX, "proxy tree top rebuild: leaves a subtree on its line holds at most"),
     DS_CONFIG_FIELD(server_framesize,     DS_CONFIG_FIELD_U64, 1, 1, U64_MAX, "server frame arena (arrivals and the ticks' scratch), bytes"),
     DS_CONFIG_FIELD(vm_commit_chunk_size, DS_CONFIG_FIELD_U64, 1, 1, U64_MAX, "VMCommit chunk, bytes (rounded up to a power of two >= the VM granularity)"),

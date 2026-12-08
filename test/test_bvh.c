@@ -2172,9 +2172,9 @@ static u32 DBVHWideTestSubtrees(u32 *subtree, u32 *deepest, const struct DBVHWid
 
 /*
 DBVHWideSubtreesOnWalk with a leaf budget of 1, calls times: a call returns one subtree, the one after the subtree
-of the call before, in DBVHWideTestSubtrees's order; the first call's may be any of them. The call after the last
-subtree returns none and leaves the walk at the root moving up, and so does one more call there; the walk is then
-started again ({ 0 }) and the next call returns the first subtree.
+of the call before, in DBVHWideTestSubtrees's order; the first call's may be any of them. The call that returns
+the last subtree leaves the walk at the root moving up; the next call returns none and so does one more; the walk
+is then started again ({ 0 }) and the next call returns the first subtree.
 */
 static u32 DBVHWideTestWalk(struct arena *mem, struct DBVHWideWalk *walk, const struct DBVHWide *bvh, const u32 subtree_limit, const u32 calls)
 {
@@ -2223,6 +2223,12 @@ static u32 DBVHWideTestWalk(struct arena *mem, struct DBVHWideWalk *walk, const 
             }
 
             expected += 1;
+            if (ok && expected == subtree_count && (walk->depth != 0 || walk->next != DBVH_WIDE_UP))
+            {
+                fprintf(stderr, "walk call %u: the last subtree returned, the walk at depth %u, next %u, expected the root, moving up\n",
+                    call, walk->depth, (u32) walk->next);
+                ok = 0;
+            }
         }
         ArenaPopRecord(mem);
     }
@@ -2247,8 +2253,8 @@ DBVHWideSubtreesOnWalk:
     1. a subtree_limit under 4 returns nothing; the empty tree and a tree at or under the limit return the
        root alone and leave the walk as it is;
     2. random leaves, subtree_limit 8: two rounds of calls with a budget of 1 return every subtree twice, one
-       a call, in order; a round ends with a call that returns none and leaves the walk at the root moving up,
-       where calls go on returning none (DBVHWideTestWalk);
+       a call, in order; the call that returns a round's last subtree leaves the walk at the root moving up,
+       where calls return none (DBVHWideTestWalk);
     3. the budget: a new walk with a budget of 100 leaves returns the subtrees from the first up to the one
        with which their leaves reach 100;
     4. a round ends at the root: a new walk with a budget above every leaf returns every subtree once and
