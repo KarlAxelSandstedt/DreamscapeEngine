@@ -391,8 +391,8 @@ struct aabb c_ShapeBbox(const struct c_Shape *shape, const ds_Transform *transfo
 	}
 	else if (shape->type == C_SHAPE_TRI_MESH)
 	{
-		const struct BVHOldNode *node = shape->mesh.bvh.pool.buf;
-		const struct aabb bbox = BboxRotate(node[shape->mesh.bvh.bt.root].bbox, rot);
+		const struct aabb root_box = AABBWideUnion(&shape->mesh.bvh.node.buf[BVH_ROOT].box);
+		const struct aabb bbox = BboxRotate(root_box, rot);
 		min = bbox.min;
 		max = bbox.max;
 	}
@@ -447,7 +447,7 @@ static u64 c_ShapeBlockOffset(const u64 offset, const u64 size)
     return PowerOfTwoMultipleCeil(offset, DEFAULT_MEMORY_ALIGNMENT) - offset + size;
 }
 
-/* exact bytes of the slot's block: the id, the geometry arrays and a mesh's BVH pool, in c_ShapeCopy's order */
+/* bytes of the slot's block: the id, the geometry arrays and a mesh's BVH (an upper bound), in c_ShapeCopy's order */
 static u64 c_ShapeBlockSizeRequired(const utf8 id, const struct c_Shape *src)
 {
     u64 size = 0;
@@ -468,8 +468,7 @@ static u64 c_ShapeBlockSizeRequired(const utf8 id, const struct c_Shape *src)
             const struct mesh *mesh = &src->mesh;
             size += c_ShapeBlockOffset(size, mesh->v_count*sizeof(v3));
             size += c_ShapeBlockOffset(size, mesh->tri_count*sizeof(v3u32));
-            size += c_ShapeBlockOffset(size, mesh->tri_count*sizeof(u32));
-            size += PowerOfTwoMultipleCeil(size, DS_CACHE_LINE) - size + ((u64) mesh->bvh.pool.length + 1)*sizeof(struct BVHOldNode);
+            size += DBVHAllocMemoryRequirement(mesh->bvh.leaf.length, mesh->bvh.node.shared.length, 1);
         } break;
 
         default: break;
@@ -497,21 +496,18 @@ static void c_ShapeCopy(struct arena *block, struct c_Shape *shape, const struct
 
         case C_SHAPE_TRI_MESH:
         {
-            /* a built BVH has no holes: slot i of the copy is slot i of the source (unused slots are poisoned) */
             const struct mesh *s = &src->mesh;
-            ds_Assert(s->bvh.pool.count == s->bvh.pool.count_max);
-
             shape->mesh = *s;
             shape->mesh.v = ArenaPushMemcpy(block, s->v, s->v_count*sizeof(v3));
             shape->mesh.tri = ArenaPushMemcpy(block, s->tri, s->tri_count*sizeof(v3u32));
-            shape->mesh.leaf_tri = ArenaPushMemcpy(block, s->leaf_tri, s->tri_count*sizeof(u32));
-            ds_PoolAlloc(block, shape->mesh.bvh.pool, s->bvh.pool.length, NOT_GROWABLE);
-            for (u32 i = 0; i < s->bvh.pool.count_max; ++i)
-            {
-                const struct slot node = ds_PoolAdd(shape->mesh.bvh.pool);
-                ds_Assert(node.index == i);
-                memcpy(node.address, s->bvh.pool.buf + i, sizeof(struct BVHOldNode));
-            }
+
+            struct arena *tmp = ArenaPushScratch();
+            struct SS ss = SSAlloc(tmp, BVHSerializeSize(&s->bvh));
+            BVHSerialize(&ss, &s->bvh);
+            SSFlush(&ss);
+            const u32 copied = BVHTryDeserialize(block, &ss, &shape->mesh.bvh, s->bvh.node.shared.length, 1, NOT_GROWABLE);
+            ds_Assert(copied);
+            ArenaPopScratch();
         } break;
 
         default: { ds_Assert(0); } break;
@@ -546,7 +542,7 @@ static u32 c_ShapeValidate(const utf8 id, const struct c_Shape *src)
         {
             const struct mesh *m = &src->mesh;
             if (!m->tri_count) { err_str = "mesh without triangles"; }
-            else if (!m->v || !m->tri || !m->leaf_tri || !m->bvh.pool.buf) { err_str = "mesh without its arrays"; }
+            else if (!m->v || !m->tri || !m->bvh.leaf.buf || !m->bvh.node.buf) { err_str = "mesh without its arrays"; }
         } break;
 
         default: { err_str = "unknown shape type"; } break;
@@ -606,7 +602,7 @@ struct slot c_ShapeDBAdd(struct c_ShapeDB *db, const utf8 id, const struct c_Sha
     shape->render_mesh = NULL;
     shape->render_bvh = NULL;
     c_ShapeCopy(&block, shape, src);
-    ds_Assert(block.mem_left == 0);
+    ds_Assert(block.mem_left == 0 || src->type == C_SHAPE_TRI_MESH);
     shape->max_bounding_box_side_length = c_ShapeExtent(shape);
     if (src->type != C_SHAPE_TRI_MESH)
     {

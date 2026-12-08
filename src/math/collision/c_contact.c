@@ -1669,7 +1669,7 @@ struct c_MeshContactHelper
     struct aabb                 bbox;       /* the convex shape's box in mesh space, grown by speculative_distance */
     struct aabb                 local;      /* the convex shape's box in its own frame, grown by speculative_distance */
 
-    ds_Array(u32)               tri;        /* MeshQuery of bbox */
+    ds_Array(u32)               tri;        /* BVHQuery of bbox in the mesh's bvh */
 
     struct arena *              tmp;
     struct c_MeshTri *          record;     /* record[tri.length]: at most one per candidate */
@@ -1724,7 +1724,7 @@ static void c_MeshContactInit(struct c_MeshContactHelper *helper, const struct c
 
     /* TODO(perf, audit E2): 1 scratch arena here, c_MeshHullTriangles a second */
     helper->tmp = ArenaPushScratch();
-    helper->tri = MeshQuery(helper->tmp, helper->mesh, &helper->bbox);
+    helper->tri = BVHQuery(helper->tmp, &helper->mesh->bvh, &helper->bbox, 0, 0);
     helper->record = ArenaPush(helper->tmp, helper->tri.length*sizeof(struct c_MeshTri));
     helper->record_count = 0;
     if (helper->tri.length && !helper->record)

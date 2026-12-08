@@ -445,7 +445,7 @@ struct slot led_CollisionDcelAdd(struct led *led, const utf8 id, struct dcel *dc
 struct slot led_CollisionMeshAdd(struct led *led, const utf8 id, struct mesh *mesh)
 {
     struct slot slot = empty_slot;
-	if (mesh->v_count && mesh->bvh.bt.count)
+	if (mesh->v_count && mesh->bvh.leaf.count)
 	{
 		struct c_Shape shape =
 		{
@@ -2433,7 +2433,7 @@ void led_WallSmashSimulationSetup(struct led *led)
 	{
 		ArenaPushRecord(&led->mem_persistent);
 		MeshConstruct(&led->mem_persistent, mesh, i);
-		const f32 cost = BVHOldCost(&mesh->bvh);
+		const f32 cost = BVHCost(&mesh->bvh);
 		if (cost < best_cost)
 		{
 			best_cost = cost;

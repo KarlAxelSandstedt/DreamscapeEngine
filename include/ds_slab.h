@@ -110,6 +110,9 @@ is ds_TSlab(T), DEFINE_TPOOL(T) is
     void ds_TPoolDealloc(pool)
     void ds_TPoolFlush(pool)
 
+    // TODO
+    u64  ds_TPoolAllocMemoryRequirement(length, slot_size, thread_count)
+
     // Thread-safe:
     // Add a slot and return { address, index }; full: { NULL, DS_TSLAB_NULL }.
     struct slot ds_TPoolAdd(pool)
@@ -148,6 +151,8 @@ u32     ds_TSlabSharedAlloc(struct arena *mem,
                            const u32 thread_count,
                            const u64 slot_size,
                            const u32 length);
+
+u64     ds_TSlabSharedAllocMemoryRequirement(const u32 thread_count, const u64 slot_size, const u32 length);
 
 void    ds_TSlabSharedDealloc(struct ds_TSlabShared *shared);
 
@@ -229,6 +234,8 @@ static ds_ForceInline struct slot ds_TSlabSharedAddSlot(struct ds_TSlabShared *s
 
 #define ds_TPoolAlloc(_mem_, _pool_, _length_, _thread_count_)                          \
     ds_TSlabAlloc((_mem_), (_pool_), (_length_), (_thread_count_))
+#define ds_TPoolAllocMemoryRequirement(_length_, _slot_size_, _thread_count_)           \
+    ds_TSlabSharedAllocMemoryRequirement((_thread_count_), (_slot_size_), (_length_))
 #define ds_TPoolDealloc(_pool_)     ds_TSlabDealloc(_pool_)
 #define ds_TPoolFlush(_pool_)       ds_TSlabFlush(_pool_)
 

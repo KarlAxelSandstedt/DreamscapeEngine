@@ -358,6 +358,22 @@ u32 ds_MagazinePow2Alloc(struct arena *mem,
     return 1;
 }
 
+u64 ds_MagazinePow2AllocMemoryRequirement(const u32 thread_count, const u64 slot_size, const u32 max_array_count)
+{
+    u64 local_length = 0;
+    for (u32 i = 0; i < 31; ++i)
+    {
+        local_length += 2*ds_MagazineClassLength(i, slot_size);
+    }
+
+    const u64 max_magazine_count = (u64) max_array_count / DS_MAGAZINE_LENGTH_MIN + 1;
+    const u64 thread_size = DS_CACHE_LINE + thread_count*sizeof(struct ds_MagazineThread);
+    const u64 magazine_size = DS_CACHE_LINE + max_magazine_count*sizeof(struct ds_MagazineShared);
+    const u64 index_size = DS_CACHE_LINE + (u64) max_array_count*sizeof(u32);
+    const u64 local_size = thread_count*(DS_CACHE_LINE + local_length*sizeof(u32));
+    return thread_size + magazine_size + index_size + local_size;
+}
+
 void ds_MagazinePow2Dealloc(struct ds_MagazinePow2 *storage)
 {
     if (storage->thread && storage->heap_allocated)

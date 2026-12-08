@@ -406,6 +406,8 @@ u32     ds_MagazinePow2Alloc(struct arena *mem,
                                 const u32 thread_count,
                                 const u64 slot_size,
                                 const u32 max_array_count);
+//TODO
+u64     ds_MagazinePow2AllocMemoryRequirement(const u32 thread_count, const u64 slot_size, const u32 max_array_count);
 /* Master: Dealloc memory and zero storage. With an arena, only the storage is zeroed. */
 void    ds_MagazinePow2Dealloc(struct ds_MagazinePow2 *storage);
 /* Master: Flush shared and thread magazine state; every pushed index is forgotten. */

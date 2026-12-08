@@ -142,6 +142,8 @@ ds_Array(u32)       BVHQuery(struct arena *mem, const struct BVH *bvh, const str
 
 /* Allocate empty DBVH */
 struct BVH          DBVHAlloc(struct arena *mem, const u32 initial_length, const u32 node_length, const u32 thread_count, const u32 growable);
+//TODO
+u64                 DBVHAllocMemoryRequirement(const u32 initial_length, const u32 node_length, const u32 thread_count);
 /* Flush/Reset the hierarchy  */
 void                DBVHFlush(struct BVH *bvh);
 /* Insert a leaf for (body, shape) with given bounding box, category and group.  */

@@ -50,7 +50,7 @@ mass the shape's). The oracle replays Concave's early-outs, computed as Concave 
 shape's COM starts behind, or ends more than safe_advancement in front of having advanced less than that, is not
 the TOI's business. The other triangles ("candidates") are checked as above: at a hit their smallest core distance
 lies in [target - tol, target + tol]; after a fallback the COM sphere's distance lies in its own band (target
-fallback_radius). ToiMeshRandomTest also limits the candidates to Concave's MeshQuery (the union of the shape's
+fallback_radius). ToiMeshRandomTest also limits the candidates to Concave's mesh query (the union of the shape's
 start and end boxes): a triangle outside it that the shape touches before the toi (a pointy shape turning fast,
 Concave's documented limitation; 1 in 64000 sweeps of sticks turning up to 1 rad) is counted as "outside the
 path box", not failed. Missed contacts are counted as in ToiRandomTest.
@@ -841,7 +841,7 @@ static void ToiTestTerrain(struct c_Shape *shape, struct arena *mem, const f32 h
 /*
  * The triangles of the mesh arg that ds_TimeOfImpactConcave does not skip (its early-outs, computed as it computes
  * them) and that lie within reach of the convex shape's COM path (reach: the shape's farthest point from its COM;
- * F32_INFINITY: all); path_box_only: also only those of its MeshQuery (the union of the shape's start and end boxes).
+ * F32_INFINITY: all); path_box_only: also only those of its mesh query (the union of the shape's start and end boxes).
  * Allocated on mem; count set.
  */
 static u32 *ToiTestMeshCandidates(struct arena *mem, u32 *count, const struct ds_TimeOfImpactArg *mesh, const struct ds_TimeOfImpactArg *convex, const f32 reach, const u32 path_box_only)
@@ -878,7 +878,7 @@ static u32 *ToiTestMeshCandidates(struct arena *mem, u32 *count, const struct ds
         const struct aabb bbox0 = c_ShapeBbox(convex->shape, &shape_to_mesh0);
         const struct aabb bbox1 = c_ShapeBbox(convex->shape, &shape_to_mesh1);
         const struct aabb path_box = BboxUnion(bbox0, bbox1);
-        const ds_Array(u32) query = MeshQuery(mem, m, &path_box);
+        const ds_Array(u32) query = BVHQuery(mem, &m->bvh, &path_box, 0, 0);
         for (u32 i = 0; i < query.length; ++i)
         {
             queried[query.buf[i]] = 1;

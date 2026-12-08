@@ -479,7 +479,7 @@ f32 MeshRayCastParameter(const struct mesh *mesh, const struct ray *ray)
 
 	/* nodes are popped in order of their box's entry t: stop once the best hit is nearer than the next box */
 	struct arena *mem_tmp = ArenaPushScratch();
-	struct BVHOldCastInfo info = BVHOldRayCastInit(mem_tmp, &mesh->bvh, ray);
+	struct BVHCastInfo info = BVHRayCastInit(mem_tmp, &mesh->bvh, ray);
 	while (info.hit_queue.count)
 	{
 		const u32f32 tuple = MQPop(&info.hit_queue);
@@ -488,23 +488,19 @@ f32 MeshRayCastParameter(const struct mesh *mesh, const struct ray *ray)
 			break;
 		}
 
-		if (BTLeafCheck(info.node + tuple.u))
+		if (tuple.u & BVH_LEAF)
 		{
-			const u32 tri_first = info.node[tuple.u].bt_child[0];
-			const u32 tri_last = tri_first + info.node[tuple.u].bt_child[1] - 1;
-			for (u32 i = tri_first; i <= tri_last; ++i)
+			const u32 ti = info.bvh->leaf.buf[tuple.u & ~BVH_LEAF].shape;
+			const v3u32 tri = mesh->tri[ti];
+			const f32 t = TriRayCastParameterEx(&woop, mesh->v[tri.x], mesh->v[tri.y], mesh->v[tri.z]);
+			if (t < info.hit.f)
 			{
-				const v3u32 tri = mesh->tri[mesh->leaf_tri[i]];
-				const f32 t = TriRayCastParameterEx(&woop, mesh->v[tri.x], mesh->v[tri.y], mesh->v[tri.z]);
-				if (t < info.hit.f)
-				{
-					info.hit = u32f32_inline(mesh->leaf_tri[i], t);
-				}
+				info.hit = u32f32_inline(ti, t);
 			}
 		}
 		else
 		{
-			BVHOldCastTestAndPushChildren(&info, tuple);
+			BVHCastTestAndPushChildren(&info, tuple);
 		}
 	}
 	ArenaPopScratch();

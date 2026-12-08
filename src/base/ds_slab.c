@@ -65,6 +65,11 @@ failure:
 	return 0;
 }
 
+u64 ds_TSlabSharedAllocMemoryRequirement(const u32 thread_count, const u64 slot_size, const u32 length)
+{
+	return DS_CACHE_LINE + (u64) length*slot_size + ds_MagazinePow2AllocMemoryRequirement(thread_count, slot_size, length);
+}
+
 void ds_TSlabSharedDealloc(struct ds_TSlabShared *shared)
 {
     ds_MagazinePow2Dealloc(&shared->magazine);

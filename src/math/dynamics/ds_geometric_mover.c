@@ -134,7 +134,7 @@ static void ds_GeometricMoverMeshPlanes(struct arena *mem, ds_Array(ds_Geometric
     const v3 half = M3V3Mul(rot_abs, local.max);
     const struct aabb bbox = { .min = V3Sub(pos, half), .max = V3Add(pos, half) };
 
-    const ds_Array(u32) query = MeshQuery(mem, mesh, &bbox);
+    const ds_Array(u32) query = BVHQuery(mem, &mesh->bvh, &bbox, 0, 0);
     for (u32 i = 0; i < query.length; ++i)
     {
         const u32 *v = mesh->tri[query.buf[i]].buf;
@@ -356,7 +356,7 @@ static f32 ds_GeometricMoverCastConcave(const struct capsule *mover, const struc
     const v3 delta_mesh = M3V3Mul(rot, delta);
 
     struct arena *tmp = ArenaPushScratch();
-    struct BVHOldCastInfo info = BVHOldAabbCastInit(tmp, &mesh->bvh, &bbox, delta_mesh);
+    struct BVHCastInfo info = BVHAabbCastInit(tmp, &mesh->bvh, &bbox, delta_mesh);
     info.hit = u32f32_inline(U32_MAX, toi);
     while (info.hit_queue.count)
     {
@@ -366,55 +366,56 @@ static f32 ds_GeometricMoverCastConcave(const struct capsule *mover, const struc
             break;
         }
 
-        if (BTLeafCheck(info.node + tuple.u))
+        if (tuple.u & BVH_LEAF)
         {
-            const u32 tri_first = info.node[tuple.u].bt_child[0];
-            const u32 tri_last = tri_first + info.node[tuple.u].bt_child[1] - 1;
-            for (u32 i = tri_first; i <= tri_last; ++i)
+            const u32 ti = info.bvh->leaf.buf[tuple.u & ~BVH_LEAF].shape;
+            const u32 *v = mesh->tri[ti].buf;
+
+            const struct aabb tri_bbox = 
+            { 
+                .min = V3Min(V3Min(mesh->v[v[0]], mesh->v[v[1]]), mesh->v[v[2]]), 
+                .max = V3Max(V3Max(mesh->v[v[0]], mesh->v[v[1]]), mesh->v[v[2]]) 
+            };
+            const intv interval = AabbRayCastInterval(&info.ray, &tri_bbox);
+            const f32 t = F32Max(interval.low, 0.0f);
+            if (interval.high < t || info.hit.f < interval.low)
             {
-                const u32 *v = mesh->tri[mesh->leaf_tri[i]].buf;
+                continue;
+            }
 
-                const struct aabb tri_bbox = 
-                { 
-                    .min = V3Min(V3Min(mesh->v[v[0]], mesh->v[v[1]]), mesh->v[v[2]]), 
-                    .max = V3Max(V3Max(mesh->v[v[0]], mesh->v[v[1]]), mesh->v[v[2]]) 
-                };
-                const intv interval = AabbRayCastInterval(&info.ray, &tri_bbox);
-                const f32 t = F32Max(interval.low, 0.0f);
-                if (interval.high < t || info.hit.f < interval.low)
-                {
-                    continue;
-                }
+            v3 tri[3];
+            for (u32 k = 0; k < 3; ++k)
+            {
+                tri[k] = M3V3Mul(rot_inv, V3Sub(mesh->v[v[k]], pos));
+            }
 
-                v3 tri[3];
-                for (u32 k = 0; k < 3; ++k)
-                {
-                    tri[k] = M3V3Mul(rot_inv, V3Sub(mesh->v[v[k]], pos));
-                }
+            /*
+             * TODO: investigate a box test here, in the mover's frame (tri's box against local swept along
+             * delta): tighter than the mesh-space test above when the mesh is rotated.
+             */
 
-                /*
-                 * TODO: we deviate from ordinary contacts here, we do back side culling. We should consdier
-                 * whether or not back-culling should be done for all cases.
-                 */
-                const v3 cross = V3Cross(V3Sub(tri[1], tri[0]), V3Sub(tri[2], tri[0]));
-                if (V3Dot(cross, tri[0]) > 0.0f)
-                {
-                    continue;
-                }
+            /*
+             * TODO: we deviate from ordinary contacts here, we do back side culling. We should consdier
+             * whether or not back-culling should be done for all cases.
+             */
+            const v3 cross = V3Cross(V3Sub(tri[1], tri[0]), V3Sub(tri[2], tri[0]));
+            if (V3Dot(cross, tri[0]) > 0.0f)
+            {
+                continue;
+            }
 
-                struct GJKVertexSet vset_tri;
-                GJKVertexSetTriangle(&vset_tri, tri);
-                const ds_Transform t_identity = ds_TransformIdentity();
-                const f32 t_tri = ds_GeometricMoverCastConvex(mover, &vset_tri, 0.0f, &t_identity, delta, info.hit.f);
-                if (t_tri < info.hit.f)
-                {
-                    info.hit = u32f32_inline(mesh->leaf_tri[i], t_tri);
-                }
+            struct GJKVertexSet vset_tri;
+            GJKVertexSetTriangle(&vset_tri, tri);
+            const ds_Transform t_identity = ds_TransformIdentity();
+            const f32 t_tri = ds_GeometricMoverCastConvex(mover, &vset_tri, 0.0f, &t_identity, delta, info.hit.f);
+            if (t_tri < info.hit.f)
+            {
+                info.hit = u32f32_inline(ti, t_tri);
             }
         }
         else
         {
-            BVHOldCastTestAndPushChildren(&info, tuple);
+            BVHCastTestAndPushChildren(&info, tuple);
         }
     }
 

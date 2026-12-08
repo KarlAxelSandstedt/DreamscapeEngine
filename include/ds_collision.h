@@ -54,7 +54,6 @@ DEFINE_ARRAY_STRUCT(plane);
 /*
 A struct BVHOld is a binary tree of boxes; a leaf holds a shape index and a body index (struct BVHOldNode).
     DBVHOld*                dynamic: leaves are inserted and removed one at a time
-    MeshConstruct           static, over a triangle mesh: built once; the leaves index mesh.leaf_tri
 */
 
 struct BVHOldNode
@@ -121,24 +120,17 @@ struct mesh
 	v3u32 *			        tri;
 	u32			            v_count;
 	u32			            tri_count;
-	struct BVHOld		        bvh;
-	u32 *			        leaf_tri;	/* leaf_tri[tri_count]: the mesh's triangle indices in leaf order; a leaf's shape index indexes it */
-    u32                     depth;      /* the deepest leaf's depth, root = 0 */
+	struct BVH		        bvh;
 };
 
 /*
- * Build the bvh (bvh, leaf_tri, depth) of the mesh's v, tri, v_count and tri_count, which the caller sets; the
+ * Build the bvh of the mesh's v, tri, v_count and tri_count, which the caller sets; the
  * arrays stay the caller's (bin_count: split candidates per axis, build quality). No triangles or out of memory:
- * an empty bvh, leaf_tri NULL.
+ * an empty bvh.
  */
 void                MeshConstruct(struct arena *mem, struct mesh *mesh, const u32 bin_count);
 /* Return the bounding box of all v_count vertices, unreferenced ones included; no vertices: the zero box */
 struct aabb         MeshBbox(const struct mesh *mesh);
-/* 
- * Return the triangles (allocated on arena) whose bounding boxes overlap bbox (mesh frame),
- * in leaf order.
- */
-ds_Array(u32)       MeshQuery(struct arena *mem, const struct mesh *mesh, const struct aabb *bbox);
 
 /********************************** SHAPES **********************************/
 

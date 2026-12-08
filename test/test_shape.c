@@ -783,7 +783,7 @@ static struct test_Output ShapeDatabaseTest(struct test_Environment *env)
     TEST_EQUAL(SDB_STUB, c_ShapeDBLookup(&db, Utf8Inline("box_3")).index);
     TEST_EQUAL(index[4], c_ShapeDBLookup(&db, Utf8Inline("box_4")).index);
 
-    /* a mesh's copy owns its vertices, triangles, leaf order and nodes */
+    /* a mesh's copy owns its vertices, triangles and bvh */
     const v3 quad_v[4] = { V3(0.0f, 0.0f, 0.0f), V3(0.0f, 0.0f, 1.0f), V3(1.0f, 0.0f, 0.0f), V3(1.0f, 0.0f, 1.0f) };
     const v3u32 quad_tri[2] = { { .buf = { 0, 1, 2 } }, { .buf = { 2, 1, 3 } } };
     struct c_Shape quad = { .type = C_SHAPE_TRI_MESH, .mesh = { .v_count = 4, .tri_count = 2 } };
@@ -796,8 +796,8 @@ static struct test_Output ShapeDatabaseTest(struct test_Environment *env)
     TEST_TRUE(quad_index != SDB_STUB);
     memset(quad.mesh.v, 0xff, sizeof(quad_v));
     memset(quad.mesh.tri, 0xff, sizeof(quad_tri));
-    memset(quad.mesh.leaf_tri, 0xff, quad.mesh.tri_count*sizeof(u32));
-    memset(quad.mesh.bvh.pool.buf, 0xff, quad.mesh.bvh.pool.count_max*sizeof(struct BVHOldNode));
+    memset(quad.mesh.bvh.leaf.buf, 0xff, quad.mesh.bvh.leaf.count_max*sizeof(struct BVHLeaf));
+    memset(quad.mesh.bvh.node.buf, 0xff, quad.mesh.bvh.node.shared.length*sizeof(struct BVHNode));
     const struct mesh *copy = &c_ShapeDBShape(&db, quad_index)->mesh;
     TEST_EQUAL(4, copy->v_count);
     TEST_EQUAL(2, copy->tri_count);
@@ -809,9 +809,9 @@ static struct test_Output ShapeDatabaseTest(struct test_Environment *env)
     {
         TEST_TRUE(copy->tri[i].x == quad_tri[i].x && copy->tri[i].y == quad_tri[i].y && copy->tri[i].z == quad_tri[i].z);
     }
-    TEST_TRUE(copy->leaf_tri[0] < 2 && copy->leaf_tri[0] + copy->leaf_tri[1] == 1);
-    BVHOldValidate(&copy->bvh);
-    const struct aabb root = copy->bvh.pool.buf[copy->bvh.bt.root].bbox;
+    TEST_TRUE(copy->bvh.leaf.count == 2 && copy->bvh.leaf.buf[0].shape < 2 && copy->bvh.leaf.buf[0].shape + copy->bvh.leaf.buf[1].shape == 1);
+    BVHValidate(&copy->bvh);
+    const struct aabb root = AABBWideUnion(&copy->bvh.node.buf[BVH_ROOT].box);
     TEST_TRUE(root.min.x == 0.0f && root.min.z == 0.0f && root.max.x == 1.0f && root.max.z == 1.0f);
 
     c_ShapeDBDealloc(&db);

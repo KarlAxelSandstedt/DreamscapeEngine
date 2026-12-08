@@ -59,6 +59,13 @@ struct BVH DBVHAlloc(struct arena *mem, const u32 initial_length, const u32 node
     return bvh;
 }
 
+u64 DBVHAllocMemoryRequirement(const u32 initial_length, const u32 node_length, const u32 thread_count)
+{
+    const u64 leaf_size = ds_PoolAllocMemoryRequirement(initial_length, sizeof(struct BVHLeaf));
+    const u64 node_size = ds_TPoolAllocMemoryRequirement(node_length, sizeof(struct BVHNode), thread_count);
+    return leaf_size + node_size;
+}
+
 void BVHFree(struct BVH *bvh)
 {
     ds_TPoolDealloc(bvh->node);
