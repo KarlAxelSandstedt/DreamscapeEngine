@@ -48,7 +48,7 @@ static struct ds_RuntimeConfig ds_ConfigDefault(void)
     config.dynamics_worker_framesize = 8*1024*1024;
     config.dynamics_subtree_limit = 512;
     config.dynamics_leaf_rebuild_budget = 1024;
-    config.dynamics_top_rebuild_limit = 128;
+    config.dynamics_top_rebuild_limit = 64;
     config.server_framesize = 32*1024*1024;
     config.vm_commit_chunk_size = 1024*1024;
     config.vm_size_manifold_allocator = (u64) 1024*1024*1024;

@@ -59,7 +59,7 @@ Output, one record a line, fields separated by '|' (the keys are in WorldSample 
 
 Performance builds: BVHWorldsRun runs the runs of world_run[] that bvh_worlds.txt in the working directory
 selects (words, each the beginning of a run's id). Correctness: BVHWorldsSmokeTest runs every world small, with
-DBVHWideValidate after every tick.
+DBVHWideValidate after every tick; BVHWorldsLimitsTest runs a few of them under limits at the ends of their ranges.
 */
 
 #define WORLD_SPECULATIVE       0.02f       /* the solver's speculative distance at its default */
@@ -96,6 +96,7 @@ enum WorldTimer
     WORLD_TIMER_WALK,
     WORLD_TIMER_UNITS,
     WORLD_TIMER_TOP,
+    WORLD_TIMER_BUILD,                      /* a whole rebuild of the tree that a run or a world asks for */
     WORLD_TIMER_QUERY,                      /* + 3 * (0 the tree, 1 the reference) + the query set */
     WORLD_TIMER_WHOLE = WORLD_TIMER_QUERY + 6,
     WORLD_TIMER_COUNT,
@@ -105,7 +106,7 @@ enum WorldTimer
 
 static const char *world_timer_id[WORLD_TIMER_COUNT] =
 {
-    "insert", "remove", "reinsert", "walk", "units", "top",
+    "insert", "remove", "reinsert", "walk", "units", "top", "build",
     "pairs", "leaves", "probes", "r_pairs", "r_leaves", "r_probes", "whole",
 };
 
@@ -515,6 +516,18 @@ static void WorldMarkRebuilt(struct World *w, const u32 node, const u32 tick)
             }
         }
     }
+}
+
+/* the tree is rebuilt whole, as a user of the pipeline could ask after a mass insert or removal */
+static void WorldBuild(struct World *w, const u32 tick)
+{
+    ArenaPushRecord(&w->mem);
+    WorldTimeBegin(w, WORLD_TIMER_BUILD);
+    DBVHWideSubtreeRebuild(&w->mem, &w->tree, DBVH_WIDE_ROOT);
+    WorldTimeEnd(w, WORLD_TIMER_BUILD);
+    ArenaPopRecord(&w->mem);
+    w->items[WORLD_TIMER_BUILD] += w->present;
+    WorldMarkRebuilt(w, DBVH_WIDE_ROOT, tick);
 }
 
 /* one tick of the pipeline's proxy tree stage, on this thread */
@@ -1326,6 +1339,7 @@ static void W03StreamingStep(struct World *w, const u32 tick)
 W4 Burst
   World: a field of count leaves that has settled; at two fifths of the run k leaves are created in one tick inside
     a small volume (loop order) and fly apart for 400 ticks; at seven tenths all of them are removed in one tick.
+    Variant bit 0: the tree is rebuilt whole in the burst's tick, after the inserts; bit 1: in the removal's tick.
   Why: the owner's own case: "if the game at an instant would add 10000 boxes in the middle of running, we won't
     just run a full-rebuild, we built all of this incremental stuff to handle such cases over time". An explosion's
     debris: all of it lands in one unit's region, that unit grows far past the limit, its neighbours' boxes inflate
@@ -1385,6 +1399,12 @@ static void W04BurstStep(struct World *w, const u32 tick)
         WorldRemoveBatch(w, w->batch, debris);
     }
 
+    if ((tick == w->event[0] && (w->run->variant & 1)) || (tick == w->event[2] && (w->run->variant & 2)))
+    {
+        WorldBuild(w, tick);
+        w->walk = (struct DBVHWideWalk) { 0 };
+    }
+
     if (tick == w->event[0] + w->event[1] + 2)
     {
         w->mover_count = 0;
@@ -1416,6 +1436,7 @@ static void WorldRecordedBlock(struct World *w, const u32 side, const u32 ox, co
 W5 Hot spot
   World: count leaves that never move; one region of 32 x 32 stacks (4,096 leaves) in the middle does the large
     scene's collapse, its first 192 ticks recorded once from the physics and replayed in place, forth and back.
+    Variant 1: the region's leaves are the pile's bodies instead, variant 2 the wall smash's.
   Why: the realistic large world: nearly everything sleeps (a sleeping shape keeps its leaf), a small part is
     active. The walk is a round robin over all units, changed or not: the hot spot's units come round every
     n / budget ticks and have only the greedy re-insert in between. The top rebuild costs by n while 0.4 % moves.
@@ -1429,7 +1450,7 @@ static void W05HotSpotInit(struct World *w)
     const u32 block = U32Min(side, 32);
     const u32 origin = ((side - block) / 2) & ~(u32) 3;
     w->count = WorldFieldCentered(w, side);
-    w->recording = WorldRecordingGet(0, WorldRecordingTicks(w));
+    w->recording = WorldRecordingGet(w->run->variant, WorldRecordingTicks(w));
     WorldRecordedBlock(w, side, origin, origin, block, 0);
     WorldOrderIdentity(w, w->count);
     WorldMoversFromMotion(w);
@@ -2321,6 +2342,17 @@ static const struct WorldRun world_run[] =
     WORLD_BUILT_RUN("W01.grid.L.shuffled.built",    W01GridInit, WORLD_L, 3, 1542, 64),
     WORLD_BUILT_RUN("W21.shapes.M.volume.built",    W21ShapesInit, WORLD_M, 3, 260, 13),
     WORLD_BUILT_RUN("W13.recorded.S.pile.built",    W13RecordedInit, WORLD_S, 1, 1024, 16),
+
+    /* a rebuild asked for at an event, the field's nine rounds after one, the pile as a hot spot, built hot spots */
+    WORLD_FIELD_RUN("W04.burst.L.build.in",     W04BurstInit, W04BurstStep, WORLD_L, 1, 10000, 0.0f, 2560, 32),
+    WORLD_FIELD_RUN("W04.burst.L.build.out",    W04BurstInit, W04BurstStep, WORLD_L, 2, 10000, 0.0f, 2560, 32),
+    WORLD_FIELD_RUN("W04.burst.L.build.both",   W04BurstInit, W04BurstStep, WORLD_L, 3, 10000, 0.0f, 2560, 32),
+    WORLD_FIELD_RUN("W04.burst.L.long",         W04BurstInit, W04BurstStep, WORLD_L, 0, 10000, 0.0f, 7680, 64),
+    WORLD_FIELD_RUN("W05.hotspot.M.pile",       W05HotSpotInit, NULL, WORLD_M, 1, 0, 0.0f, 1024, 16),
+    WORLD_FIELD_RUN("W05.hotspot.L.pile",       W05HotSpotInit, NULL, WORLD_L, 1, 0, 0.0f, 1536, 32),
+    WORLD_BUILT_RUN("W05.built.L",              W05HotSpotInit, WORLD_L, 0, 1536, 32),
+    WORLD_BUILT_RUN("W05.built.L.pile",         W05HotSpotInit, WORLD_L, 1, 1536, 32),
+    WORLD_BUILT_RUN("W01.grid.L.loop.built",    W01GridInit, WORLD_L, 0, 1542, 64),
 };
 
 /* every world once, small */
@@ -2332,7 +2364,9 @@ static const struct WorldRun world_smoke_run[] =
     WORLD_FIELD_RUN("W02.smoke.middle",     W02RopeInit, NULL, 701, 2, 0, 0.0f, 12, 4),
     WORLD_FIELD_RUN("W03.smoke",            W03StreamingInit, W03StreamingStep, 2048, 0, 4, 0.0f, 48, 6),
     WORLD_FIELD_RUN("W04.smoke",            W04BurstInit, W04BurstStep, 1024, 0, 300, 0.0f, 40, 5),
+    WORLD_FIELD_RUN("W04.smoke.build",      W04BurstInit, W04BurstStep, 1024, 3, 300, 0.0f, 40, 5),
     WORLD_FIELD_RUN("W05.smoke",            W05HotSpotInit, NULL, 16384, 0, 0, 0.0f, 40, 8),
+    WORLD_FIELD_RUN("W05.smoke.pile",       W05HotSpotInit, NULL, 16384, 1, 0, 0.0f, 40, 8),
     WORLD_FIELD_RUN("W06.smoke",            W06HotSpotsInit, NULL, 16384, 0, 0, 0.0f, 40, 8),
     WORLD_FIELD_RUN("W07.smoke",            W07FrontInit, W07FrontStep, 1024, 1, 0, 0.0f, 320, 40),
     WORLD_FIELD_RUN("W07.smoke.drift",      W07FrontInit, W07FrontStep, 1024, 2, 0, 0.0f, 320, 40),
@@ -2387,12 +2421,13 @@ static void WorldReset(struct World *w)
 
 /*
 Runs run: the world is built and ticked run->ticks times, sampled before the first tick, after it, and then every
-run->sample_every ticks. With the performance API the run is repeated under the repetition tester (every timer its
-own tester, a retry time of 1 s; at most 12 repetitions, 4 of a run longer than 2 s, 3 above 20 s, 2 above 60 s;
-none begun that would end after ns_stop) and the T, X, Q, C records are printed. Returns the failed checks: a query whose hits differ between
-the tree and the reference or between WorldQueryCount and DBVHWideQuery, a tree that lost a leaf.
+run->sample_every ticks. limits: the subtree limit, the leaf budget and the top limit; NULL: the config's. With
+the performance API the run is repeated under the repetition tester (every timer its own tester, a retry time of
+1 s; at most 12 repetitions, 4 of a run longer than 2 s, 3 above 20 s, 2 above 60 s; none begun that would end
+after ns_stop) and the T, X, Q, C records are printed. Returns the failed checks: a query whose hits differ
+between the tree and the reference or between WorldQueryCount and DBVHWideQuery, a tree that lost a leaf.
 */
-static u32 WorldRunExecute(const struct WorldRun *run, const u32 validate, const u32 print, const u64 ns_stop)
+static u32 WorldRunExecute(const struct WorldRun *run, const u32 *limits, const u32 validate, const u32 print, const u64 ns_stop)
 {
     struct World *w = ds_Alloc(sizeof(struct World), DS_CACHE_LINE);
     memset(w, 0, sizeof(struct World));
@@ -2402,6 +2437,13 @@ static u32 WorldRunExecute(const struct WorldRun *run, const u32 validate, const
     w->subtree_limit = g_config->dynamics_subtree_limit;
     w->leaf_budget = g_config->dynamics_leaf_rebuild_budget;
     w->top_limit = g_config->dynamics_top_rebuild_limit;
+    if (limits)
+    {
+        w->subtree_limit = limits[0];
+        w->leaf_budget = limits[1];
+        w->top_limit = limits[2];
+    }
+
     w->validate = validate;
     w->start = ds_Alloc(n*sizeof(v3), DS_CACHE_LINE);
     w->velocity = ds_Alloc(n*sizeof(v3), DS_CACHE_LINE);
@@ -2473,9 +2515,7 @@ static u32 WorldRunExecute(const struct WorldRun *run, const u32 validate, const
         WorldAddBatch(w, w->order, w->order_count, 0);
         if (run->built && w->present)
         {
-            ArenaPushRecord(&w->mem);
-            DBVHWideSubtreeRebuild(&w->mem, &w->tree, DBVH_WIDE_ROOT);
-            ArenaPopRecord(&w->mem);
+            WorldBuild(w, 0);
         }
 
         if (w->present)
@@ -2750,7 +2790,7 @@ void BVHWorldsRun(void)
             continue;
         }
 
-        WorldRunExecute(world_run + r, 0, 1, ns_start + (u64) WORLD_STOP_SECONDS * NSEC_PER_SEC);
+        WorldRunExecute(world_run + r, NULL, 0, 1, ns_start + (u64) WORLD_STOP_SECONDS * NSEC_PER_SEC);
     }
     ArenaFree(&mem);
 }
@@ -2766,7 +2806,48 @@ static struct test_Output BVHWorldsSmokeTest(struct test_Environment *env)
     u32 failures = 0;
     for (u32 r = 0; r < sizeof(world_smoke_run) / sizeof(world_smoke_run[0]); ++r)
     {
-        failures += WorldRunExecute(world_smoke_run + r, 1, 0, 0);
+        failures += WorldRunExecute(world_smoke_run + r, NULL, 1, 0, 0);
+    }
+    TEST_TRUE(failures == 0);
+
+    return output;
+}
+
+/* creation in order, a chain, inserts and removals, a burst with its rebuilds, a gas, mixed sizes */
+static const struct WorldRun world_limits_run[] =
+{
+    WORLD_FIELD_RUN("W01.limits",   W01GridInit, NULL, 1024, 0, 0, 0.0f, 24, 8),
+    WORLD_FIELD_RUN("W02.limits",   W02RopeInit, NULL, 700, 0, 0, 0.0f, 24, 8),
+    WORLD_FIELD_RUN("W03.limits",   W03StreamingInit, W03StreamingStep, 2048, 0, 4, 0.0f, 48, 6),
+    WORLD_FIELD_RUN("W04.limits",   W04BurstInit, W04BurstStep, 1024, 3, 300, 0.0f, 40, 5),
+    WORLD_FIELD_RUN("W08.limits",   W08GasInit, NULL, 1024, 1000, 0, 1.0f, 40, 8),
+    WORLD_FIELD_RUN("W20.limits",   W20SpectrumInit, NULL, 1024, 0, 0, 0.1f, 40, 8),
+};
+
+/* subtree limit, leaf budget, top limit */
+static const u32 world_limits[][3] =
+{
+    { 4, 1, 4 },
+    { 4, 1 << 20, 4 },
+    { 512, 1, 512 },
+    { 1 << 20, 1 << 20, 1 << 20 },
+    { 8, 64, 128 },
+    { 128, 256, 8 },
+};
+
+/* a few worlds, small, under limits at the ends of their ranges and beyond the tree's size; validated as the smoke test */
+static struct test_Output BVHWorldsLimitsTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+    (void) env;
+
+    u32 failures = 0;
+    for (u32 l = 0; l < sizeof(world_limits) / sizeof(world_limits[0]); ++l)
+    {
+        for (u32 r = 0; r < sizeof(world_limits_run) / sizeof(world_limits_run[0]); ++r)
+        {
+            failures += WorldRunExecute(world_limits_run + r, world_limits[l], 1, 0, 0);
+        }
     }
     TEST_TRUE(failures == 0);
 
@@ -2776,6 +2857,7 @@ static struct test_Output BVHWorldsSmokeTest(struct test_Environment *env)
 static struct test_Output (*bvh_worlds_tests[])(struct test_Environment *) =
 {
     BVHWorldsSmokeTest,
+    BVHWorldsLimitsTest,
 };
 
 struct suite_Correctness m_bvh_worlds_suite =
