@@ -1775,6 +1775,8 @@ u32 ds_CGraphTryDeserialize(struct SS *ss, struct ds_Dynamics *pipeline)
 #define DS_SNAPSHOT_BVH_WALK_SIZE (sizeof(u64) + 2*sizeof(u32))
 /* static_bvh_dirty, after the walk */
 #define DS_SNAPSHOT_BVH_STATIC_DIRTY_SIZE sizeof(u32)
+/* kinematic_bvh_dirty, after static_bvh_dirty */
+#define DS_SNAPSHOT_BVH_KINEMATIC_DIRTY_SIZE sizeof(u32)
 
 /*
  * Every contact's ds_ContactNarrow is serialized after the contact pool; computes by their owners: cgraph
@@ -1807,6 +1809,7 @@ u64 ds_DynamicsSerializeSize(const struct ds_Dynamics *pipeline)
 		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_KINEMATIC])
 		+ DS_SNAPSHOT_BVH_WALK_SIZE
 		+ DS_SNAPSHOT_BVH_STATIC_DIRTY_SIZE
+		+ DS_SNAPSHOT_BVH_KINEMATIC_DIRTY_SIZE
 		+ ds_BitSetSerializeSize(&pipeline->shape_dirty_set)
 		+ ds_ProxyQueryCPoolSerializeSize(&pipeline->dirty_shape_query)
 		+ ds_PhysicsEventPoolSerializeSize(&pipeline->event_pool)
@@ -1907,6 +1910,7 @@ void ds_DynamicsSerialize(struct SS *ss, const struct ds_Dynamics *pipeline)
 	SSWriteU32Le(ss, pipeline->dbvh_walk.depth);
 	SSWriteU32Le(ss, pipeline->dbvh_walk.next);
 	SSWriteU32Le(ss, pipeline->static_bvh_dirty);
+	SSWriteU32Le(ss, pipeline->kinematic_bvh_dirty);
 	ds_BitSetSerialize(ss, &pipeline->shape_dirty_set);
 	ds_ProxyQueryCPoolSerialize(ss, &pipeline->dirty_shape_query);
 	ds_PhysicsEventPoolSerialize(ss, &pipeline->event_pool);
@@ -2043,7 +2047,7 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_DYNAMIC], bvh_node_length, g_config->thread_count, GROWABLE)
 		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_STATIC], bvh_node_length, g_config->thread_count, GROWABLE)
 		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_KINEMATIC], bvh_node_length, g_config->thread_count, GROWABLE)
-		|| SSBytesLeft(ss) < DS_SNAPSHOT_BVH_WALK_SIZE + DS_SNAPSHOT_BVH_STATIC_DIRTY_SIZE)
+		|| SSBytesLeft(ss) < DS_SNAPSHOT_BVH_WALK_SIZE + DS_SNAPSHOT_BVH_STATIC_DIRTY_SIZE + DS_SNAPSHOT_BVH_KINEMATIC_DIRTY_SIZE)
 	{
 		goto failure;
 	}
@@ -2052,11 +2056,13 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 	pipeline->dbvh_walk.depth = SSReadU32Le(ss);
 	pipeline->dbvh_walk.next = SSReadU32Le(ss);
 	pipeline->static_bvh_dirty = SSReadU32Le(ss);
+	pipeline->kinematic_bvh_dirty = SSReadU32Le(ss);
 
 	/* the contact pool precedes its owners, which check their contact indices against it */
 	if (pipeline->dbvh_walk.depth > 32
 		|| pipeline->dbvh_walk.next > BVH_UP
 		|| pipeline->static_bvh_dirty > 1
+		|| pipeline->kinematic_bvh_dirty > 1
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->shape_dirty_set, GROWABLE)
 		|| !ds_ProxyQueryCPoolTryDeserialize(NULL, ss, &pipeline->dirty_shape_query, GROWABLE)
 		|| !ds_PhysicsEventPoolTryDeserialize(NULL, ss, &pipeline->event_pool, GROWABLE)

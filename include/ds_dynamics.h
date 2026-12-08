@@ -303,6 +303,7 @@ transform, ds_Body must also store its center of mass:
 #define ds_ShapeMotion(b)	    ((b)->pool_flags & DS_MOTION_MASK)
 #define ds_ShapeStaticCheck(b)	(ds_ShapeMotion(b) == DS_MOTION_STATIC)
 #define ds_ShapeDynamicCheck(b)	((b)->pool_flags & DS_MOTION_DYNAMIC)
+#define ds_ShapeKinematicCheck(b)	((b)->pool_flags & DS_MOTION_KINEMATIC)
 #define ds_ShapeSensorCheck(b)	((b)->pool_flags & DS_SHAPE_SENSOR)
 #define ds_ShapeConcaveCheck(b)	((b)->pool_flags & DS_CONCAVE)
 
@@ -2265,6 +2266,7 @@ struct ds_Dynamics
     struct BVH                      bvh[3];                 /* [motion]: the bvh of the static, dynamic and kinematic shapes */
     struct BVHWalk                  dbvh_walk;              /* bvh[DS_MOTION_DYNAMIC]: where its subtree rebuilds go on */
     u32                             static_bvh_dirty;       /* a static shape was added or removed since bvh[DS_MOTION_STATIC]'s last rebuild */
+    u32                             kinematic_bvh_dirty;    /* a kinematic shape was added, removed or re-inserted since bvh[DS_MOTION_KINEMATIC]'s last rebuild */
 
     struct ds_BitSet                shape_dirty_set;        /* the shapes whose proxy box changed since the last broadphase: they query for pairs, then the set is cleared */
     ds_CPool(ds_ProxyQuery)         dirty_shape_query;      /* per shape index: the broadphase's new pairs of the frame */

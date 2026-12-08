@@ -10810,6 +10810,189 @@ static struct test_Output DynamicsStaticTreeRebuildTest(struct test_Environment 
     return output;
 }
 
+/* 1 if the pipeline's flag is set; then a tick, and 1 if the flag is clear and the kinematic tree's cost is expected. Prints what failed. */
+static u32 KinematicTreeTestTick(struct ds_Dynamics *pipeline, const char *what, const f32 expected)
+{
+    const u32 was_dirty = pipeline->kinematic_bvh_dirty;
+    SnapshotTestTick(pipeline);
+    const struct BVH *bvh = pipeline->bvh + DS_MOTION_KINEMATIC;
+    BVHValidate(bvh);
+    const f32 cost = BVHCost(bvh);
+    if (was_dirty != 1 || pipeline->kinematic_bvh_dirty != 0 || cost != expected)
+    {
+        fprintf(stderr, "kinematic tree, %s: flag %u before the tick and %u after, cost %f, a whole rebuild's %f\n",
+            what, was_dirty, pipeline->kinematic_bvh_dirty, (f64) cost, (f64) expected);
+        return 0;
+    }
+
+    return 1;
+}
+
+/*
+The kinematic tree is rebuilt whole by the first tick after a kinematic shape was added, removed or re-inserted
+(kinematic_bvh_dirty). A lattice of resting kinematic boxes of mixed sizes added row by row, a kinematic sensor
+box, a dynamic box and a static box:
+    1. a new pipeline's flag is clear, and a dynamic or a static shape leaves it clear, added or removed;
+    2. the kinematic adds set it, and a snapshot taken then carries it; the tick clears it and leaves the tree a
+       whole rebuild gives: the BVHCost of a copy of the inserted tree rebuilt from its root, which is another
+       than the inserted tree's. The snapshot's copy does the same in its first tick;
+    3. a tick in which no kinematic body moves leaves the flag clear and the tree as it was;
+    4. one body moved out of its proxy by a tick: that tick's re-insert sets the flag. The body stopped, the
+       next tick clears it and leaves a whole rebuild's tree;
+    5. a kinematic sensor added, then every second kinematic body removed: the flag, and the next tick's tree is
+       a whole rebuild's again;
+    6. every kinematic body removed: the flag, and the next tick leaves an empty tree.
+*/
+static struct test_Output DynamicsKinematicTreeRebuildTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    struct arena mem = ArenaAlloc(NULL, 32*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 16, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    const struct BVH *bvh = pipeline.bvh + DS_MOTION_KINEMATIC;
+    u32 ok = 1;
+
+    const v3 half[3] = { V3(0.25f, 0.25f, 0.25f), V3(0.75f, 0.25f, 0.5f), V3(0.4f, 0.9f, 0.3f) };
+    u32 cshape[3];
+    cshape[0] = c_ShapeDBAdd(&cshape_db, Utf8Inline("kinematic_tree_0"), &(struct c_Shape) { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, half[0]) }).index;
+    cshape[1] = c_ShapeDBAdd(&cshape_db, Utf8Inline("kinematic_tree_1"), &(struct c_Shape) { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, half[1]) }).index;
+    cshape[2] = c_ShapeDBAdd(&cshape_db, Utf8Inline("kinematic_tree_2"), &(struct c_Shape) { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, half[2]) }).index;
+    struct ds_ShapePrefab prefab =
+    {
+        .cshape = cshape[0],
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    const ds_Transform t_identity = ds_TransformIdentity();
+    u64 id = 1;
+
+    /* 1. */
+    const u32 dirty_new = pipeline.kinematic_bvh_dirty;
+    const ds_BodyId dynamic = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(-50.0f, 0.0f, 0.0f), id);
+    ds_ShapeAdd(&pipeline, &prefab, &t_identity, dynamic, id);
+    id += 1;
+    const ds_BodyId fixed = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(-60.0f, 0.0f, 0.0f), id);
+    ds_ShapeAdd(&pipeline, &prefab, &t_identity, fixed, id);
+    const u32 dirty_others_added = pipeline.kinematic_bvh_dirty;
+    ds_BodyRemove(&mem, &pipeline, dynamic);
+    ds_BodyRemove(&mem, &pipeline, fixed);
+    if (dirty_new || dirty_others_added || pipeline.kinematic_bvh_dirty)
+    {
+        fprintf(stderr, "kinematic tree: the flag is %u in a new pipeline, %u after a dynamic and a static shape's add, %u after their removal\n",
+            dirty_new, dirty_others_added, pipeline.kinematic_bvh_dirty);
+        ok = 0;
+    }
+
+    /* 2. */
+    ds_BodyId body[STATIC_TREE_TEST_COUNT];
+    u32 sequence = 2463534242u;
+    for (u32 i = 0; i < STATIC_TREE_TEST_COUNT; ++i)
+    {
+        const u32 ix = i % STATIC_TREE_TEST_SIDE;
+        const u32 iy = (i / STATIC_TREE_TEST_SIDE) % STATIC_TREE_TEST_SIDE;
+        const u32 iz = i / (STATIC_TREE_TEST_SIDE*STATIC_TREE_TEST_SIDE);
+        sequence = sequence*1664525u + 1013904223u;
+        prefab.cshape = cshape[(sequence >> 16) % 3];
+        id += 1;
+        body[i] = SensorFetchTestBody(&pipeline, DS_MOTION_KINEMATIC, V3(2.0f*(f32) ix, 2.0f*(f32) iy, 2.0f*(f32) iz), id);
+        ds_ShapeAdd(&pipeline, &prefab, &t_identity, body[i], id);
+    }
+
+    const f32 cost_inserted = BVHCost(bvh);
+    f32 cost_rebuilt = StaticTreeTestRebuiltCost(&mem, bvh);
+    if (cost_rebuilt == cost_inserted || bvh->leaf.count != STATIC_TREE_TEST_COUNT)
+    {
+        fprintf(stderr, "kinematic tree: %u leaves; the inserted tree costs %f and a whole rebuild of it %f: the test needs them to differ\n",
+            bvh->leaf.count, (f64) cost_inserted, (f64) cost_rebuilt);
+        ok = 0;
+    }
+
+    struct SS snap = SSAlloc(&mem, ds_DynamicsSerializeSize(&pipeline));
+    ds_DynamicsSerialize(&snap, &pipeline);
+    snap.bit_index = 0;
+    struct ds_Dynamics copy;
+    if (!ds_DynamicsTryDeserialize(&mem, &snap, &copy, &external))
+    {
+        fprintf(stderr, "kinematic tree: the snapshot did not restore\n");
+        ok = 0;
+    }
+    else
+    {
+        ok = KinematicTreeTestTick(&copy, "the snapshot's copy", cost_rebuilt) && ok;
+        ds_DynamicsDealloc(&copy);
+    }
+
+    ds_DynamicsConfigPush(&pipeline);
+    ok = KinematicTreeTestTick(&pipeline, "the lattice added", cost_rebuilt) && ok;
+
+    /* 3. */
+    SnapshotTestTick(&pipeline);
+    if (pipeline.kinematic_bvh_dirty || BVHCost(bvh) != cost_rebuilt)
+    {
+        fprintf(stderr, "kinematic tree: a tick without a kinematic change: flag %u, cost %f, before it %f\n",
+            pipeline.kinematic_bvh_dirty, (f64) BVHCost(bvh), (f64) cost_rebuilt);
+        ok = 0;
+    }
+
+    /* 4. 3 m in the tick, out of the lattice on its far side */
+    const ds_BodyId mover = body[STATIC_TREE_TEST_COUNT - 1];
+    ds_BodyVelocitySet(&pipeline, mover, V3(180.0f, 0.0f, 0.0f), V3Zero());
+    SnapshotTestTick(&pipeline);
+    BVHValidate(bvh);
+    if (pipeline.kinematic_bvh_dirty != 1)
+    {
+        fprintf(stderr, "kinematic tree: a body moved out of its proxy: flag %u after the tick\n", pipeline.kinematic_bvh_dirty);
+        ok = 0;
+    }
+
+    ds_BodyVelocitySet(&pipeline, mover, V3Zero(), V3Zero());
+    cost_rebuilt = StaticTreeTestRebuiltCost(&mem, bvh);
+    ok = KinematicTreeTestTick(&pipeline, "a body re-inserted", cost_rebuilt) && ok;
+
+    /* 5. */
+    prefab.cshape = cshape[0];
+    prefab.pool_flags = DS_SHAPE_SENSOR;
+    id += 1;
+    const ds_BodyId sensor = SensorFetchTestBody(&pipeline, DS_MOTION_KINEMATIC, V3(-3.0f, 0.0f, 0.0f), id);
+    ds_ShapeAdd(&pipeline, &prefab, &t_identity, sensor, id);
+    cost_rebuilt = StaticTreeTestRebuiltCost(&mem, bvh);
+    ok = KinematicTreeTestTick(&pipeline, "a kinematic sensor added", cost_rebuilt) && ok;
+
+    for (u32 i = 0; i < STATIC_TREE_TEST_COUNT; i += 2)
+    {
+        ds_BodyRemove(&mem, &pipeline, body[i]);
+    }
+    cost_rebuilt = StaticTreeTestRebuiltCost(&mem, bvh);
+    ok = KinematicTreeTestTick(&pipeline, "every second body removed", cost_rebuilt) && ok;
+
+    /* 6. */
+    ds_BodyRemove(&mem, &pipeline, sensor);
+    for (u32 i = 1; i < STATIC_TREE_TEST_COUNT; i += 2)
+    {
+        ds_BodyRemove(&mem, &pipeline, body[i]);
+    }
+    ok = KinematicTreeTestTick(&pipeline, "every body removed", 0.0f) && ok;
+    if (bvh->leaf.count != 0 || bvh->node.buf[BVH_ROOT].count != 0)
+    {
+        fprintf(stderr, "kinematic tree: every body removed: %u leaves in the pool, %u below the root\n", bvh->leaf.count, bvh->node.buf[BVH_ROOT].count);
+        ok = 0;
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+
+    TEST_TRUE(ok);
+
+    return output;
+}
+
 static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
 {
     DynamicsAllocConfigTest,
@@ -10890,6 +11073,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsProxyTreeRoundTest,
     DynamicsBroadphaseCompleteTest,
     DynamicsStaticTreeRebuildTest,
+    DynamicsKinematicTreeRebuildTest,
 };
 
 struct suite_Correctness m_dynamics_suite =
