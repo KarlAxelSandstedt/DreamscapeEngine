@@ -2476,9 +2476,9 @@ static f32 BVHOldNodeRayCastParameter(const struct rayAabb *ray, const struct aa
 		: F32_INFINITY;
 }
 
-struct BVHCastInfo BVHRayCastInit(struct arena *mem, const struct BVHOld *bvh, const struct ray *ray)
+struct BVHOldCastInfo BVHOldRayCastInit(struct arena *mem, const struct BVHOld *bvh, const struct ray *ray)
 {
-	struct BVHCastInfo info =
+	struct BVHOldCastInfo info =
 	{
 		.hit = u32f32_inline(U32_MAX, F32_INFINITY),
 		.node = (struct BVHOldNode *) bvh->pool.buf,
@@ -2499,10 +2499,10 @@ struct BVHCastInfo BVHRayCastInit(struct arena *mem, const struct BVHOld *bvh, c
 	return info;
 }
 
-struct BVHCastInfo BVHAabbCastInit(struct arena *mem, const struct BVHOld *bvh, const struct aabb *box, const v3 translation)
+struct BVHOldCastInfo BVHOldAabbCastInit(struct arena *mem, const struct BVHOld *bvh, const struct aabb *box, const v3 translation)
 {
 	const struct ray ray = { .origin = V3Zero(), .dir = translation };
-	struct BVHCastInfo info =
+	struct BVHOldCastInfo info =
 	{
 		.hit = u32f32_inline(U32_MAX, F32_INFINITY),
 		.node = (struct BVHOldNode *) bvh->pool.buf,
@@ -2525,7 +2525,7 @@ struct BVHCastInfo BVHAabbCastInit(struct arena *mem, const struct BVHOld *bvh, 
 	return info;
 }
 
-void BVHCastTestAndPushChildren(struct BVHCastInfo *info, const u32f32 popped_tuple)
+void BVHOldCastTestAndPushChildren(struct BVHOldCastInfo *info, const u32f32 popped_tuple)
 {
 	const struct BVHOldNode *node = info->node;
 	const f32 distance_left = BVHOldNodeRayCastParameter(&info->ray, &node[node[popped_tuple.u].bt_child[0]].bbox);

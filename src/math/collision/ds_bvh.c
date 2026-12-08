@@ -1334,3 +1334,88 @@ f32 BVHCostRelativeBaseline(struct arena *tmp, const struct BVH *bvh)
 
     return relative;
 }
+
+/* the box's queue key: the entry t into its volume (0 if the origin is inside), F32_INFINITY on a miss */
+static f32 BVHNodeRayCastParameter(const struct rayAabb *ray, const struct aabb *bbox)
+{
+    const intv t = AabbRayCastInterval(ray, bbox);
+    const f32 t_entry = F32Max(t.low, 0.0f);
+    return (t_entry <= t.high)
+        ? t_entry
+        : F32_INFINITY;
+}
+
+struct BVHCastInfo BVHRayCastInit(struct arena *mem, const struct BVH *bvh, const struct ray *ray)
+{
+    struct BVHCastInfo info =
+    {
+        .hit = u32f32_inline(U32_MAX, F32_INFINITY),
+        .ray = RayAabb(ray),
+        .bvh = bvh,
+    };
+
+    if (bvh->leaf.count)
+    {
+        const struct aabb root_box = AABBWideUnion(&bvh->node.buf[BVH_ROOT].box);
+        const f32 root_hit_param = BVHNodeRayCastParameter(&info.ray, &root_box);
+        if (root_hit_param < F32_INFINITY)
+        {
+            info.hit_queue = MQAllocAll(mem);
+            MQPush(&info.hit_queue, BVH_ROOT, root_hit_param);
+        }
+    }
+
+    return info;
+}
+
+struct BVHCastInfo BVHAabbCastInit(struct arena *mem, const struct BVH *bvh, const struct aabb *box, const v3 translation)
+{
+    const struct ray ray = { .origin = V3Zero(), .dir = translation };
+    struct BVHCastInfo info =
+    {
+        .hit = u32f32_inline(U32_MAX, F32_INFINITY),
+        .ray = RayAabb(&ray),
+        .bvh = bvh,
+    };
+
+    info.ray.origin = *box;
+
+    if (bvh->leaf.count)
+    {
+        const struct aabb root_box = AABBWideUnion(&bvh->node.buf[BVH_ROOT].box);
+        const f32 root_hit_param = BVHNodeRayCastParameter(&info.ray, &root_box);
+        if (root_hit_param < F32_INFINITY)
+        {
+            info.hit_queue = MQAllocAll(mem);
+            MQPush(&info.hit_queue, BVH_ROOT, root_hit_param);
+        }
+    }
+
+    return info;
+}
+
+void BVHCastTestAndPushChildren(struct BVHCastInfo *info, const u32f32 popped_tuple)
+{
+    const struct BVHNode *node = info->bvh->node.buf + popped_tuple.u;
+
+    f32 low[4];
+    f32 high[4];
+    AABBWideRayCastInterval(low, high, &info->ray, &node->box);
+
+    /* BVHNodeRayCastParameter of the four slots */
+    f32 distance[4];
+    const f32w128 t_entry = F32W128Max(F32W128Load(low), F32W128Broadcast(0.0f));
+    F32W128Store(distance, t_entry);
+    const u32 entered = F32W128SignBitMask(F32W128LessEqual(t_entry, F32W128Load(high)));
+    u32 hit = entered & node->flags & BVH_SLOTS_ALLOCATED;
+    while (hit)
+    {
+        const u32 slot = Ctz32(hit);
+        hit &= hit - 1;
+
+        if (distance[slot] < F32_INFINITY)
+        {
+            MQPush(&info->hit_queue, node->child[slot], distance[slot]);
+        }
+    }
+}

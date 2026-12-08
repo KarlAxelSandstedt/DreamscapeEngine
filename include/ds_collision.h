@@ -606,10 +606,10 @@ Two-sided: an origin inside a solid returns its exit. Three forms with the same 
     c_XRayCastParameter         the world form on a c_Shape
 Precondition: |ray->dir|^2 > 0 (asserted).
 
-Raycasting your own primitives in a BVH's leaves (BVHRayCastInit takes all of mem: pass a scratch arena):
+Raycasting your own primitives in a BVH's leaves (BVHOldRayCastInit takes all of mem: pass a scratch arena):
 
     struct arena *mem = ArenaPushScratch();
-    struct BVHCastInfo info = BVHRayCastInit(mem, bvh, ray);
+    struct BVHOldCastInfo info = BVHOldRayCastInit(mem, bvh, ray);
     while (info.hit_queue.count)
     {
         const u32f32 tuple = MQPop(&info.hit_queue);
@@ -629,7 +629,7 @@ Raycasting your own primitives in a BVH's leaves (BVHRayCastInit takes all of me
         }
         else
         {
-            BVHCastTestAndPushChildren(&info, tuple);
+            BVHOldCastTestAndPushChildren(&info, tuple);
         }
     }
     ArenaPopScratch();
@@ -650,8 +650,10 @@ struct rayAabb  RayAabb(const struct ray *ray);
  * empty if high < low. Conservative: rounding never shortens it.
  */
 intv            AabbRayCastInterval(const struct rayAabb *ray, const struct aabb *aabb);
+//TODO
+void            AABBWideRayCastInterval(f32 low[4], f32 high[4], const struct rayAabb *ray, const struct AABBWide *wide);
 
-struct BVHCastInfo
+struct BVHOldCastInfo
 {
 	u32f32			hit;
 	struct rayAabb	ray;
@@ -661,10 +663,26 @@ struct BVHCastInfo
 };
 
 /* Return the traversal state with the root queued if the ray hits its box; uses all of mem for the queue */
-struct BVHCastInfo	BVHRayCastInit(struct arena *mem, const struct BVHOld *bvh, const struct ray *ray);
-struct BVHCastInfo	BVHAabbCastInit(struct arena *mem, const struct BVHOld *bvh, const struct aabb *box, const v3 translation);
+struct BVHOldCastInfo	BVHOldRayCastInit(struct arena *mem, const struct BVHOld *bvh, const struct ray *ray);
+struct BVHOldCastInfo	BVHOldAabbCastInit(struct arena *mem, const struct BVHOld *bvh, const struct aabb *box, const v3 translation);
 /* Queue the popped node's children whose boxes the ray hits, keyed by their entry t */
-void 			        BVHCastTestAndPushChildren(struct BVHCastInfo *info, const u32f32 popped_tuple);
+void 			        BVHOldCastTestAndPushChildren(struct BVHOldCastInfo *info, const u32f32 popped_tuple);
+
+//TODO
+struct BVHCastInfo
+{
+    u32f32              hit;
+    struct rayAabb      ray;
+    struct MQ           hit_queue;
+    const struct BVH *  bvh;
+};
+
+//TODO
+struct BVHCastInfo  BVHRayCastInit(struct arena *mem, const struct BVH *bvh, const struct ray *ray);
+//TODO
+struct BVHCastInfo  BVHAabbCastInit(struct arena *mem, const struct BVH *bvh, const struct aabb *box, const v3 translation);
+//TODO
+void                BVHCastTestAndPushChildren(struct BVHCastInfo *info, const u32f32 popped_tuple);
 
 /* the ray prepared for many triangle tests (TriRayCastParameterEx); hits never fall through shared edges */
 struct rayWoop

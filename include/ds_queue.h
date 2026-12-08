@@ -102,6 +102,7 @@ For when priorities never change: element[0, count) is the heap of (u = id, f = 
 a minimum.
 */
 
+//TODO investigate optimized min queues, perhaps for small counts (agent_notes/AGENT_TODO.txt, 2026-12-08)
 struct MQ 
 {
 	u32f32 *	element;

@@ -416,6 +416,37 @@ intv AabbRayCastInterval(const struct rayAabb *ray, const struct aabb *aabb)
 	return Intv(t_min, t_max);
 }
 
+void AABBWideRayCastInterval(f32 low[4], f32 high[4], const struct rayAabb *ray, const struct AABBWide *wide)
+{
+	/* AabbRayCastInterval's operations on four boxes at once: lane i is its interval for box i, bit for bit */
+	const f32 *box_min[3] = { wide->min_x, wide->min_y, wide->min_z };
+	const f32 *box_max[3] = { wide->max_x, wide->max_y, wide->max_z };
+	const f32w128 t_far_scale = F32W128Broadcast(1.0f + 2.0f*(3.0f*0x1p-24f / (1.0f - 3.0f*0x1p-24f)));
+	f32w128 t_min = F32W128Broadcast(-F32_INFINITY);
+	f32w128 t_max = F32W128Broadcast(F32_INFINITY);
+	for (u32 axis = 0; axis < 3; ++axis)
+	{
+		const f32w128 inv_dir = F32W128Broadcast(ray->inv_dir.buf[axis]);
+		const f32w128 origin_min = F32W128Broadcast(ray->origin.min.buf[axis]);
+		const f32w128 origin_max = F32W128Broadcast(ray->origin.max.buf[axis]);
+		const f32w128 t0 = F32W128Mul(F32W128Sub(F32W128Load(box_min[axis]), origin_max), inv_dir);
+		const f32w128 t1 = F32W128Mul(F32W128Sub(F32W128Load(box_max[axis]), origin_min), inv_dir);
+		f32w128 t_near = t0;
+		f32w128 t_far = t1;
+		if (ray->sign.buf[axis])
+		{
+			t_near = t1;
+			t_far = t0;
+		}
+
+		t_min = F32W128Max(t_near, t_min);
+		t_max = F32W128Min(F32W128Mul(t_far, t_far_scale), t_max);
+	}
+
+	F32W128Store(low, t_min);
+	F32W128Store(high, t_max);
+}
+
 f32 AabbRayCastParameter(const struct aabb *aabb, const struct ray *ray)
 {
 	ds_Assert(V3Dot(ray->dir, ray->dir) > 0.0f);
@@ -448,7 +479,7 @@ f32 MeshRayCastParameter(const struct mesh *mesh, const struct ray *ray)
 
 	/* nodes are popped in order of their box's entry t: stop once the best hit is nearer than the next box */
 	struct arena *mem_tmp = ArenaPushScratch();
-	struct BVHCastInfo info = BVHRayCastInit(mem_tmp, &mesh->bvh, ray);
+	struct BVHOldCastInfo info = BVHOldRayCastInit(mem_tmp, &mesh->bvh, ray);
 	while (info.hit_queue.count)
 	{
 		const u32f32 tuple = MQPop(&info.hit_queue);
@@ -473,7 +504,7 @@ f32 MeshRayCastParameter(const struct mesh *mesh, const struct ray *ray)
 		}
 		else
 		{
-			BVHCastTestAndPushChildren(&info, tuple);
+			BVHOldCastTestAndPushChildren(&info, tuple);
 		}
 	}
 	ArenaPopScratch();

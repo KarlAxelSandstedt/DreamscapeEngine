@@ -356,7 +356,7 @@ static f32 ds_GeometricMoverCastConcave(const struct capsule *mover, const struc
     const v3 delta_mesh = M3V3Mul(rot, delta);
 
     struct arena *tmp = ArenaPushScratch();
-    struct BVHCastInfo info = BVHAabbCastInit(tmp, &mesh->bvh, &bbox, delta_mesh);
+    struct BVHOldCastInfo info = BVHOldAabbCastInit(tmp, &mesh->bvh, &bbox, delta_mesh);
     info.hit = u32f32_inline(U32_MAX, toi);
     while (info.hit_queue.count)
     {
@@ -414,7 +414,7 @@ static f32 ds_GeometricMoverCastConcave(const struct capsule *mover, const struc
         }
         else
         {
-            BVHCastTestAndPushChildren(&info, tuple);
+            BVHOldCastTestAndPushChildren(&info, tuple);
         }
     }
 
@@ -462,7 +462,7 @@ static f32 ds_GeometricMoverCast(const struct ds_Dynamics *dynamics, const struc
     u32f32 hit = u32f32_inline(U32_MAX, 1.0f);
     for (u32 b = 0; b < 3; ++b)
     {
-        struct BVHCastInfo info = BVHAabbCastInit(tmp, dynamics->bvh + b, &bbox_world, delta);
+        struct BVHOldCastInfo info = BVHOldAabbCastInit(tmp, dynamics->bvh + b, &bbox_world, delta);
         info.hit = hit;
         while (info.hit_queue.count)
         {
@@ -512,7 +512,7 @@ static f32 ds_GeometricMoverCast(const struct ds_Dynamics *dynamics, const struc
             }
             else
             {
-                BVHCastTestAndPushChildren(&info, tuple);
+                BVHOldCastTestAndPushChildren(&info, tuple);
             }
         }
 

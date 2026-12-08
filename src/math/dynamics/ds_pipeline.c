@@ -2445,7 +2445,7 @@ u32f32 ds_DynamicsRayCastParameter(const struct ds_Dynamics *pipeline, const str
     u32f32 hit = u32f32_inline(U32_MAX, F32_INFINITY);
     for (u32 b = 0; b < 3; ++b)
     {
-        struct BVHCastInfo info = BVHRayCastInit(tmp, pipeline->bvh + b, &ray_bvh);
+        struct BVHOldCastInfo info = BVHOldRayCastInit(tmp, pipeline->bvh + b, &ray_bvh);
         info.hit = hit;
         while (info.hit_queue.count)
         {
@@ -2472,7 +2472,7 @@ u32f32 ds_DynamicsRayCastParameter(const struct ds_Dynamics *pipeline, const str
             }
             else
             {
-                BVHCastTestAndPushChildren(&info, tuple);
+                BVHOldCastTestAndPushChildren(&info, tuple);
             }
         }
 
