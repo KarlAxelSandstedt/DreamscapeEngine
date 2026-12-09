@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "ds_test.h"
+#include "ds_init.h"
 
 /*
 Every test's random inputs depend on the config seed and the test's ordinal only: the main thread is reseeded
@@ -309,6 +310,14 @@ static void run_performance_suite(struct suite_Performance *suite)
 
 void ds_TestMainCorrectness(void)
 {
+	/* a config line: a run with it draws the same numbers */
+	fprintf(stdout, "rng_seed:");
+	for (u32 i = 0; i < 4; ++i)
+	{
+		fprintf(stdout, " %llu", (unsigned long long) g_config->rng_seed[i]);
+	}
+	fprintf(stdout, "\n");
+
 	struct arena mem_1 = ArenaAlloc(NULL, 16*1024*1024);
 	struct arena mem_2 = ArenaAlloc(NULL, 1024*1024);
 	struct arena mem_3 = ArenaAlloc(NULL, 1024*1024);

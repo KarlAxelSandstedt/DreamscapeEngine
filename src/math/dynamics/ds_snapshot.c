@@ -1976,6 +1976,13 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 	{
 		goto failure;
 	}
+
+	/* the three fields below: the config before them varies in size */
+	if (SSBytesLeft(ss) < sizeof(u64) + 2*sizeof(u32))
+	{
+		goto failure;
+	}
+
 	pipeline->config_pending = pipeline->config;
 	pipeline->island_to_split = (ds_IslandId) { .val = SSReadU64Le(ss) };
 	const u32 tri_cache_carved = SSReadU32Le(ss);
@@ -2057,6 +2064,29 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 	pipeline->dbvh_walk.next = SSReadU32Le(ss);
 	pipeline->static_bvh_dirty = SSReadU32Le(ss);
 	pipeline->kinematic_bvh_dirty = SSReadU32Le(ss);
+
+	/* a shape's proxy is its own leaf in its motion's tree */
+	for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
+	{
+		const struct ds_Shape *shape = pipeline->shape_pool.buf + i;
+		if (!ds_PoolSlotAllocated(shape))
+		{
+			continue;
+		}
+
+		if (ds_ShapeMotion(shape) > DS_MOTION_KINEMATIC)
+		{
+			goto failure;
+		}
+
+		const struct BVH *bvh = pipeline->bvh + ds_ShapeMotion(shape);
+		if (shape->proxy >= bvh->leaf.count_max
+			|| !ds_PoolSlotAllocated(bvh->leaf.buf + shape->proxy)
+			|| bvh->leaf.buf[shape->proxy].shape != i)
+		{
+			goto failure;
+		}
+	}
 
 	/* the contact pool precedes its owners, which check their contact indices against it */
 	if (pipeline->dbvh_walk.depth > 32

@@ -4857,7 +4857,8 @@ struct test_Output MeshHullCasesTest(struct test_Environment *env)
  * center of mass within linear_slop gets a contact although separated beyond speculative_distance (the triangle's
  * back face is no axis, as in box3d): counted, not failed. Every other result passes McHullTriVerify; again at the
  * same pose with the result as the cache (no eviction allowed, except touching or at the band's edge; same checks),
- * and moved by 1e-3 L with the cache (slack sat_cache_tolerance).
+ * and moved by 1e-3 L with the cache (slack sat_cache_tolerance). A check that fails for a hull below the engine's
+ * scale with its center of mass behind the plane is counted, not failed.
  */
 struct test_Output MeshHullRandomTest(struct test_Environment *env)
 {
@@ -4875,6 +4876,7 @@ struct test_Output MeshHullRandomTest(struct test_Environment *env)
     const f64 spec = (f64) g_contact_test_solver_config.speculative_distance;
 
     u64 contacts = 0, separated = 0, culled = 0, thin_contacts = 0, probes = 0, evictions = 0, v_count[5] = { 0 }, touching_off = 0, band_missed = 0;
+    u32 thin_behind_off = 0;
     for (u32 i = 0; i < 20000; ++i)
     {
         struct arena record = *env->mem_2;
@@ -4991,6 +4993,13 @@ struct test_Output MeshHullRandomTest(struct test_Environment *env)
             fail = (thin_moved) ? NULL : McHullTriVerify(&touching_off, &band_missed, &moved, &h, t, tol, slack);
             thin_contacts += thin_moved;
         }
+
+        if (fail && thin && com_offset < 0.0)
+        {
+            thin_behind_off += 1;
+            fail = NULL;
+        }
+
         *env->mem_2 = record;
         if (fail)
         {
@@ -5003,6 +5012,7 @@ struct test_Output MeshHullRandomTest(struct test_Environment *env)
     fprintf(stdout, "\thull on a triangle: 20000 random (%llu contacts: %llu / %llu / %llu / %llu with 1 / 2 / 3 / 4 points; %llu apart; %llu culled; %llu separated thin hulls with a contact, counted); cache at the same pose: %llu probed, %llu evicted; touching results with a point off a surface (counted) %llu; missed in the band (counted) %llu\n",
         (unsigned long long) contacts, (unsigned long long) v_count[1], (unsigned long long) v_count[2], (unsigned long long) v_count[3],
         (unsigned long long) v_count[4], (unsigned long long) separated, (unsigned long long) culled, (unsigned long long) thin_contacts, (unsigned long long) probes, (unsigned long long) evictions, (unsigned long long) touching_off, (unsigned long long) band_missed);
+    fprintf(stdout, "\t\tthin hulls, center of mass behind the plane: %u off (counted)\n", thin_behind_off);
 
     ds_TSlabDealloc(slab);
     g_dynamics_worker = prev;

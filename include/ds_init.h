@@ -96,7 +96,9 @@ struct ds_RuntimeConfig
     u32             dynamics_subtree_limit; /* the proxy tree's partial rebuild: the leaves a subtree holds at most; at least 4 */
     u32             dynamics_leaf_rebuild_budget; /* the proxy tree's partial rebuild: a tick rebuilds subtrees until they hold
                                                      this many leaves; fewer at a round's end, none in the top's tick */
-    u32             dynamics_top_rebuild_limit; /* the proxy tree's top rebuild: the leaves a subtree on its line holds at most; at least 4 */
+    u32             dynamics_top_rebuild_limit; /* the proxy tree's top rebuild: the tree is rebuilt from the line of largest subtrees
+                                                   of count <= this; at least 4, and at most dynamics_subtree_limit / 8 (nearer to
+                                                   it the tree ends worse than without top rebuilds) */
     u64             server_framesize;       /* the server's frame arena: the arrivals and the ticks' scratch memory, bytes */
     u64             vm_commit_chunk_size;   /* VMCommit commits in chunks of this many bytes (rounded up to a power of two
                                                of at least the VM granularity)                                            */

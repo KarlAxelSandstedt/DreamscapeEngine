@@ -1296,8 +1296,35 @@ static u32 DBVHTestTopRebuild(struct arena *mem, struct BVH *bvh, const struct B
 
     ArenaPushRecord(mem);
     const u32 node_count = bvh->node.shared.a_count_max;
+    /* the nodes below the line's entries only: a free slot must not be read */
     struct BVHNode *before = ArenaPushAligned(mem, node_count*sizeof(struct BVHNode), DS_CACHE_LINE);
-    memcpy(before, bvh->node.buf, node_count*sizeof(struct BVHNode));
+    u32 stack[2*BVH_TEST_LEAF_MAX];
+    for (u32 i = 0; i < line_count; ++i)
+    {
+        if (line[i] & BVH_LEAF)
+        {
+            continue;
+        }
+
+        u32 sc = 1;
+        stack[0] = line[i];
+        while (sc)
+        {
+            sc -= 1;
+            const u32 at = stack[sc];
+            before[at] = bvh->node.buf[at];
+            for (u32 s = 0; s < 4; ++s)
+            {
+                const u32 child = bvh->node.buf[at].child[s];
+                if (child != U32_MAX && !(child & BVH_LEAF))
+                {
+                    stack[sc] = child;
+                    sc += 1;
+                }
+            }
+        }
+    }
+
     struct aabb *entry_box = ArenaPush(mem, (line_count + 1)*sizeof(struct aabb));
     for (u32 i = 0; i < line_count; ++i)
     {
@@ -1314,7 +1341,6 @@ static u32 DBVHTestTopRebuild(struct arena *mem, struct BVH *bvh, const struct B
     }
 
     const struct BVHNode *nodes = bvh->node.buf;
-    u32 stack[2*BVH_TEST_LEAF_MAX];
     for (u32 i = 0; ok && i < line_count; ++i)
     {
         const u32 entry = line[i];
@@ -3638,6 +3664,99 @@ static void *DBVHPerfQueryInitMaintained4Scene(void)    { return DBVHPerfQueryIn
 static void *DBVHPerfQueryInitMaintainedShuffled(void)  { return DBVHPerfQueryInitMaintained(1, 1); }
 
 /*
+The box casts (BVHAabbCastInit): the ray casts' trees and loop, a box of half widths (0.3, 0.9, 0.3) m.
+    sweep:      from 20 m above the centre of box j to the centre of box k (the ray casts' j and k)
+    mover step: from 0.15 m beside box k, 0.2 m towards it, t limited to 1
+The tester's size is the cast count: its cycles/B are cycles per cast.
+*/
+static struct aabb DBVHPerfSweep(v3 *translation, const struct DBVHPerfQueryInput *in, const u32 k, const u32 mover_step)
+{
+    const v3 hw = V3(0.3f, 0.9f, 0.3f);
+    const v3 target = V3Scale(V3Add(in->box[k].min, in->box[k].max), 0.5f);
+    v3 start = V3Add(target, V3(-1.0f, 0.4f, 0.0f));
+    *translation = V3(0.2f, 0.0f, 0.0f);
+    if (!mover_step)
+    {
+        const u32 j = (2654435761u*k + 12345u) % DBVH_PERF_COUNT;
+        start = V3Add(V3Scale(V3Add(in->box[j].min, in->box[j].max), 0.5f), V3(0.0f, 20.0f, 0.0f));
+        *translation = V3Sub(target, start);
+    }
+
+    return (struct aabb) { .min = V3Sub(start, hw), .max = V3Add(start, hw) };
+}
+
+/* the casts; nodes and leaves (both or neither NULL): what the caller's loop pops */
+static ds_ForceInline void DBVHPerfBoxCasts(u64 *nodes, u64 *leaves, struct DBVHPerfQueryInput *in, const u32 mover_step)
+{
+    u64 checksum = 0;
+    u64 results = 0;
+    for (u32 k = 0; k < DBVH_PERF_COUNT; ++k)
+    {
+        v3 translation;
+        const struct aabb box = DBVHPerfSweep(&translation, in, k, mover_step);
+        ArenaPushRecord(&in->mem);
+        struct BVHCastInfo info = BVHAabbCastInit(&in->mem, &in->wide, &box, translation);
+        if (mover_step)
+        {
+            info.hit.f = 1.0f;
+        }
+
+        while (info.hit_queue.count)
+        {
+            const u32f32 tuple = MQPop(&info.hit_queue);
+            if (info.hit.f < tuple.f)
+            {
+                break;
+            }
+
+            if (tuple.u & BVH_LEAF)
+            {
+                const struct BVHLeaf *leaf = in->wide.leaf.buf + (tuple.u & ~BVH_LEAF);
+                const f32 t = BVHTestBoxEntry(&info.ray, &leaf->bbox);
+                if (t < info.hit.f)
+                {
+                    info.hit = u32f32_inline(leaf->shape, t);
+                }
+            }
+            else
+            {
+                BVHCastTestAndPushChildren(&info, tuple);
+            }
+
+            if (nodes)
+            {
+                *leaves += ((tuple.u & BVH_LEAF) != 0);
+                *nodes += ((tuple.u & BVH_LEAF) == 0);
+            }
+        }
+        ArenaPopRecord(&in->mem);
+
+        const union { f32 f; u32 u; } t = { .f = info.hit.f };
+        checksum += ((((u64) k) << 32) | t.u) * 0x9e3779b97f4a7c15;
+        results += (info.hit.u != U32_MAX);
+    }
+    in->checksum = checksum;
+    in->results = results;
+}
+
+static void DBVHPerfBoxCastRun(void *args)      { DBVHPerfBoxCasts(NULL, NULL, args, 0); }
+static void DBVHPerfBoxCastStepRun(void *args)  { DBVHPerfBoxCasts(NULL, NULL, args, 1); }
+
+static void DBVHPerfBoxCastFreeKind(void *args, const u32 mover_step)
+{
+    u64 nodes = 0;
+    u64 leaves = 0;
+    DBVHPerfBoxCasts(&nodes, &leaves, args, mover_step);
+    const f64 nodes_per_cast = (f64) nodes / (f64) DBVH_PERF_COUNT;
+    const f64 leaves_per_cast = (f64) leaves / (f64) DBVH_PERF_COUNT;
+    fprintf(stdout, "\t\tcast: %.2f nodes and %.2f leaves popped per cast\n", nodes_per_cast, leaves_per_cast);
+    DBVHPerfQueryFree(args);
+}
+
+static void DBVHPerfBoxCastFree(void *args)     { DBVHPerfBoxCastFreeKind(args, 0); }
+static void DBVHPerfBoxCastStepFree(void *args) { DBVHPerfBoxCastFreeKind(args, 1); }
+
+/*
 DBVHPerfRayCastRun with BVHCastTestAndPushChildren's body in this file, its four intervals from
 AABBWideRayCastInterval or, the ray broadcast once per cast (inside the timing), from
 BVHPerfIntervalBroadcastCalled through a pointer the compiler cannot see through: both are calls.
@@ -4568,6 +4687,54 @@ struct test_PerformanceSerial bvh_serial_test[] =
         .test_init = &DBVHPerfQueryInitMaintainedShuffled,
         .test_reset = &DBVHPerfQueryReset,
         .test_free = &DBVHPerfCastFree,
+    },
+    {
+        .id = "BVH box cast, scene order, one round + top rebuild",
+        .size = DBVH_PERF_COUNT,
+        .test = &DBVHPerfBoxCastRun,
+        .test_init = &DBVHPerfQueryInitMaintainedScene,
+        .test_reset = &DBVHPerfQueryReset,
+        .test_free = &DBVHPerfBoxCastFree,
+    },
+    {
+        .id = "BVH box cast, scene order, 4 rounds + top rebuilds",
+        .size = DBVH_PERF_COUNT,
+        .test = &DBVHPerfBoxCastRun,
+        .test_init = &DBVHPerfQueryInitMaintained4Scene,
+        .test_reset = &DBVHPerfQueryReset,
+        .test_free = &DBVHPerfBoxCastFree,
+    },
+    {
+        .id = "BVH box cast, scene order, rebuilt whole",
+        .size = DBVH_PERF_COUNT,
+        .test = &DBVHPerfBoxCastRun,
+        .test_init = &DBVHPerfQueryInitWholeScene,
+        .test_reset = &DBVHPerfQueryReset,
+        .test_free = &DBVHPerfBoxCastFree,
+    },
+    {
+        .id = "BVH box cast, mover step, scene order, one round + top rebuild",
+        .size = DBVH_PERF_COUNT,
+        .test = &DBVHPerfBoxCastStepRun,
+        .test_init = &DBVHPerfQueryInitMaintainedScene,
+        .test_reset = &DBVHPerfQueryReset,
+        .test_free = &DBVHPerfBoxCastStepFree,
+    },
+    {
+        .id = "BVH box cast, mover step, scene order, 4 rounds + top rebuilds",
+        .size = DBVH_PERF_COUNT,
+        .test = &DBVHPerfBoxCastStepRun,
+        .test_init = &DBVHPerfQueryInitMaintained4Scene,
+        .test_reset = &DBVHPerfQueryReset,
+        .test_free = &DBVHPerfBoxCastStepFree,
+    },
+    {
+        .id = "BVH box cast, mover step, scene order, rebuilt whole",
+        .size = DBVH_PERF_COUNT,
+        .test = &DBVHPerfBoxCastStepRun,
+        .test_init = &DBVHPerfQueryInitWholeScene,
+        .test_reset = &DBVHPerfQueryReset,
+        .test_free = &DBVHPerfBoxCastStepFree,
     },
     {
         .id = "BVH ray cast, own children test, one round + top rebuild",

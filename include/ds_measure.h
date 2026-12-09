@@ -117,7 +117,7 @@ static ds_ForceInline struct PerfStamp	PerfEnd(const struct PerfStamp begin);
 
 /* Internal: the calling thread's counter index + 1 (0: unavailable), and the counter's width mask */
 extern ds_ThreadLocal u32	tl_perf_cycles_index;
-extern u64			        g_perf_cycles_mask;
+extern u64			        g_perf_cycles_mask;	/* written by the main thread */
 
 /*
 RT

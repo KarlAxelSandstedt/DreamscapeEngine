@@ -94,7 +94,11 @@ void PerfCyclesThreadInit(void)
 	tl_perf_cycles_fd = fd;
 	tl_perf_cycles_page = page;
 	tl_perf_cycles_index = page->index;
-	g_perf_cycles_mask = (page->pmc_width >= 64) ? U64_MAX : (((u64) 1 << page->pmc_width) - 1);
+	/* every thread's counter has this width: written once, by the main thread (ds_MeasureApiInit) */
+	if (ds_ThreadSelfIndex() == 0)
+	{
+		g_perf_cycles_mask = (page->pmc_width >= 64) ? U64_MAX : (((u64) 1 << page->pmc_width) - 1);
+	}
 }
 
 void PerfCyclesThreadShutdown(void)

@@ -10405,7 +10405,6 @@ at its default. PROXY_TREE_ROUND_TEST_TICKS ticks; a debug build validates the t
 static struct test_Output DynamicsProxyTreeRoundTest(struct test_Environment *env)
 {
     struct test_Output output = { .success = 1, .id = __func__ };
-    (void) env;
 
     struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
     struct c_ShapeDB cshape_db = { 0 };
@@ -10472,6 +10471,318 @@ static struct test_Output DynamicsProxyTreeRoundTest(struct test_Environment *en
     TEST_TRUE(ok);
 
     return output;
+}
+
+#define SNAPSHOT_DAMAGE_TEST_BOXES      9
+#define SNAPSHOT_DAMAGE_TEST_TICK_MAX   600
+
+/*
+ * The scene of the snapshot cut and proxy damage tests (sleep on): a terrain with a box on it; 40 m off a
+ * floor, two stacks of three boxes with a distance joint between their top boxes, a kinematic box moving
+ * into the first stack, a resting kinematic box, a lone box and a static sensor around the stacks. Ticked
+ * until a set sleeps while the moving kinematic box has a contact; returns 0 if neither comes within
+ * SNAPSHOT_DAMAGE_TEST_TICK_MAX ticks.
+ */
+static u32 SnapshotDamageTestScene(struct arena *mem, struct ds_Dynamics *pipeline, struct c_ShapeDB *cshape_db)
+{
+    pipeline->config_pending.solver.sleep_enabled = 1;
+    ds_DynamicsConfigUpdatePending(pipeline);
+
+    const struct c_Shape terrain = McTerrain(mem, 1.0f, 0.05f, NULL);
+    const struct slot terrain_slot = c_ShapeDBAdd(cshape_db, Utf8Inline("damage_terrain"), &terrain);
+    const struct ds_ShapePrefab terrain_prefab =
+    {
+        .cshape = terrain_slot.index,
+        .density = 1.0f,
+        .friction = 0.8f,
+    };
+    const struct ds_BodyPrefab static_prefab = { .motion = DS_MOTION_STATIC };
+    const ds_TransformWorld t_origin = { .rotation = QIdentity(), .position = dynamics_test_origin[0] };
+    const ds_Transform t_local = ds_TransformIdentity();
+    const ds_BodyId terrain_body = ds_BodyAdd(pipeline, &static_prefab, &t_origin, 0);
+    ds_ShapeAdd(pipeline, &terrain_prefab, &t_local, terrain_body, DS_EXTERNAL_ID_NULL);
+
+    /* 0: on the terrain; 1: the floor; 2-4 and 5-7: the stacks, bottom first; 8: the lone box */
+    const v3 unit = V3(0.5f, 0.5f, 0.5f);
+    const v3 position[SNAPSHOT_DAMAGE_TEST_BOXES] =
+    {
+        V3(6.0f, 1.0f, 6.0f),
+        V3(40.0f, -0.5f, 0.0f),
+        V3(40.0f, 0.5f, 0.0f),
+        V3(40.0f, 1.5f, 0.0f),
+        V3(40.0f, 2.5f, 0.0f),
+        V3(43.0f, 0.5f, 0.0f),
+        V3(43.0f, 1.5f, 0.0f),
+        V3(43.0f, 2.5f, 0.0f),
+        V3(50.0f, 0.5f, 0.0f),
+    };
+    ds_BodyId body[SNAPSHOT_DAMAGE_TEST_BOXES];
+    for (u32 i = 0; i < SNAPSHOT_DAMAGE_TEST_BOXES; ++i)
+    {
+        const struct dynamics_TestBox box =
+        {
+            .position = position[i],
+            .rotation = QIdentity(),
+            .hw = (i == 1) ? V3(12.0f, 0.5f, 6.0f) : unit,
+            .dynamic = (i != 1),
+            .friction = 0.8f,
+        };
+        body[i] = DynamicsTestBoxAdd(mem, pipeline, cshape_db, &box, dynamics_test_origin[0], 1 + i);
+    }
+
+    struct ds_DistanceJointPrefab joint_prefab;
+    ds_DistanceJointPrefab(&joint_prefab, 3.0f, ds_BreakageOptionNone());
+    ds_DistanceJointAdd(pipeline, &joint_prefab, body[4], &t_local, body[7], &t_local, 100);
+
+    /* 0: moves into the first stack's bottom box; 1: rests */
+    const struct c_Shape unit_box = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(mem, unit) };
+    const struct slot unit_slot = c_ShapeDBAdd(cshape_db, Utf8Inline("damage_kinematic"), &unit_box);
+    const struct ds_ShapePrefab unit_prefab =
+    {
+        .cshape = unit_slot.index,
+        .density = 1.0f,
+        .friction = 0.8f,
+    };
+    const struct ds_BodyPrefab kinematic_prefab = { .motion = DS_MOTION_KINEMATIC };
+    const v3 kinematic_position[2] = { V3(38.8f, 0.5f, 0.0f), V3(46.0f, 0.5f, 4.0f) };
+    ds_BodyId kinematic[2];
+    for (u32 i = 0; i < 2; ++i)
+    {
+        const v3f64 at = V3F64Add(dynamics_test_origin[0], V3Promote(kinematic_position[i]));
+        const ds_TransformWorld t_kinematic = { .rotation = QIdentity(), .position = at };
+        kinematic[i] = ds_BodyAdd(pipeline, &kinematic_prefab, &t_kinematic, 200 + i);
+        ds_ShapeAdd(pipeline, &unit_prefab, &t_local, kinematic[i], 210 + i);
+    }
+    ds_BodyVelocitySet(pipeline, kinematic[0], V3(0.25f, 0.0f, 0.0f), V3(0.0f, 0.0f, 0.0f));
+
+    const struct c_Shape zone = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(mem, V3(3.0f, 3.0f, 3.0f)) };
+    const struct slot zone_slot = c_ShapeDBAdd(cshape_db, Utf8Inline("damage_zone"), &zone);
+    const struct ds_ShapePrefab zone_prefab =
+    {
+        .cshape = zone_slot.index,
+        .density = 1.0f,
+        .friction = 0.8f,
+        .pool_flags = DS_SHAPE_SENSOR | DS_SENSOR_EMIT_SHAPE_OVERLAP | DS_SENSOR_EMIT_BODY_OVERLAP,
+    };
+    const v3f64 zone_at = V3F64Add(dynamics_test_origin[0], V3Promote(V3(41.5f, 1.5f, 0.0f)));
+    const ds_TransformWorld t_zone = { .rotation = QIdentity(), .position = zone_at };
+    const ds_BodyId zone_body = ds_BodyAdd(pipeline, &static_prefab, &t_zone, 300);
+    ds_ShapeAdd(pipeline, &zone_prefab, &t_local, zone_body, 301);
+
+    for (u32 t = 0; t < SNAPSHOT_DAMAGE_TEST_TICK_MAX; ++t)
+    {
+        SnapshotTestTick(pipeline);
+        u32 kinematic_contacts = 0;
+        for (u32 i = 0; i < pipeline->contact_pool.count_max; ++i)
+        {
+            const struct ds_Contact *c = pipeline->contact_pool.buf + i;
+            kinematic_contacts += (ds_PoolSlotAllocated(c) && ds_ContactMotion(c) == DS_MOTION_KINEMATIC);
+        }
+
+        if (kinematic_contacts && SnapshotTestSleepingSetCount(pipeline))
+        {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+#define SNAPSHOT_CUT_TEST_BLOCKS     96      /* the stream after its fixed header: a random cut per block */
+
+/*
+ * Truncations of the damage scene's snapshot (pools of 2 slots at the start, so each has grown): every cut
+ * inside the first bytes and inside the three fields after the config, and a random cut in each of
+ * SNAPSHOT_CUT_TEST_BLOCKS equal blocks of the rest. ds_DynamicsTryDeserialize returns 0 and leaves the
+ * stream position and the arena as they were.
+ */
+static u32 SnapshotCutTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 128*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_DynamicsConfig config = ds_DynamicsConfigDefault();
+    config.initial_size = 2;
+    struct ds_Dynamics pipeline = ds_DynamicsAlloc(&config, &external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = SnapshotDamageTestScene(&mem, &pipeline, &cshape_db);
+    if (!success)
+    {
+        fprintf(stdout, "    the scene holds no sleeping set beside a kinematic contact\n");
+    }
+
+    const u64 size = ds_DynamicsSerializeSize(&pipeline);
+    struct SS snap = SSAlloc(&mem, size);
+    ds_DynamicsSerialize(&snap, &pipeline);
+    const u64 after_config = 2*sizeof(u64) + ds_DynamicsConfigSerializeBitPackedSize(&pipeline.config) / 8;
+    const u64 after_config_size = sizeof(u64) + 2*sizeof(u32);
+    const u64 fixed = 3*sizeof(u64) + 2*sizeof(u32);
+    const u64 block = (size - fixed) / SNAPSHOT_CUT_TEST_BLOCKS;
+    u32 kept = 0;
+    u32 tried = 0;
+    for (u64 k = 0; k < fixed + after_config_size + SNAPSHOT_CUT_TEST_BLOCKS; ++k)
+    {
+        u64 cut = k;
+        if (k >= fixed + after_config_size)
+        {
+            cut = fixed + (k - fixed - after_config_size)*block + RngU64Range(0, block - 1);
+        }
+        else if (k >= fixed)
+        {
+            cut = after_config + (k - fixed);
+        }
+
+        tried += 1;
+        ArenaPushRecord(&mem);
+        struct SS view = snap;
+        view.bit_index = 0;
+        view.bit_count = 8*cut;
+        const u64 mem_left = mem.mem_left;
+        struct ds_Dynamics copy;
+        const u32 restored = ds_DynamicsTryDeserialize(&mem, &view, &copy, &external);
+        const u32 clean = (!restored && view.bit_index == 0 && mem.mem_left == mem_left);
+        if (restored)
+        {
+            ds_DynamicsDealloc(&copy);
+        }
+
+        if (!clean && kept < 8)
+        {
+            fprintf(stdout, "    cut at %llu B: restored %u, stream at bit %llu, arena %lld B off\n",
+                (unsigned long long) cut, restored, (unsigned long long) view.bit_index,
+                (long long) (mem_left - mem.mem_left));
+        }
+
+        kept += !clean;
+        ArenaPopRecord(&mem);
+    }
+
+    fprintf(stdout, "  %llu B at frame %llu, %u bodies, %u contacts, %u sleeping sets: ",
+        (unsigned long long) size, (unsigned long long) pipeline.frames_completed, pipeline.body_pool.count,
+        pipeline.contact_pool.count, SnapshotTestSleepingSetCount(&pipeline));
+    fprintf(stdout, "%u of %u truncations not rejected cleanly\n", kept, tried);
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success && kept == 0;
+}
+
+/* truncated snapshots are rejected (SnapshotCutTestRun) */
+static struct test_Output DynamicsSnapshotCutTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SnapshotCutTestRun());
+
+	return output;
+}
+
+/* The first two allocated shapes of the motion's tree (sensors left out); returns how many were found */
+static u32 SnapshotProxyDamageTestShapes(u32 shape[2], const struct ds_Dynamics *pipeline, const u32 motion)
+{
+    u32 count = 0;
+    for (u32 i = 0; i < pipeline->shape_pool.count_max && count < 2; ++i)
+    {
+        const struct ds_Shape *s = pipeline->shape_pool.buf + i;
+        if (ds_PoolSlotAllocated(s) && ds_ShapeMotion(s) == motion && !ds_ShapeSensorCheck(s))
+        {
+            shape[count] = i;
+            count += 1;
+        }
+    }
+
+    return count;
+}
+
+/*
+ * A shape's proxy index damaged in the damage scene's snapshot, a shape of each tree in turn: an index
+ * beyond the tree's leaf pool, the pool's first never-used slot and another shape's leaf.
+ * ds_DynamicsTryDeserialize returns 0 and leaves the stream position and the arena as they were.
+ */
+static u32 SnapshotProxyDamageTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 128*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_DynamicsConfig config = ds_DynamicsConfigDefault();
+    config.initial_size = 2;
+    struct ds_Dynamics pipeline = ds_DynamicsAlloc(&config, &external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = SnapshotDamageTestScene(&mem, &pipeline, &cshape_db);
+    if (!success)
+    {
+        fprintf(stdout, "    the scene holds no sleeping set beside a kinematic contact\n");
+    }
+
+    const u64 size = ds_DynamicsSerializeSize(&pipeline);
+    struct SS snap = SSAlloc(&mem, size);
+    u32 tried = 0;
+    u32 accepted = 0;
+    for (u32 motion = DS_MOTION_STATIC; motion <= DS_MOTION_KINEMATIC; ++motion)
+    {
+        u32 shape[2];
+        if (SnapshotProxyDamageTestShapes(shape, &pipeline, motion) != 2)
+        {
+            fprintf(stdout, "    the scene holds fewer than two shapes of motion %u\n", motion);
+            success = 0;
+            continue;
+        }
+
+        const struct BVH *bvh = pipeline.bvh + motion;
+        struct ds_Shape *damaged = pipeline.shape_pool.buf + shape[0];
+        const u32 proxy = damaged->proxy;
+        const u32 damage[3] = { U32_MAX >> 1, bvh->leaf.count_max, pipeline.shape_pool.buf[shape[1]].proxy };
+        for (u32 k = 0; k < 3; ++k)
+        {
+            damaged->proxy = damage[k];
+            snap.bit_index = 0;
+            ds_DynamicsSerialize(&snap, &pipeline);
+            damaged->proxy = proxy;
+
+            ArenaPushRecord(&mem);
+            snap.bit_index = 0;
+            const u64 mem_left = mem.mem_left;
+            struct ds_Dynamics copy;
+            const u32 restored = ds_DynamicsTryDeserialize(&mem, &snap, &copy, &external);
+            if (restored)
+            {
+                ds_DynamicsDealloc(&copy);
+            }
+            else if (snap.bit_index != 0 || mem.mem_left != mem_left)
+            {
+                fprintf(stdout, "    motion %u, damage %u: rejected, stream at bit %llu, arena %lld B off\n",
+                    motion, k, (unsigned long long) snap.bit_index, (long long) (mem_left - mem.mem_left));
+                success = 0;
+            }
+
+            tried += 1;
+            accepted += restored;
+            ArenaPopRecord(&mem);
+        }
+    }
+
+    fprintf(stdout, "  %u of %u snapshots with a damaged proxy index accepted\n", accepted, tried);
+    success = success && accepted == 0;
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* snapshots with a damaged proxy index are rejected (SnapshotProxyDamageTestRun) */
+static struct test_Output DynamicsSnapshotProxyDamageTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SnapshotProxyDamageTestRun());
+
+	return output;
 }
 
 #define BROADPHASE_TEST_SIDE         4       /* the dynamic boxes: a lattice of SIDE^3 */
@@ -11071,6 +11382,8 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsLeaningBoxTest,
     DynamicsTiltedLandingTest,
     DynamicsProxyTreeRoundTest,
+    DynamicsSnapshotCutTest,
+    DynamicsSnapshotProxyDamageTest,
     DynamicsBroadphaseCompleteTest,
     DynamicsStaticTreeRebuildTest,
     DynamicsKinematicTreeRebuildTest,
