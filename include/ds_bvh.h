@@ -55,6 +55,7 @@ struct BVHLeaf
     struct aabb bbox;
     u32         parent;     /* Internal dbvh node parent                        */
     u32         category;   /* Categories leaf is part of and may filtered by   */
+    u32         filter;
 
     /* Group leaf is part of.   
      *   0 => ignored
@@ -139,7 +140,7 @@ f32                 BVHCostRelativeBaseline(struct arena *tmp, const struct BVH 
  *          > 0 leaf is reported, no matter its category
  *          < 0 leaf is NOT reported, no matter its category
  */  
-ds_Array(u32)       BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 filter, const i32 group);
+ds_Array(u32)       BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 category, const u32 filter, const i32 group);
 
 
 /* Allocate empty DBVH */
@@ -149,7 +150,7 @@ u64                 DBVHAllocMemoryRequirement(const u32 initial_length, const u
 /* Flush/Reset the hierarchy  */
 void                DBVHFlush(struct BVH *bvh);
 /* Insert a leaf for (body, shape) with given bounding box, category and group.  */
-u32                 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox);
+u32                 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const struct aabb *bbox, const u32 category, const u32 filter, const i32 group);
 /* Remove the provided leaf. */
 void                DBVHRemove(struct BVH *bvh, const u32 leaf);
 /* Reinsert the provided leaf. */
@@ -159,7 +160,7 @@ void                DBVHReinsertGreedy(struct BVH *bvh, const u32 leaf, const st
  * two shapes are both dirty, we only wish to report such pairs once, and we do so by only
  * reporting overlap if other.body < leaf.body.
  */
-ds_Array(u32)       DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, const struct BVHLeaf *leaf, const struct ds_BitSet *dirty, const u32 filter);
+ds_Array(u32)       DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, const struct BVHLeaf *leaf, const struct ds_BitSet *dirty);
 /* Rebuild provided subtree from its leaves */
 void                DBVHSubtreeRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree);
 /* 

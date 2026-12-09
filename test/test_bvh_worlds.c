@@ -452,7 +452,7 @@ static void WorldAddBatch(struct World *w, const u32 *slot, const u32 slot_count
     WorldTimeBegin(w, WORLD_TIMER_INSERT);
     for (u32 j = 0; j < slot_count; ++j)
     {
-        w->leaf[w->dirty[j].slot] = DBVHInsert(&w->tree, w->dirty[j].slot, w->dirty[j].slot, 0, 0, &w->dirty[j].box);
+        w->leaf[w->dirty[j].slot] = DBVHInsert(&w->tree, w->dirty[j].slot, w->dirty[j].slot, &w->dirty[j].box, 0, 0, 0);
     }
     WorldTimeEnd(w, WORLD_TIMER_INSERT);
     w->items[WORLD_TIMER_INSERT] += slot_count;
@@ -460,7 +460,7 @@ static void WorldAddBatch(struct World *w, const u32 *slot, const u32 slot_count
     for (u32 j = 0; j < slot_count; ++j)
     {
         const struct WorldDirty *d = w->dirty + j;
-        w->reference_leaf[d->slot] = DBVHInsert(&w->reference, d->slot, d->slot, 0, 0, &d->box);
+        w->reference_leaf[d->slot] = DBVHInsert(&w->reference, d->slot, d->slot, &d->box, 0, 0, 0);
         w->failures += (w->reference_leaf[d->slot] != w->leaf[d->slot]);
         w->rebuilt[d->slot] = tick;
     }
@@ -885,7 +885,7 @@ static void WorldSample(struct World *w, const u32 tick, const u32 print)
                 WorldTimeBegin(w, timer);
                 for (u32 j = first; j < first + set_count[set]; ++j)
                 {
-                    const ds_Array(u32) result = BVHQuery(&w->mem, tree[t], w->query_box + j, 0, 0);
+                    const ds_Array(u32) result = BVHQuery(&w->mem, tree[t], w->query_box + j, 0, 0, 0);
                     found += result.length;
                 }
                 WorldTimeEnd(w, timer);
@@ -1118,7 +1118,7 @@ static const struct WorldRecording *WorldRecordingGet(const u32 scene, const u32
 
     const ds_TransformWorld t_floor = { .rotation = QIdentity(), .position = V3Promote(V3(0.0f, -0.5f, 0.0f)) };
     const ds_BodyId floor = ds_BodyAdd(&pipeline, &static_prefab, &t_floor, DS_EXTERNAL_ID_NULL);
-    ds_ShapeAdd(&pipeline, &floor_prefab, &t_local, floor, DS_EXTERNAL_ID_NULL);
+    ds_ShapeAdd(&pipeline, &floor_prefab, &t_local, floor, 0, 0, 0, DS_EXTERNAL_ID_NULL);
 
     const v3 lean[4] = { V3(1.0f, 0.0f, 0.0f), V3(0.0f, 0.0f, 1.0f), V3(-1.0f, 0.0f, 0.0f), V3(0.0f, 0.0f, -1.0f) };
     for (u32 i = 0; i < WORLD_RECORD_LEAVES; ++i)
@@ -1150,14 +1150,14 @@ static const struct WorldRecording *WorldRecordingGet(const u32 scene, const u32
 
         const ds_TransformWorld t_world = { .rotation = QIdentity(), .position = V3Promote(position) };
         const ds_BodyId body = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_world, DS_EXTERNAL_ID_NULL);
-        shape[i] = ds_ShapeAdd(&pipeline, &box_prefab, &t_local, body, DS_EXTERNAL_ID_NULL);
+        shape[i] = ds_ShapeAdd(&pipeline, &box_prefab, &t_local, body, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     }
 
     if (scene == 2)
     {
         const ds_TransformWorld t_heavy = { .rotation = QIdentity(), .position = V3Promote(V3(0.0f, 8.0f, -40.0f)) };
         const ds_BodyId heavy = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_heavy, DS_EXTERNAL_ID_NULL);
-        ds_ShapeAdd(&pipeline, &heavy_prefab, &t_local, heavy, DS_EXTERNAL_ID_NULL);
+        ds_ShapeAdd(&pipeline, &heavy_prefab, &t_local, heavy, 0, 0, 0, DS_EXTERNAL_ID_NULL);
         ds_BodyVelocitySet(&pipeline, heavy, V3(0.0f, 0.0f, 80.0f), V3Zero());
     }
 

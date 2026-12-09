@@ -118,7 +118,7 @@ static ds_BodyId KinematicTestBodyAdd(struct kinematic_TestWorld *world, const u
     const ds_BodyId id = ds_BodyAdd(&world->pipeline, &body_prefab, &t_world, entity);
     const struct ds_ShapePrefab shape_prefab = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.5f };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(&world->pipeline, &shape_prefab, &t_local, id, DS_EXTERNAL_ID_NULL);
+    ds_ShapeAdd(&world->pipeline, &shape_prefab, &t_local, id, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     return id;
 }
 
@@ -732,7 +732,7 @@ static f64 KinematicTestTumblerRun(u64 hash[KINEMATIC_TUMBLER_TICKS])
     const ds_BodyId box = ds_BodyAdd(&world.pipeline, &box_prefab, &box_world, 1);
     for (u32 i = 0; i < 6; ++i)
     {
-        ds_ShapeAdd(&world.pipeline, &wall_prefab, wall_local + i, box, DS_EXTERNAL_ID_NULL);
+        ds_ShapeAdd(&world.pipeline, &wall_prefab, wall_local + i, box, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     }
 
     ds_BodyId cube[27];
@@ -814,7 +814,7 @@ static u32 KinematicTestOverflowRun(u64 hash[KINEMATIC_OVERFLOW_TICKS])
         };
         for (u32 i = 0; i < 5; ++i)
         {
-            ds_ShapeAdd(&world.pipeline, &cube_prefab, local + i, tray, DS_EXTERNAL_ID_NULL);
+            ds_ShapeAdd(&world.pipeline, &cube_prefab, local + i, tray, 0, 0, 0, DS_EXTERNAL_ID_NULL);
         }
 
         KinematicTestBodyAdd(&world, world.cube, DS_MOTION_DYNAMIC, V3F64(3.5 * (f64) p, 0.005, 0.0), 2 + p);

@@ -1724,7 +1724,7 @@ static void c_MeshContactInit(struct c_MeshContactHelper *helper, const struct c
 
     /* TODO(perf, audit E2): 1 scratch arena here, c_MeshHullTriangles a second */
     helper->tmp = ArenaPushScratch();
-    helper->tri = BVHQuery(helper->tmp, &helper->mesh->bvh, &helper->bbox, 0, 0);
+    helper->tri = BVHQuery(helper->tmp, &helper->mesh->bvh, &helper->bbox, 0, 0, 0);
     helper->record = ArenaPush(helper->tmp, helper->tri.length*sizeof(struct c_MeshTri));
     helper->record_count = 0;
     if (helper->tri.length && !helper->record)

@@ -236,23 +236,11 @@ struct ds_External
 DEFINE_CPOOL_STRUCT(ds_External);
 
 /*
-ds_ShapeFilter
-==============
-*/
-struct ds_ShapeFilter
-{
-    u64     dummy0;
-    u64     dummy1;
-    u32     dummy2;
-};
-
-/*
 ds_ShapeAuxilliary
 ==================
 */
 struct ds_ShapeAuxilliary
 {
-    struct ds_ShapeFilter   filter;
     struct ds_External      external;
 };
 DEFINE_CPOOL_STRUCT(ds_ShapeAuxilliary);
@@ -385,7 +373,7 @@ DEFINE_POOL(ds_ShapePrefabInstance);
  * dynamic bodies whose proxies overlap its proxy and adds their contacts. A DS_SHAPE_SENSOR shape has no mass (its
  * density is not read), gets no contacts and wakes nobody.
  */
-ds_ShapeId  ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab *prefab, const ds_Transform *t, const ds_BodyId body, const u64 external_id);
+ds_ShapeId  ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab *prefab, const ds_Transform *t, const ds_BodyId body, const u32 category, const u32 filter, const i32 group, const u64 external_id);
 /* 
  * INTERNAL: Remove the specified shape of body and update the island database and contact database state; a
  * sensor shape's ds_Sensor and pairs go with it. The body's mass properties are not updated.
@@ -500,6 +488,8 @@ struct ds_Sensor
     u32             pool_flags;
 
     u32             shape;
+    struct aabb     bbox;
+    u32             filter;
 
     struct DLL      body_pair_list;
     struct DLL      shape_pair_list;

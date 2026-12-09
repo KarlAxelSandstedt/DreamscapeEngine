@@ -167,7 +167,7 @@ static ds_ForceInline u32 DBVHInsertAt(struct BVH *bvh, const u32 leaf, const u3
     return leaf;
 }
 
-u32 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 category, const i32 group, const struct aabb *bbox)
+u32 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const struct aabb *bbox, const u32 category, const u32 filter, const i32 group)
 {
     const struct slot leaf = ds_PoolAdd(bvh->leaf);
     bvh->leaf.buf[leaf.index] = (struct BVHLeaf)
@@ -175,6 +175,7 @@ u32 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const u32 categ
         .bbox = *bbox,
         .parent = U32_MAX,
         .category = category,
+        .filter = filter,
         .group = group,
         .shape = shape,
         .body = body,
@@ -343,7 +344,7 @@ void DBVHReinsertGreedy(struct BVH *bvh, const u32 leaf, const struct aabb *bbox
     DBVHInsertAt(bvh, leaf, at);
 }
 
-static ds_ForceInline ds_Array(u32) BVHQueryInternal(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 filter, const i32 group, const u32 body, const struct ds_BitSet *dirty, const u32 filter_on_canonical_body_ordering)
+static ds_ForceInline ds_Array(u32) BVHQueryInternal(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 category, const u32 filter, const i32 group, const u32 body, const struct ds_BitSet *dirty, const u32 filter_on_canonical_body_ordering)
 {
     const struct BVHLeaf *leaves = bvh->leaf.buf;
     const struct BVHNode *nodes = bvh->node.buf;
@@ -406,7 +407,7 @@ static ds_ForceInline ds_Array(u32) BVHQueryInternal(struct arena *mem, const st
             const struct BVHLeaf *l = leaves + (child & ~BVH_LEAF);
             const u32 accept_filter = (l->group == group && group != 0)
                 ? group > 0
-                : !(l->category & filter);
+                : !(l->category & filter) && !(category & l->filter);
             if (!accept_filter)
             {
                 continue;
@@ -451,14 +452,14 @@ static ds_ForceInline ds_Array(u32) BVHQueryInternal(struct arena *mem, const st
     return query;
 }
 
-ds_Array(u32) BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 filter, const i32 group)
+ds_Array(u32) BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 category, const u32 filter, const i32 group)
 {
-    return BVHQueryInternal(mem, bvh, bbox, filter, group, 0, NULL, 0);
+    return BVHQueryInternal(mem, bvh, bbox, category, filter, group, 0, NULL, 0);
 }
 
-ds_Array(u32) DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, const struct BVHLeaf *leaf, const struct ds_BitSet *dirty, const u32 filter)
+ds_Array(u32) DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, const struct BVHLeaf *leaf, const struct ds_BitSet *dirty)
 {
-    return BVHQueryInternal(mem, bvh, &leaf->bbox, filter, leaf->group, leaf->body, dirty, 1);
+    return BVHQueryInternal(mem, bvh, &leaf->bbox, leaf->category, leaf->filter, leaf->group, leaf->body, dirty, 1);
 }
 
 ds_Array(u32) DBVHSubtreesOnWalk(struct arena *mem, struct BVHWalk *walk, const struct BVH *bvh, const u32 subtree_limit, const u32 leaf_rebuild_budget)
@@ -1441,6 +1442,7 @@ void MeshConstruct(struct arena *mem, struct mesh *mesh)
                 .bbox = tri_box,
                 .parent = U32_MAX,
                 .category = 0,
+                .filter = 0,
                 .group = 0,
                 .shape = i,
                 .body = U32_MAX,
@@ -1654,7 +1656,7 @@ f32 BVHCostRelativeBaseline(struct arena *tmp, const struct BVH *bvh)
         const struct BVHLeaf *leaf = bvh->leaf.buf + i;
         if (ds_PoolSlotAllocated(leaf))
         {
-            DBVHInsert(&rebuilt, leaf->body, leaf->shape, leaf->category, leaf->group, &leaf->bbox);
+            DBVHInsert(&rebuilt, leaf->body, leaf->shape, &leaf->bbox, leaf->category, leaf->filter, leaf->group);
         }
     }
     DBVHSubtreeRebuild(tmp, &rebuilt, BVH_ROOT);
@@ -1758,8 +1760,8 @@ void BVHCastTestAndPushChildren(struct BVHCastInfo *info, const u32f32 popped_tu
     }
 }
 
-/* a leaf in the stream: bbox, category, group, shape, body; its parent and its slot are set when its node is read */
-#define BVH_STREAM_LEAF_SIZE (6*sizeof(f32) + 4*sizeof(u32))
+/* a leaf in the stream: bbox, category, filter, group, shape, body; its parent and its slot are set when its node is read */
+#define BVH_STREAM_LEAF_SIZE (6*sizeof(f32) + 5*sizeof(u32))
 
 static u64 BVHLeafSerializeSize(const struct BVHLeaf *leaf)
 {
@@ -1771,6 +1773,7 @@ static void BVHLeafSerialize(struct SS *ss, const struct BVHLeaf *leaf)
     V3Serialize(ss, leaf->bbox.min);
     V3Serialize(ss, leaf->bbox.max);
     SSWriteU32Le(ss, leaf->category);
+    SSWriteU32Le(ss, leaf->filter);
     SSWriteI32Le(ss, leaf->group);
     SSWriteU32Le(ss, leaf->shape);
     SSWriteU32Le(ss, leaf->body);
@@ -1786,6 +1789,7 @@ static u32 BVHLeafTryDeserialize(struct SS *ss, struct BVHLeaf *leaf)
     V3Deserialize(ss, &leaf->bbox.min);
     V3Deserialize(ss, &leaf->bbox.max);
     leaf->category = SSReadU32Le(ss);
+    leaf->filter = SSReadU32Le(ss);
     leaf->group = SSReadI32Le(ss);
     leaf->shape = SSReadU32Le(ss);
     leaf->body = SSReadU32Le(ss);

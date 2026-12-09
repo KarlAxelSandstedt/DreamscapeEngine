@@ -23,7 +23,7 @@
 #include "ds_matrix.h"
 
 
-ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab *prefab, const ds_Transform *t, const ds_BodyId body_id, const u64 external_id)
+ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab *prefab, const ds_Transform *t, const ds_BodyId body_id, const u32 category, const u32 filter, const i32 group, const u64 external_id)
 {
     struct slot	body_slot = ds_BodyLookup(pipeline, body_id);
     struct ds_Body *body = body_slot.address;
@@ -47,7 +47,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
     {
         ds_CPoolPushBatch(pipeline->shape_auxilliary_pool, shape_slot.index + 1 - pipeline->shape_auxilliary_pool.count);
     }
-    pipeline->shape_auxilliary_pool.buf[shape_slot.index] = (struct ds_ShapeAuxilliary) { .filter = { 0 }, .external = { .id = external_id } };
+    pipeline->shape_auxilliary_pool.buf[shape_slot.index] = (struct ds_ShapeAuxilliary) { .external = { .id = external_id } };
 
     if (old_max != pipeline->shape_pool.count_max)
     {
@@ -81,6 +81,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
         sensor->ns_overlap_start = 0;
         sensor->pool_flags = shape->pool_flags;
         sensor->shape = shape_slot.index;
+        sensor->filter = filter;
         DLLFlush(sensor->body_pair_list);
         DLLFlush(sensor->shape_pair_list);
         shape->sensor = sensor_slot.index;
@@ -101,32 +102,19 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 	              ? F32Max(pipeline->config.numerics.proxy_margin_min, pipeline->config.numerics.proxy_margin_scale * cshape->max_bounding_box_side_length)
 	              : pipeline->config.numerics.proxy_margin_min;
 
+    /* a sensor has no proxy: no mass, no contacts, nobody woken */
+    if (ds_ShapeSensorCheck(shape))
+    {
+        pipeline->sensor_pool.buf[shape->sensor].bbox = ds_ShapeWorldBbox(pipeline, shape);
+        shape->proxy = U32_MAX;
+        return shape->id;
+    }
+
 	struct aabb bbox_proxy = ds_ShapeWorldBbox(pipeline, shape);
 	bbox_proxy.min = V3AddConstant(bbox_proxy.min, -pipeline->config.solver.speculative_distance);
 	bbox_proxy.max = V3AddConstant(bbox_proxy.max, pipeline->config.solver.speculative_distance);
 
-    /* a sensor is its proxy only: no mass, no contacts, nobody woken */
-    if (ds_ShapeSensorCheck(shape))
-    {
-        if (!ds_BodyStaticCheck(body))
-        {
-            bbox_proxy.min = V3AddConstant(bbox_proxy.min, -shape->margin);
-            bbox_proxy.max = V3AddConstant(bbox_proxy.max, shape->margin);
-        }
-        else
-        {
-            pipeline->static_bvh_dirty = 1;
-        }
-
-        if (ds_BodyKinematicCheck(body))
-        {
-            pipeline->kinematic_bvh_dirty = 1;
-        }
-
-        shape->proxy = DBVHInsert(pipeline->bvh + ds_ShapeMotion(shape), shape->body, shape_slot.index, shape->pool_flags, 0, &bbox_proxy);
-
-        return shape->id;
-    }
+    const u32 leaf_category = (shape->pool_flags & (DS_CONCAVE | DS_SHAPE_SENSOR_UNDETECTABLE)) | category;
 
     if (ds_BodyDynamicCheck(body))
     {
@@ -134,7 +122,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 		bbox_proxy.min = V3AddConstant(bbox_proxy.min, -shape->margin);
 		bbox_proxy.max = V3AddConstant(bbox_proxy.max, shape->margin);
         ds_BitSetSet(&pipeline->shape_dirty_set, shape_slot.index, 1);
-        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_DYNAMIC], shape->body, shape_slot.index, shape->pool_flags, 0, &bbox_proxy);
+        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_DYNAMIC], shape->body, shape_slot.index, &bbox_proxy, leaf_category, filter, group);
     }
     else if (ds_BodyKinematicCheck(body))
     {
@@ -142,18 +130,18 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 		bbox_proxy.min = V3AddConstant(bbox_proxy.min, -shape->margin);
 		bbox_proxy.max = V3AddConstant(bbox_proxy.max, shape->margin);
         ds_BitSetSet(&pipeline->shape_dirty_set, shape_slot.index, 1);
-        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_KINEMATIC], shape->body, shape_slot.index, shape->pool_flags, 0, &bbox_proxy);
+        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_KINEMATIC], shape->body, shape_slot.index, &bbox_proxy, leaf_category, filter, group);
         pipeline->kinematic_bvh_dirty = 1;
     }
     else
     {
-        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_STATIC], shape->body, shape_slot.index, shape->pool_flags, 0, &bbox_proxy);
+        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_STATIC], shape->body, shape_slot.index, &bbox_proxy, leaf_category, filter, group);
         pipeline->static_bvh_dirty = 1;
 
         /* static shapes never query the broadphase: pair the overlapping dynamic shapes here */
         struct arena *tmp = ArenaPushScratch();
         const struct BVHLeaf *leaf = pipeline->bvh[DS_MOTION_STATIC].leaf.buf + shape->proxy;
-        const ds_Array(u32) overlap = BVHQuery(tmp, &pipeline->bvh[DS_MOTION_DYNAMIC], &leaf->bbox, DS_SHAPE_SENSOR, 0);
+        const ds_Array(u32) overlap = BVHQuery(tmp, &pipeline->bvh[DS_MOTION_DYNAMIC], &leaf->bbox, leaf->category, leaf->filter, leaf->group);
         for (u32 i = 0; i < overlap.length; ++i)
         {
             const struct ds_Shape *neighbour = pipeline->shape_pool.buf + overlap.buf[i];
@@ -179,6 +167,7 @@ void ds_ShapeRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, const u3
 
     ds_BitSetSet(&pipeline->shape_dirty_set, shape_index, 0);
     DLLRemove(body->shape_list, pipeline->shape_pool.buf, shape_index, body_shape);
+	c_ShapeDBDereference(pipeline->external->cshape_db, shape->cshape_handle);
     if (ds_ShapeSensorCheck(shape))
     {
         const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + shape->sensor;
@@ -190,17 +179,18 @@ void ds_ShapeRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, const u3
         ds_BitSetSet(&pipeline->sensor_usage_set, shape->sensor, 0);
         ds_PoolRemove(pipeline->sensor_pool, shape->sensor);
     }
-
-	c_ShapeDBDereference(pipeline->external->cshape_db, shape->cshape_handle);
-	DBVHRemove(pipeline->bvh + ds_ShapeMotion(shape), shape->proxy);
-    if (ds_ShapeStaticCheck(shape))
+    else
     {
-        pipeline->static_bvh_dirty = 1;
-    }
+        DBVHRemove(pipeline->bvh + ds_ShapeMotion(shape), shape->proxy);
+        if (ds_ShapeStaticCheck(shape))
+        {
+            pipeline->static_bvh_dirty = 1;
+        }
 
-    if (ds_ShapeKinematicCheck(shape))
-    {
-        pipeline->kinematic_bvh_dirty = 1;
+        if (ds_ShapeKinematicCheck(shape))
+        {
+            pipeline->kinematic_bvh_dirty = 1;
+        }
     }
 
 	ds_PoolRemove(pipeline->shape_pool, shape_index);

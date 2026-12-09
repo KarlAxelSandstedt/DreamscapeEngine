@@ -215,7 +215,10 @@ void ds_JointCollisionEnable(struct ds_Dynamics *pipeline, const ds_JointId id)
         i32 si = body[0]->shape_list.first;
         while (si != DLL_SENTINEL)
         {
-            ds_BitSetSet(&pipeline->shape_dirty_set, si, 1);
+            if (!ds_ShapeSensorCheck(pipeline->shape_pool.buf + si))
+            {
+                ds_BitSetSet(&pipeline->shape_dirty_set, si, 1);
+            }
             si = pipeline->shape_pool.buf[si].body_shape.next;
         }
 
@@ -224,7 +227,10 @@ void ds_JointCollisionEnable(struct ds_Dynamics *pipeline, const ds_JointId id)
             i32 si = body[1]->shape_list.first;
             while (si != DLL_SENTINEL)
             {
-                ds_BitSetSet(&pipeline->shape_dirty_set, si, 1);
+                if (!ds_ShapeSensorCheck(pipeline->shape_pool.buf + si))
+                {
+                    ds_BitSetSet(&pipeline->shape_dirty_set, si, 1);
+                }
                 si = pipeline->shape_pool.buf[si].body_shape.next;
             }
         }

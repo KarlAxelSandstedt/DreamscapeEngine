@@ -130,7 +130,7 @@ static void c_MeshTestInit(struct arena *mem, struct c_MeshTestHelper *helper, c
     const v3 center = V3Add(M3V3Mul(rot, V3Scale(V3Add(local->min, local->max), 0.5f)), helper->pos);
     const v3 half = M3V3Mul(M3Abs(rot), V3Scale(V3Sub(local->max, local->min), 0.5f));
     const struct aabb bbox = { .min = V3Sub(center, half), .max = V3Add(center, half) };
-    helper->tri = BVHQuery(mem, &mesh->bvh, &bbox, 0, 0);
+    helper->tri = BVHQuery(mem, &mesh->bvh, &bbox, 0, 0, 0);
 }
 
 static u32 c_MeshSetAndTestTriangle(v3 tri[3], const struct c_MeshTestHelper *helper, const u32 tri_index)

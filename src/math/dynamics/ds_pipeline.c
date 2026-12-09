@@ -457,27 +457,32 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
             continue;
         }
 
-        /* a shape's leaf names it and its body, and carries its flags */
-        const struct BVH *bvh = pipeline->bvh + ds_ShapeMotion(shape);
-        const struct BVHLeaf *leaf = bvh->leaf.buf + shape->proxy;
-        ds_Assert(shape->proxy < bvh->leaf.count_max && ds_PoolSlotAllocated(leaf));
-        ds_Assert(leaf->shape == i);
-        ds_Assert(leaf->body == shape->body);
-        ds_Assert(leaf->category == shape->pool_flags);
-        leaf_count[ ds_ShapeMotion(shape) ] += 1;
-
         ds_Assert((ds_ShapeConcaveCheck(shape) != 0) == (shape->cshape_type == C_SHAPE_TRI_MESH));
         if (ds_ShapeSensorCheck(shape))
         {
+            /* a sensor has no leaf, is never dirty, and its box is its shape's world box */
             const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + shape->sensor;
             ds_Assert(shape->sensor < pipeline->sensor_pool.count_max);
             ds_Assert(ds_PoolSlotAllocated(sensor));
             ds_Assert(sensor->shape == i);
             ds_Assert(sensor->pool_flags == shape->pool_flags);
+            ds_Assert(shape->proxy == U32_MAX);
+            ds_Assert(!ds_BitSetGet(&pipeline->shape_dirty_set, i));
+            const struct aabb box = ds_ShapeWorldBbox(pipeline, shape);
+            ds_Assert(AabbContains(&sensor->bbox, &box) && AabbContains(&box, &sensor->bbox));
             sensor_shape_count += 1;
         }
         else
         {
+            /* a shape's leaf names it and its body, and carries its flags DS_CONCAVE and DS_SHAPE_SENSOR_UNDETECTABLE */
+            const struct BVH *bvh = pipeline->bvh + ds_ShapeMotion(shape);
+            const struct BVHLeaf *leaf = bvh->leaf.buf + shape->proxy;
+            const u32 leaf_flags = DS_CONCAVE | DS_SHAPE_SENSOR_UNDETECTABLE;
+            ds_Assert(shape->proxy < bvh->leaf.count_max && ds_PoolSlotAllocated(leaf));
+            ds_Assert(leaf->shape == i);
+            ds_Assert(leaf->body == shape->body);
+            ds_Assert((leaf->category & leaf_flags) == (shape->pool_flags & leaf_flags));
+            leaf_count[ ds_ShapeMotion(shape) ] += 1;
             ds_Assert(shape->sensor == POOL_NULL);
         }
     }
@@ -566,21 +571,15 @@ u32 ds_BroadJobPhaseDispatch(const ds_JobId job)
 
                 const u32 si = (u32) ds_BitBlockNext(&it);
                 const struct ds_Shape *shape = pipeline->shape_pool.buf + si;
+                ds_Assert(!ds_ShapeSensorCheck(shape));
                 const struct BVHLeaf *leaf = pipeline->bvh[ ds_ShapeMotion(shape) ].leaf.buf + shape->proxy;
 
                 memset(query + si, 0, sizeof(struct ds_ProxyQuery));
 
-                /* a sensor whose proxy moved asks for no pairs */
-                if (ds_ShapeSensorCheck(shape))
-                {
-                    ArenaPopRecord(tmp);
-                    continue;
-                }
-
                 /* a kinematic shape pairs with dynamic shapes only; a dirty one reports the pair itself */
                 if (ds_ShapeMotion(shape) == DS_MOTION_KINEMATIC)
                 {
-                    const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + DS_MOTION_DYNAMIC, &leaf->bbox, DS_SHAPE_SENSOR, leaf->group);
+                    const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + DS_MOTION_DYNAMIC, &leaf->bbox, leaf->category, leaf->filter, leaf->group);
                     query[si].query[DS_MOTION_DYNAMIC] = ArenaPushPacked(frame, hits.length*sizeof(u32));
                     for (u32 qi = 0; qi < hits.length; ++qi)
                     {
@@ -599,8 +598,8 @@ u32 ds_BroadJobPhaseDispatch(const ds_JobId job)
                     for (u32 m = 0; m < 3; ++m)
                     {
                         const ds_Array(u32) hits = (m == DS_MOTION_DYNAMIC) 
-                                                 ? DBVHQueryOnGreaterBody(tmp, pipeline->bvh + m, leaf, dirty, DS_SHAPE_SENSOR) 
-                                                 : BVHQuery(tmp, pipeline->bvh + m, &leaf->bbox, DS_SHAPE_SENSOR, leaf->group);
+                                                 ? DBVHQueryOnGreaterBody(tmp, pipeline->bvh + m, leaf, dirty)
+                                                 : BVHQuery(tmp, pipeline->bvh + m, &leaf->bbox, leaf->category, leaf->filter, leaf->group);
                         query[si].query[m] = ArenaPushPacked(frame, hits.length*sizeof(u32));
                         for (u32 qi = 0; qi < hits.length; ++qi)
                         {

@@ -325,7 +325,8 @@ void ds_BodyCCDStatic(struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pi
         AabbTranslateOutward(&box1, &local1, t_shape1.position);
 
         const struct aabb swept = BboxUnion(box0, box1);
-        const ds_Array(u32) query = BVHQuery(tmp, &pipeline->bvh[DS_MOTION_STATIC], &swept, DS_SHAPE_SENSOR, 0);
+        const struct BVHLeaf *leaf = pipeline->bvh[DS_MOTION_DYNAMIC].leaf.buf + s->proxy;
+        const ds_Array(u32) query = BVHQuery(tmp, &pipeline->bvh[DS_MOTION_STATIC], &swept, leaf->category, leaf->filter, leaf->group);
         for (u32 j = 0; j < query.length; ++j)
         {
             const struct ds_Shape *s_static = pipeline->shape_pool.buf + query.buf[j];
@@ -394,6 +395,12 @@ void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_Proxy
         for (u32 j = body->shape_list.first; (i32) j != DLL_SENTINEL; j = shape->body_shape.next)
         {
             shape = pipeline->shape_pool.buf + j;
+            if (ds_ShapeSensorCheck(shape))
+            {
+                pipeline->sensor_pool.buf[shape->sensor].bbox = ds_ShapeWorldBbox(pipeline, shape);
+                continue;
+            }
+
             dirty->bbox = ds_ShapeWorldBbox(pipeline, shape);
             dirty->bbox.min = V3AddConstant(dirty->bbox.min, -g_solver_config->speculative_distance);
             dirty->bbox.max = V3AddConstant(dirty->bbox.max, g_solver_config->speculative_distance);

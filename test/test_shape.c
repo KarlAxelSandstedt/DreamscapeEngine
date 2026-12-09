@@ -852,7 +852,7 @@ static struct test_Output ShapeDatabaseTest(struct test_Environment *env)
     TEST_EQUAL(grid_nodes, BVHNodeCount(&grid_copy->bvh));
     const struct aabb grid_box = MeshBbox(&grid.mesh);
     ArenaPushRecord(env->mem_1);
-    TEST_EQUAL(grid.mesh.tri_count, BVHQuery(env->mem_1, &grid_copy->bvh, &grid_box, 0, 0).length);
+    TEST_EQUAL(grid.mesh.tri_count, BVHQuery(env->mem_1, &grid_copy->bvh, &grid_box, 0, 0, 0).length);
     ArenaPopRecord(env->mem_1);
 
     c_ShapeDBDealloc(&db);

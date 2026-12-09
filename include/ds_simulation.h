@@ -135,6 +135,9 @@ struct ds_SimCmd
             utf8                prefab;     /* id in the shape prefab database */
             ds_Transform        t_local;
             u32                 entity;
+            u32                 category;
+            u32                 filter;
+            i32                 group;
         } shape_add;
 
         struct ds_JointAddCmd

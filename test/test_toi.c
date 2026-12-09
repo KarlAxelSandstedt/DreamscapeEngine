@@ -878,7 +878,7 @@ static u32 *ToiTestMeshCandidates(struct arena *mem, u32 *count, const struct ds
         const struct aabb bbox0 = c_ShapeBbox(convex->shape, &shape_to_mesh0);
         const struct aabb bbox1 = c_ShapeBbox(convex->shape, &shape_to_mesh1);
         const struct aabb path_box = BboxUnion(bbox0, bbox1);
-        const ds_Array(u32) query = BVHQuery(mem, &m->bvh, &path_box, 0, 0);
+        const ds_Array(u32) query = BVHQuery(mem, &m->bvh, &path_box, 0, 0, 0);
         for (u32 i = 0; i < query.length; ++i)
         {
             queried[query.buf[i]] = 1;

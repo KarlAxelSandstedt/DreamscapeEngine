@@ -298,7 +298,7 @@ static ds_BodyId DynamicsTestBoxAdd(struct arena *mem, struct ds_Dynamics *pipel
         .friction = box->friction,
     };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body, DS_EXTERNAL_ID_NULL);
+    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     return body;
 }
 
@@ -768,7 +768,7 @@ static u32 SnapshotTestEqual(const struct ds_Dynamics *a, const struct ds_Dynami
     {
         const struct ds_ShapeAuxilliary *auxilliary_a = a->shape_auxilliary_pool.buf + i;
         const struct ds_ShapeAuxilliary *auxilliary_b = b->shape_auxilliary_pool.buf + i;
-        if (auxilliary_a->external.id != auxilliary_b->external.id || auxilliary_a->filter.dummy0 != auxilliary_b->filter.dummy0 || auxilliary_a->filter.dummy1 != auxilliary_b->filter.dummy1 || auxilliary_a->filter.dummy2 != auxilliary_b->filter.dummy2)
+        if (auxilliary_a->external.id != auxilliary_b->external.id)
         {
             return 0;
         }
@@ -1034,7 +1034,7 @@ static u32 SnapshotMeshTestRun(void)
     const ds_BodyId terrain_body = ds_BodyAdd(&pipeline, &body_prefab, &t_world, 0);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, terrain_body, DS_EXTERNAL_ID_NULL);
+    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, terrain_body, 0, 0, 0, DS_EXTERNAL_ID_NULL);
 
     u32 index = 1;
     for (u32 i = 0; i < SNAPSHOT_MESH_TEST_BOXES; ++i)
@@ -1107,7 +1107,7 @@ static u32 SnapshotKinematicTestRun(void)
         kinematic[i] = ds_BodyAdd(&pipeline, &body_prefab, &t_world, 100 + i);
         const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
         const ds_Transform t_local = ds_TransformIdentity();
-        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, kinematic[i], DS_EXTERNAL_ID_NULL);
+        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, kinematic[i], 0, 0, 0, DS_EXTERNAL_ID_NULL);
     }
 
     /* 0: the floor; 1-3: riders on the moving slab; 4, 5: hanging 1 m under it; 6: dropped onto it; 7, 8: on the resting slab */
@@ -1272,7 +1272,7 @@ static u32 DynamicsExternalTestRun(void)
     {
         const ds_TransformWorld t_world = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(V3(3.0f * (f32) i, 1.0f, 0.0f))) };
         body[i] = ds_BodyAdd(&pipeline, &body_prefab, &t_world, EXTERNAL_TEST_ENTITY + i);
-        shape[i] = ds_ShapeIdIndex(ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, body[i], EXTERNAL_TEST_SHAPE + i));
+        shape[i] = ds_ShapeIdIndex(ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, body[i], 0, 0, 0, EXTERNAL_TEST_SHAPE + i));
         if (pipeline.body_external_pool.buf[ds_BodyIdIndex(body[i])].id != EXTERNAL_TEST_ENTITY + i || pipeline.shape_auxilliary_pool.buf[shape[i]].external.id != EXTERNAL_TEST_SHAPE + i)
         {
             fprintf(stdout, "    box %u: body id %llu, shape id %llu at add\n", i, (unsigned long long) pipeline.body_external_pool.buf[ds_BodyIdIndex(body[i])].id, (unsigned long long) pipeline.shape_auxilliary_pool.buf[shape[i]].external.id);
@@ -1410,7 +1410,7 @@ static ds_BodyId SnapshotReuseTestBoxAdd(struct ds_Dynamics *pipeline, const u32
     const ds_BodyId body = ds_BodyAdd(pipeline, &body_prefab, &t_world, entity);
     const struct ds_ShapePrefab shape_prefab = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body, DS_EXTERNAL_ID_NULL);
+    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     return body;
 }
 
@@ -1623,11 +1623,11 @@ static u32 SensorTestRun(void)
     const struct ds_ShapePrefab sensor_prefab_static = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A };
     const struct ds_ShapePrefab sensor_prefab_dynamic = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_B };
     const ds_BodyId body_static = ds_BodyAdd(&pipeline, &static_prefab, &t_static, 1);
-    const ds_ShapeId solid_static = ds_ShapeAdd(&pipeline, &solid_prefab, &t_local, body_static, DS_EXTERNAL_ID_NULL);
-    const ds_ShapeId sensor_static = ds_ShapeAdd(&pipeline, &sensor_prefab_static, &t_local, body_static, DS_EXTERNAL_ID_NULL);
+    const ds_ShapeId solid_static = ds_ShapeAdd(&pipeline, &solid_prefab, &t_local, body_static, 0, 0, 0, DS_EXTERNAL_ID_NULL);
+    const ds_ShapeId sensor_static = ds_ShapeAdd(&pipeline, &sensor_prefab_static, &t_local, body_static, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     const ds_BodyId body_dynamic = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_dynamic, 2);
-    const ds_ShapeId solid_dynamic = ds_ShapeAdd(&pipeline, &solid_prefab, &t_local, body_dynamic, DS_EXTERNAL_ID_NULL);
-    const ds_ShapeId sensor_dynamic = ds_ShapeAdd(&pipeline, &sensor_prefab_dynamic, &t_local, body_dynamic, DS_EXTERNAL_ID_NULL);
+    const ds_ShapeId solid_dynamic = ds_ShapeAdd(&pipeline, &solid_prefab, &t_local, body_dynamic, 0, 0, 0, DS_EXTERNAL_ID_NULL);
+    const ds_ShapeId sensor_dynamic = ds_ShapeAdd(&pipeline, &sensor_prefab_dynamic, &t_local, body_dynamic, 0, 0, 0, DS_EXTERNAL_ID_NULL);
 
     const u32 flags_static = DS_MOTION_STATIC | DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A;
     const u32 flags_dynamic = DS_MOTION_DYNAMIC | DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_B;
@@ -1658,7 +1658,7 @@ static u32 SensorTestRun(void)
     /* the next sensor shape takes the freed slot and starts over */
     const struct ds_ShapePrefab sensor_prefab_next = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A | SENSOR_TEST_FLAG_B };
     const ds_BodyId body_next = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_dynamic, 3);
-    const ds_ShapeId sensor_next = ds_ShapeAdd(&pipeline, &sensor_prefab_next, &t_local, body_next, DS_EXTERNAL_ID_NULL);
+    const ds_ShapeId sensor_next = ds_ShapeAdd(&pipeline, &sensor_prefab_next, &t_local, body_next, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     if (pipeline.sensor_pool.count != 2 || ds_SensorLookup(&pipeline, sensor_next).index != freed_sensor || !SensorTestCheck(&pipeline, sensor_next, flags_next))
     {
         fprintf(stdout, "    the reused slot: %u sensors, sensor %u (freed %u)\n", pipeline.sensor_pool.count, ds_SensorLookup(&pipeline, sensor_next).index, freed_sensor);
@@ -1720,7 +1720,7 @@ static ds_BodyId SensorPhaseTestBodyAdd(ds_ShapeId *shape, struct ds_Dynamics *p
     for (u32 i = 0; i < offset_count; ++i)
     {
         const ds_Transform t_local = { .rotation = QIdentity(), .position = offset[i] };
-        shape[i] = ds_ShapeAdd(pipeline, prefab, &t_local, body, DS_EXTERNAL_ID_NULL);
+        shape[i] = ds_ShapeAdd(pipeline, prefab, &t_local, body, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     }
 
     return body;
@@ -2082,7 +2082,7 @@ static u32 SensorManyTestRun(void)
     {
         const ds_TransformWorld t_world = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(V3(3.0f * (f32) i, 1.0f, 0.0f))) };
         const ds_BodyId zone = ds_BodyAdd(&pipeline, &static_prefab, &t_world, DS_EXTERNAL_ID_NULL);
-        ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, zone, DS_EXTERNAL_ID_NULL);
+        ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, zone, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     }
 
     const ds_TransformWorld t_comb = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(V3(0.0f, 1.0f, -4.0f))) };
@@ -2090,7 +2090,7 @@ static u32 SensorManyTestRun(void)
     for (u32 i = 0; i < SENSOR_MANY_TEST_COUNT; ++i)
     {
         const ds_Transform t_local = { .rotation = QIdentity(), .position = V3(3.0f * (f32) i, 0.0f, -0.07f * (f32) (i % 9)) };
-        ds_ShapeAdd(&pipeline, &detectable_prefab, &t_local, comb, DS_EXTERNAL_ID_NULL);
+        ds_ShapeAdd(&pipeline, &detectable_prefab, &t_local, comb, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     }
     ds_BodyVelocitySet(&pipeline, comb, V3(0.0f, 0.0f, 2.0f), V3Zero());
 
@@ -2232,7 +2232,7 @@ static struct sensor_TestPass SensorPassTestRun(const u32 scene, const u32 with_
         else
         {
             const ds_Transform t_local = ds_TransformIdentity();
-            sensor_shape = ds_ShapeAdd(&pipeline, &zone_prefab, &t_local, box, DS_EXTERNAL_ID_NULL);
+            sensor_shape = ds_ShapeAdd(&pipeline, &zone_prefab, &t_local, box, 0, 0, 0, DS_EXTERNAL_ID_NULL);
         }
     }
 
@@ -2376,13 +2376,13 @@ static u32 SensorMassTestRun(void)
     }
 
     u32 added = 1;
-    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &box_prefab, &t_box, body[0], DS_EXTERNAL_ID_NULL));
-    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &box_prefab, &t_box, body[1], DS_EXTERNAL_ID_NULL));
-    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &zone_prefab, &t_zone, body[1], DS_EXTERNAL_ID_NULL));
-    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &zone_prefab, &t_zone, body[2], DS_EXTERNAL_ID_NULL));
-    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &box_prefab, &t_box, body[2], DS_EXTERNAL_ID_NULL));
-    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &zone_prefab, &t_zone, body[3], DS_EXTERNAL_ID_NULL));
-    const u32 refused = ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &weightless_prefab, &t_box, body[3], DS_EXTERNAL_ID_NULL));
+    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &box_prefab, &t_box, body[0], 0, 0, 0, DS_EXTERNAL_ID_NULL));
+    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &box_prefab, &t_box, body[1], 0, 0, 0, DS_EXTERNAL_ID_NULL));
+    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &zone_prefab, &t_zone, body[1], 0, 0, 0, DS_EXTERNAL_ID_NULL));
+    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &zone_prefab, &t_zone, body[2], 0, 0, 0, DS_EXTERNAL_ID_NULL));
+    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &box_prefab, &t_box, body[2], 0, 0, 0, DS_EXTERNAL_ID_NULL));
+    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &zone_prefab, &t_zone, body[3], 0, 0, 0, DS_EXTERNAL_ID_NULL));
+    const u32 refused = ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &weightless_prefab, &t_box, body[3], 0, 0, 0, DS_EXTERNAL_ID_NULL));
     if (!added || !refused || pipeline.sensor_pool.count != 3)
     {
         fprintf(stdout, "    the six shapes were added %u, the box with density 0 was refused %u, %u sensors (3 expected)\n", added, refused, pipeline.sensor_pool.count);
@@ -2512,7 +2512,7 @@ static u32 SensorSleepTestRun(void)
         else if (step == 1)
         {
             const ds_Transform t_local = { .rotation = QIdentity(), .position = V3(0.0f, 3.0f, 0.0f) };
-            added_shape[1] = ds_ShapeAdd(&pipeline, &zone_prefab, &t_local, box, DS_EXTERNAL_ID_NULL);
+            added_shape[1] = ds_ShapeAdd(&pipeline, &zone_prefab, &t_local, box, 0, 0, 0, DS_EXTERNAL_ID_NULL);
         }
         else
         {
@@ -2595,7 +2595,7 @@ struct sensor_TestSweep
  * (half width 0.25), 2 m apart along x, dropped from 1 m onto a static floor slab; a kinematic body whose only
  * shape is a sensor box of half width 1 moves along the row at 2 m/s, low enough to overlap the floor and the
  * resting boxes. While the boxes fall the dynamic tree is rebuilt every tick; once they rest only the sensor's
- * proxy moves. The sensor's body is added last, so the other indices are the same with and without it.
+ * box moves. The sensor's body is added last, so the other indices are the same with and without it.
  */
 static struct sensor_TestSweep SensorSweepTestRun(const u32 with_sensor)
 {
@@ -2694,8 +2694,8 @@ static struct sensor_TestSweep SensorSweepTestRun(const u32 with_sensor)
 }
 
 /*
- * A moving sensor (SensorSweepTestRun): its proxy is put back in its tree again and again, in ticks with a
- * rebuild of the dynamic tree and in ticks without. Checked: every box gets a pair as the sensor passes, at most
+ * A moving sensor (SensorSweepTestRun): its box is written again every tick, in ticks with a rebuild of the
+ * dynamic tree and in ticks without. Checked: every box gets a pair as the sensor passes, at most
  * two at a time, none at the end; the sensor shape never has a contact and the contacts are the boxes' with the
  * floor; the boxes' poses over the run are bit for bit those of the run without the sensor, and they fall asleep
  * at the same tick and stay asleep while the sensor passes over them.
@@ -2844,14 +2844,14 @@ static u32 SensorFetchTestRun(void)
     const ds_Transform t_front = { .rotation = QIdentity(), .position = V3(0.6f, 0.0f, 0.0f) };
 
     const ds_BodyId zone = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, 1.0f, 0.0f), 900);
-    const ds_ShapeId zone_shape = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, zone, 901);
+    const ds_ShapeId zone_shape = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, zone, 0, 0, 0, 901);
     const ds_BodyId empty = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, 1.0f, 40.0f), 910);
-    const ds_ShapeId empty_shape = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, empty, 911);
+    const ds_ShapeId empty_shape = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, empty, 0, 0, 0, 911);
     const ds_BodyId resident = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, 1.0f, 0.0f), 1001);
-    const ds_ShapeId resident_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, resident, 2001);
+    const ds_ShapeId resident_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, resident, 0, 0, 0, 2001);
     const ds_BodyId mover = SensorFetchTestBody(&pipeline, DS_MOTION_KINEMATIC, V3(-4.0f, 1.0f, 0.0f), 1002);
-    const ds_ShapeId back_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_back, mover, 2002);
-    const ds_ShapeId front_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_front, mover, 2003);
+    const ds_ShapeId back_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_back, mover, 0, 0, 0, 2002);
+    const ds_ShapeId front_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_front, mover, 0, 0, 0, 2003);
     ds_BodyVelocitySet(&pipeline, mover, V3(2.0f, 0.0f, 0.0f), V3Zero());
 
     while (pipeline.frames_completed < 110)
@@ -3166,7 +3166,7 @@ static u32 SensorEventTestRun(void)
         const f32 z = 10.0f * (f32) k;
         zone_prefab.pool_flags = DS_SHAPE_SENSOR | lane_flags[k];
         const ds_BodyId zone_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, 1.0f, z), 100 + k);
-        zone[k] = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, zone_body, 200 + k);
+        zone[k] = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, zone_body, 0, 0, 0, 200 + k);
 
         const f32 x = (k < 4) ? -4.0f : -5.0f;
         const f32 *offset = (k < 4) ? pass_offset : swap_offset;
@@ -3174,7 +3174,7 @@ static u32 SensorEventTestRun(void)
         for (u32 i = 0; i < 2; ++i)
         {
             const ds_Transform t_local = { .rotation = QIdentity(), .position = V3(offset[i], 0.0f, 0.0f) };
-            box[k][i] = ds_ShapeAdd(&pipeline, &box_prefab, &t_local, mover[k], 1100 + 100*i + k);
+            box[k][i] = ds_ShapeAdd(&pipeline, &box_prefab, &t_local, mover[k], 0, 0, 0, 1100 + 100*i + k);
         }
 
         ds_BodyVelocitySet(&pipeline, mover[k], V3(2.0f, 0.0f, 0.0f), V3Zero());
@@ -3247,9 +3247,9 @@ static u32 SensorEventTestRun(void)
     const v3 watch_position = V3(0.0f, 1.0f, 80.0f);
     zone_prefab.pool_flags = DS_SHAPE_SENSOR | both;
     const ds_BodyId watch_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, watch_position, 2000);
-    const ds_ShapeId watch = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, watch_body, 2001);
+    const ds_ShapeId watch = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, watch_body, 0, 0, 0, 2001);
     const ds_BodyId old_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, watch_position, 2100);
-    const ds_ShapeId old_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, old_body, 2101);
+    const ds_ShapeId old_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, old_body, 0, 0, 0, 2101);
     log->mark = log->count;
     SensorEventTestTick(log, &pipeline);
     struct sensor_TestExpect entered = { .sensor = watch.val, .sensor_external = 2001 };
@@ -3264,7 +3264,7 @@ static u32 SensorEventTestRun(void)
     /* the box's body is removed and another (2200, 2201) takes its slots: nothing until the next phase */
     ds_BodyRemove(&mem, &pipeline, old_body);
     const ds_BodyId new_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, watch_position, 2200);
-    const ds_ShapeId new_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, new_body, 2201);
+    const ds_ShapeId new_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, new_body, 0, 0, 0, 2201);
     log->mark = log->count;
     SensorEventTestCollect(log, &pipeline);
     const u32 body_slot_reused = ds_BodyIdIndex(new_body) == ds_BodyIdIndex(old_body);
@@ -3332,14 +3332,14 @@ static struct test_Output DynamicsSensorEventTest(struct test_Environment *env)
 	return output;
 }
 
-/* the shapes of the tree for motion that a query with filter must return: every shape there without a filter bit */
+/* the shapes of the tree for motion that a query with filter must return: every solid shape there without a filter bit */
 static u32 SensorFilterTestExpected(const struct ds_Dynamics *pipeline, const u32 motion, const u32 filter)
 {
     u32 count = 0;
     for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
     {
         const struct ds_Shape *shape = pipeline->shape_pool.buf + i;
-        if (ds_PoolSlotAllocated(shape) && ds_ShapeMotion(shape) == motion && !(shape->pool_flags & filter))
+        if (ds_PoolSlotAllocated(shape) && ds_ShapeMotion(shape) == motion && !ds_ShapeSensorCheck(shape) && !(shape->pool_flags & filter))
         {
             count += 1;
         }
@@ -3349,13 +3349,14 @@ static u32 SensorFilterTestExpected(const struct ds_Dynamics *pipeline, const u3
 }
 
 /*
- * What a sensor finds is decided in the trees. A big static sensor box holds, well apart from each
- * other: a static, a kinematic and a dynamic box; the same three with DS_SHAPE_SENSOR_UNDETECTABLE;
- * and a small static sensor. Checked: a query of each tree over the big box returns every shape
- * there without a filter bit, and only those, for no filter, the solid queries' filter and the
- * sensors' filter; a ray along the row hits, for those three filters, the big sensor's face, the
- * first undetectable box and the first box without the flag; after a tick the big sensor's pairs
- * are the three boxes without the flag, and the small sensor has none.
+ * What a sensor finds is decided in the trees, which hold no sensor. A big static sensor box holds, well
+ * apart from each other: a static, a kinematic and a dynamic box; the same three with
+ * DS_SHAPE_SENSOR_UNDETECTABLE; and a small static sensor. Checked: no sensor shape has a proxy, each tree
+ * holds its solid shapes only, and the big sensor's box is its shape's world box; a query of each tree over
+ * that box returns every solid shape there without a filter bit, and only those, for no filter and the
+ * sensors' filter DS_SHAPE_SENSOR_UNDETECTABLE; a ray along the row hits, for those two filters, the first
+ * undetectable box and the first box without the flag; after a tick the big sensor's pairs are the three
+ * boxes without the flag, and the small sensor has none.
  */
 static u32 SensorFilterTestRun(void)
 {
@@ -3396,31 +3397,55 @@ static u32 SensorFilterTestRun(void)
         const f32 x = (i < 3) ? -3.0f + (f32) i : (f32) i - 2.0f;
         const ds_BodyId body = SensorFetchTestBody(&pipeline, motion[i % 3], V3(x, 1.0f, 0.0f), 10 + i);
         prefab.pool_flags = (i < 3) ? 0 : DS_SHAPE_SENSOR_UNDETECTABLE;
-        row[i] = ds_ShapeAdd(&pipeline, &prefab, &t_identity, body, 20 + i);
+        row[i] = ds_ShapeAdd(&pipeline, &prefab, &t_identity, body, 0, 0, 0, 20 + i);
     }
 
     /* the small sensor at x 4, then the big one around everything */
     prefab.pool_flags = DS_SHAPE_SENSOR;
     const ds_BodyId small_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(4.0f, 1.0f, 0.0f), 30);
-    const ds_ShapeId small = ds_ShapeAdd(&pipeline, &prefab, &t_identity, small_body, 31);
+    const ds_ShapeId small = ds_ShapeAdd(&pipeline, &prefab, &t_identity, small_body, 0, 0, 0, 31);
     prefab.cshape = zone_cshape;
     const ds_BodyId big_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, 1.0f, 0.0f), 40);
-    const ds_ShapeId big = ds_ShapeAdd(&pipeline, &prefab, &t_identity, big_body, 41);
+    const ds_ShapeId big = ds_ShapeAdd(&pipeline, &prefab, &t_identity, big_body, 0, 0, 0, 41);
 
+    const struct ds_Shape *small_shape = ds_ShapeLookup(&pipeline, small).address;
     const struct ds_Shape *big_shape = ds_ShapeLookup(&pipeline, big).address;
-    const struct aabb box = pipeline.bvh[DS_MOTION_STATIC].leaf.buf[big_shape->proxy].bbox;
-    const u32 filter[3] = { 0, DS_SHAPE_SENSOR, DS_SHAPE_SENSOR | DS_SHAPE_SENSOR_UNDETECTABLE };
+    if (small_shape->proxy != U32_MAX || big_shape->proxy != U32_MAX)
+    {
+        fprintf(stdout, "    a sensor shape has a proxy\n");
+        success = 0;
+    }
+
     for (u32 m = 0; m < 3; ++m)
     {
-        for (u32 f = 0; f < 3; ++f)
+        if (pipeline.bvh[motion[m]].leaf.count != SensorFilterTestExpected(&pipeline, motion[m], 0))
+        {
+            fprintf(stdout, "    tree %u: %u leaves, not its solid shapes\n", motion[m], pipeline.bvh[motion[m]].leaf.count);
+            success = 0;
+        }
+    }
+
+    const struct ds_Sensor *big_zone = ds_SensorLookup(&pipeline, big).address;
+    const struct aabb box = big_zone->bbox;
+    const struct aabb big_world = ds_ShapeWorldBbox(&pipeline, big_shape);
+    if (!AabbContains(&box, &big_world) || !AabbContains(&big_world, &box))
+    {
+        fprintf(stdout, "    the big sensor's box is not its shape's world box\n");
+        success = 0;
+    }
+
+    const u32 filter[2] = { 0, DS_SHAPE_SENSOR_UNDETECTABLE };
+    for (u32 m = 0; m < 3; ++m)
+    {
+        for (u32 f = 0; f < 2; ++f)
         {
             ArenaPushRecord(&mem);
-            const ds_Array(u32) hits = BVHQuery(&mem, pipeline.bvh + motion[m], &box, filter[f], 0);
+            const ds_Array(u32) hits = BVHQuery(&mem, pipeline.bvh + motion[m], &box, 0, filter[f], 0);
             u32 ok = hits.length == SensorFilterTestExpected(&pipeline, motion[m], filter[f]);
             for (u32 h = 0; ok && h < hits.length; ++h)
             {
                 const struct ds_Shape *shape = pipeline.shape_pool.buf + hits.buf[h];
-                ok = ds_ShapeMotion(shape) == motion[m] && !(shape->pool_flags & filter[f]);
+                ok = ds_ShapeMotion(shape) == motion[m] && !ds_ShapeSensorCheck(shape) && !(shape->pool_flags & filter[f]);
             }
 
             if (!ok)
@@ -3432,15 +3457,15 @@ static u32 SensorFilterTestRun(void)
         }
     }
 
-    /* a ray from x 10 along -x through the row: the big sensor's face at 5, the box at 3, the box at -1 */
+    /* a ray from x 10 along -x through the row, past both sensors: the box at 3, the box at -1 */
     const struct rayWorld ray =
     {
         .origin = V3F64Add(dynamics_test_origin[0], V3Promote(V3(10.0f, 1.0f, 0.0f))),
         .dir = V3(-1.0f, 0.0f, 0.0f),
     };
-    const ds_ShapeId ray_shape[3] = { big, row[5], row[2] };
-    const f32 ray_t[3] = { 5.0f, 6.75f, 10.75f };
-    for (u32 f = 0; f < 3; ++f)
+    const ds_ShapeId ray_shape[2] = { row[5], row[2] };
+    const f32 ray_t[2] = { 6.75f, 10.75f };
+    for (u32 f = 0; f < 2; ++f)
     {
         const u32f32 hit = ds_DynamicsRayCastParameter(&pipeline, &ray, filter[f]);
         if (hit.u != ds_ShapeIdIndex(ray_shape[f]) || F32Abs(hit.f - ray_t[f]) > 0.001f)
@@ -3596,13 +3621,13 @@ static u32 SensorElevatorTestRun(void)
     /* the deck's top is 0.1 above the platform's origin, a rider at rest 0.35 above it */
     struct sensor_TestElevator elevator = { .sensor_external = 102 };
     elevator.platform = SensorFetchTestBody(&pipeline, DS_MOTION_KINEMATIC, V3Zero(), 100);
-    ds_ShapeAdd(&pipeline, &deck_prefab, &t_identity, elevator.platform, 101);
-    const ds_ShapeId zone = ds_ShapeAdd(&pipeline, &zone_prefab, &t_zone, elevator.platform, 102);
+    ds_ShapeAdd(&pipeline, &deck_prefab, &t_identity, elevator.platform, 0, 0, 0, 101);
+    const ds_ShapeId zone = ds_ShapeAdd(&pipeline, &zone_prefab, &t_zone, elevator.platform, 0, 0, 0, 102);
     struct sensor_TestLog *log = ArenaPushZero(&mem, sizeof(struct sensor_TestLog));
 
     /* 1. the first rider: carried from a to b */
     const ds_BodyId rider1 = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(0.0f, 0.45f, 0.0f), 500);
-    ds_ShapeAdd(&pipeline, &rider_prefab, &t_identity, rider1, 501);
+    ds_ShapeAdd(&pipeline, &rider_prefab, &t_identity, rider1, 0, 0, 0, 501);
     SensorElevatorTestRunTo(&elevator, log, &pipeline, 1);
     const f32 step = SENSOR_ELEVATOR_TEST_SPEED / 60.0f;
     const f32 b = SENSOR_ELEVATOR_TEST_HEIGHT;
@@ -3656,7 +3681,7 @@ static u32 SensorElevatorTestRun(void)
     height = (f32) (DynamicsTestPose(&pipeline, elevator.platform).position.y - y0);
     const v3 rider2_position = V3(0.0f, height + 0.45f, 0.0f);
     const ds_BodyId rider2 = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, rider2_position, 600);
-    ds_ShapeAdd(&pipeline, &rider_prefab, &t_identity, rider2, 601);
+    ds_ShapeAdd(&pipeline, &rider_prefab, &t_identity, rider2, 0, 0, 0, 601);
     SensorElevatorTestRunTo(&elevator, log, &pipeline, 2);
     height = (f32) (DynamicsTestPose(&pipeline, elevator.platform).position.y - y0);
     above_deck = (f32) (DynamicsTestPose(&pipeline, rider2).position.y - y0) - height;
@@ -3668,12 +3693,27 @@ static u32 SensorElevatorTestRun(void)
         success = 0;
     }
 
-    /* after the round trip neither of the platform's proxies is larger than its box and twice its padding */
+    /*
+     * after the round trip the deck's proxy is no larger than its box and twice its padding, and the zone's box
+     * is its shape's world box
+     */
     const struct ds_Body *platform = ds_BodyLookup(&pipeline, elevator.platform).address;
     const struct ds_Shape *part = NULL;
     for (i32 si = platform->shape_list.first; si != DLL_SENTINEL; si = part->body_shape.next)
     {
         part = pipeline.shape_pool.buf + si;
+        if (ds_ShapeSensorCheck(part))
+        {
+            const struct aabb *zone_box = &pipeline.sensor_pool.buf[part->sensor].bbox;
+            const struct aabb world = ds_ShapeWorldBbox(&pipeline, part);
+            if (!AabbContains(zone_box, &world) || !AabbContains(&world, zone_box))
+            {
+                fprintf(stdout, "    the zone's box is not its shape's world box\n");
+                success = 0;
+            }
+            continue;
+        }
+
         const f32 padding = 2.0f*(pipeline.config.solver.speculative_distance + part->margin);
         struct aabb limit = ds_ShapeWorldBbox(&pipeline, part);
         limit.min = V3AddConstant(limit.min, -padding);
@@ -3810,11 +3850,11 @@ static u32 SensorCrateTestRun(void)
         struct ds_ShapePrefab wall_prefab = box_prefab;
         wall_prefab.cshape = wall_cshape[i];
         const ds_Transform t_wall = { .rotation = QIdentity(), .position = wall_position[i] };
-        ds_ShapeAdd(&pipeline, &wall_prefab, &t_wall, crate, 101 + i);
+        ds_ShapeAdd(&pipeline, &wall_prefab, &t_wall, crate, 0, 0, 0, 101 + i);
     }
 
     const ds_Transform t_zone = { .rotation = QIdentity(), .position = V3(0.0f, 0.5f, 0.0f) };
-    const ds_ShapeId zone = ds_ShapeAdd(&pipeline, &zone_prefab, &t_zone, crate, 110);
+    const ds_ShapeId zone = ds_ShapeAdd(&pipeline, &zone_prefab, &t_zone, crate, 0, 0, 0, 110);
     struct sensor_TestLog *log = ArenaPushZero(&mem, sizeof(struct sensor_TestLog));
 
     /* box i (external ids 200 + i, 300 + i) is dropped over its place in a 3 x 2 grid */
@@ -3824,7 +3864,7 @@ static u32 SensorCrateTestRun(void)
         const f32 x = -0.6f + 0.6f * (f32) (i % 3);
         const f32 z = (i < 3) ? -0.4f : 0.4f;
         box[i] = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(x, 1.6f, z), 200 + i);
-        ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, box[i], 300 + i);
+        ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, box[i], 0, 0, 0, 300 + i);
         for (u32 t = 0; t < 30; ++t)
         {
             SensorEventTestTick(log, &pipeline);
@@ -3840,7 +3880,7 @@ static u32 SensorCrateTestRun(void)
 
     /* an undetectable box lands on the first one, inside the sensor: not counted */
     const ds_BodyId hidden = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(-0.6f, 1.6f, -0.4f), 400);
-    ds_ShapeAdd(&pipeline, &hidden_prefab, &t_identity, hidden, 401);
+    ds_ShapeAdd(&pipeline, &hidden_prefab, &t_identity, hidden, 0, 0, 0, 401);
     for (u32 t = 0; t < 600 && pipeline.solver_set_pool.buf[SOLVER_SET_ACTIVE].body_sim_pool.count; ++t)
     {
         SensorEventTestTick(log, &pipeline);
@@ -3946,9 +3986,9 @@ static struct sensor_TestBall SensorBallTestRun(const u32 with_sensor)
 
     /* visitor i: dynamic boxes 0, 1, 2 at x 4, 8, 12 on the +z side, the static box 3 at x 6, -z side */
     const ds_BodyId floor = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(12.0f, -0.5f, 0.0f), 100);
-    ds_ShapeAdd(&pipeline, &floor_prefab, &t_identity, floor, 101);
+    ds_ShapeAdd(&pipeline, &floor_prefab, &t_identity, floor, 0, 0, 0, 101);
     const ds_BodyId ball = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(0.0f, 0.5f, 0.0f), 700);
-    ds_ShapeAdd(&pipeline, &ball_prefab, &t_identity, ball, 701);
+    ds_ShapeAdd(&pipeline, &ball_prefab, &t_identity, ball, 0, 0, 0, 701);
     const v3 visitor_position[4] =
     {
         V3(4.0f, 0.25f, 1.5f),
@@ -3962,13 +4002,13 @@ static struct sensor_TestBall SensorBallTestRun(const u32 with_sensor)
     {
         const u32 motion = (i < 3) ? DS_MOTION_DYNAMIC : DS_MOTION_STATIC;
         visitor[i] = SensorFetchTestBody(&pipeline, motion, visitor_position[i], 800 + i);
-        visitor_shape[i] = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, visitor[i], 900 + i);
+        visitor_shape[i] = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, visitor[i], 0, 0, 0, 900 + i);
     }
 
     ds_ShapeId reach = { 0 };
     if (with_sensor)
     {
-        reach = ds_ShapeAdd(&pipeline, &reach_prefab, &t_identity, ball, 702);
+        reach = ds_ShapeAdd(&pipeline, &reach_prefab, &t_identity, ball, 0, 0, 0, 702);
     }
 
     /* everything rests and sleeps; the push wakes the ball only */
@@ -4155,13 +4195,13 @@ static u32 SensorShapeTestRun(void)
             .position = V3F64Add(dynamics_test_origin[0], V3Promote(center)),
         };
         const ds_BodyId body = ds_BodyAdd(&pipeline, &static_prefab, &t_world, 100 + i);
-        sensor[i] = ds_ShapeAdd(&pipeline, prefab + i, &t_identity, body, 200 + i);
+        sensor[i] = ds_ShapeAdd(&pipeline, prefab + i, &t_identity, body, 0, 0, 0, 200 + i);
         for (u32 k = 0; k < 6; ++k)
         {
             const u64 id = 1000 + 10*i + k;
             const v3 position = V3Add(center, offset[i][k]);
             const ds_BodyId visitor = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, position, id);
-            ds_ShapeAdd(&pipeline, prefab + 3 + (k % 3), &t_identity, visitor, 1000 + id);
+            ds_ShapeAdd(&pipeline, prefab + 3 + (k % 3), &t_identity, visitor, 0, 0, 0, 1000 + id);
         }
     }
 
@@ -4246,7 +4286,7 @@ static u32 SensorTurnTestRun(void)
         .position = V3F64Add(dynamics_test_origin[0], V3Promote(V3(0.0f, 2.0f, 0.0f))),
     };
     const ds_BodyId body = ds_BodyAdd(&pipeline, &kinematic_prefab, &t_world, 300);
-    const ds_ShapeId hand = ds_ShapeAdd(&pipeline, &hand_prefab, &t_hand, body, 301);
+    const ds_ShapeId hand = ds_ShapeAdd(&pipeline, &hand_prefab, &t_hand, body, 0, 0, 0, 301);
     ds_BodyVelocitySet(&pipeline, body, V3Zero(), V3(0.0f, F32_PI / 2.0f, 0.0f));
 
     const v3 box_position[4] =
@@ -4260,7 +4300,7 @@ static u32 SensorTurnTestRun(void)
     for (u32 i = 0; i < 4; ++i)
     {
         const ds_BodyId visitor = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, box_position[i], 400 + i);
-        box[i] = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, visitor, 500 + i);
+        box[i] = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, visitor, 0, 0, 0, 500 + i);
     }
 
     struct sensor_TestLog *log = ArenaPushZero(&mem, sizeof(struct sensor_TestLog));
@@ -4346,7 +4386,7 @@ static ds_BodyId SensorCrowdTestVisitor(struct ds_Dynamics *pipeline, const stru
     const ds_Transform t_identity = ds_TransformIdentity();
     const v3 position = V3(-19.6f + 0.8f * (f32) (i % 50), 2.0f, -11.6f + 0.8f * (f32) (i / 50));
     const ds_BodyId body = SensorFetchTestBody(pipeline, DS_MOTION_STATIC, position, 10000 + i);
-    ds_ShapeAdd(pipeline, box, &t_identity, body, 20000 + i);
+    ds_ShapeAdd(pipeline, box, &t_identity, body, 0, 0, 0, 20000 + i);
     return body;
 }
 
@@ -4390,7 +4430,7 @@ static u32 SensorCrowdTestRun(void)
 
     const ds_Transform t_identity = ds_TransformIdentity();
     const ds_BodyId zone_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, 2.0f, 0.0f), 5);
-    const ds_ShapeId zone = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, zone_body, 6);
+    const ds_ShapeId zone = ds_ShapeAdd(&pipeline, &zone_prefab, &t_identity, zone_body, 0, 0, 0, 6);
     ds_BodyId *visitor = ArenaPush(&mem, n * sizeof(ds_BodyId));
     for (u32 i = 0; i < n; ++i)
     {
@@ -4689,7 +4729,7 @@ static u32 SensorMeshTestRun(void)
             .pool_flags = shape[i].pool_flags,
         };
         const ds_BodyId body = SensorFetchTestBody(&pipeline, shape[i].motion, shape[i].p, 100 + i);
-        id[i] = ds_ShapeAdd(&pipeline, &prefab, &t_identity, body, 200 + i);
+        id[i] = ds_ShapeAdd(&pipeline, &prefab, &t_identity, body, 0, 0, 0, 200 + i);
         if (shape[i].motion == DS_MOTION_KINEMATIC)
         {
             ds_BodyVelocitySet(&pipeline, body, shape[i].v, V3Zero());
@@ -4713,7 +4753,7 @@ static u32 SensorMeshTestRun(void)
     };
     const v3 crowd_center = V3(0.0f, 0.0f, 30.0f);
     const ds_BodyId crowd_floor = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, crowd_center, 300);
-    ds_ShapeAdd(&pipeline, &crowd_prefab, &t_identity, crowd_floor, 301);
+    ds_ShapeAdd(&pipeline, &crowd_prefab, &t_identity, crowd_floor, 0, 0, 0, 301);
     crowd_prefab.pool_flags = DS_SHAPE_SENSOR;
     ds_ShapeId crowd[SENSOR_MESH_TEST_CROWD];
     for (u32 i = 0; i < SENSOR_MESH_TEST_CROWD; ++i)
@@ -4721,7 +4761,7 @@ static u32 SensorMeshTestRun(void)
         const v3 position = V3(-1.8f + 0.3f*(f32) (i % 12), 0.2f, 28.2f + 0.3f*(f32) (i / 12));
         const ds_BodyId body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, position, 1000 + i);
         crowd_prefab.cshape = cshape[2 + (i % 3)];
-        crowd[i] = ds_ShapeAdd(&pipeline, &crowd_prefab, &t_identity, body, 2000 + i);
+        crowd[i] = ds_ShapeAdd(&pipeline, &crowd_prefab, &t_identity, body, 0, 0, 0, 2000 + i);
     }
 
     struct sensor_TestLog *log = ArenaPushZero(&mem, sizeof(struct sensor_TestLog));
@@ -4940,7 +4980,7 @@ static u32 SnapshotCacheMaxTestRun(void)
     const ds_BodyId terrain_body = ds_BodyAdd(&pipeline, &body_prefab, &t_world, 0);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, terrain_body, DS_EXTERNAL_ID_NULL);
+    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, terrain_body, 0, 0, 0, DS_EXTERNAL_ID_NULL);
 
     u32 index = 1;
     for (u32 i = 0; i < SNAPSHOT_CACHE_TEST_BOXES; ++i)
@@ -5177,7 +5217,7 @@ static struct test_Output DynamicsMeshArrayStatsTest(struct test_Environment *en
     const ds_BodyId terrain_body = ds_BodyAdd(&pipeline, &body_prefab, &t_world, 0);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, terrain_body, DS_EXTERNAL_ID_NULL);
+    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, terrain_body, 0, 0, 0, DS_EXTERNAL_ID_NULL);
 
     u32 index = 1;
     const f32 extent = cell*12.0f;
@@ -5319,7 +5359,7 @@ static struct test_Output DynamicsShapeTest(struct test_Environment *env)
     for (u32 i = 0; i < 3; ++i)
     {
         const struct ds_ShapePrefab prefab = { .cshape = cshape_index[i], .density = 1.0f, .friction = 0.5f };
-        shape_id[i] = ds_ShapeAdd(&pipeline, &prefab, &t_local[i], body_id, DS_EXTERNAL_ID_NULL);
+        shape_id[i] = ds_ShapeAdd(&pipeline, &prefab, &t_local[i], body_id, 0, 0, 0, DS_EXTERNAL_ID_NULL);
         TEST_NOT_ZERO(!ds_ShapeIdNullCheck(shape_id[i]));
     }
     TEST_NOT_ZERO(body->shape_list.count == 3 && DynamicsTestBodyMass(&pipeline, body) > 0.0f);
@@ -5414,7 +5454,7 @@ static struct test_Output DynamicsShapeTest(struct test_Environment *env)
     ds_BodyUpdateMassProperties(&pipeline, body_id);
     TEST_NOT_ZERO(ds_ShapeLookup(&pipeline, removed).address == NULL && body->shape_list.count == 2);
     const struct ds_ShapePrefab again = { .cshape = cshape_index[1], .density = 1.0f, .friction = 0.5f };
-    const ds_ShapeId reused = ds_ShapeAdd(&pipeline, &again, &t_local[1], body_id, DS_EXTERNAL_ID_NULL);
+    const ds_ShapeId reused = ds_ShapeAdd(&pipeline, &again, &t_local[1], body_id, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_ShapeIdNullCheck(reused) && !ds_ShapeIdEqual(reused, removed));
     TEST_NOT_ZERO(ds_ShapeLookup(&pipeline, removed).address == NULL && ds_ShapeLookup(&pipeline, reused).address != NULL);
     TEST_NOT_ZERO(ds_ShapeLookup(&pipeline, ds_ShapeIdNull()).address == NULL);
@@ -5477,9 +5517,9 @@ static struct test_Output DynamicsBodyTest(struct test_Environment *env)
     const struct ds_ShapePrefab heavy = { .cshape = slot.index, .density = 3.0f, .friction = 0.5f };
     const ds_Transform at_plus = { .rotation = QIdentity(), .position = V3(1.0f, 0.0f, 0.0f) };
     const ds_Transform at_minus = { .rotation = QIdentity(), .position = V3(-1.0f, 0.0f, 0.0f) };
-    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &light, &at_plus, a, DS_EXTERNAL_ID_NULL)));
-    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &heavy, &at_minus, a, DS_EXTERNAL_ID_NULL)));
-    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &heavy, &at_minus, b, DS_EXTERNAL_ID_NULL)));
+    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &light, &at_plus, a, 0, 0, 0, DS_EXTERNAL_ID_NULL)));
+    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &heavy, &at_minus, a, 0, 0, 0, DS_EXTERNAL_ID_NULL)));
+    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &heavy, &at_minus, b, 0, 0, 0, DS_EXTERNAL_ID_NULL)));
 
     /* closed forms: masses V and 3V, com at -0.5; I_xx = 2/5 (4V) r^2, I_yy = I_zz = I_xx + V 1.5^2 + 3V 0.5^2 */
     const f32 mass = 4.0f * volume;
@@ -5596,7 +5636,7 @@ static struct test_Output DynamicsBodyExtentTest(struct test_Environment *env)
     const ds_BodyId c = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_world, 2);
 
     /* one sphere: the center of mass is its center */
-    const ds_ShapeId shape0 = ds_ShapeAdd(&pipeline, prefab + 0, t + 0, a, DS_EXTERNAL_ID_NULL);
+    const ds_ShapeId shape0 = ds_ShapeAdd(&pipeline, prefab + 0, t + 0, a, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_ShapeIdNullCheck(shape0));
     {
         const struct ds_Body *body = ds_BodyLookup(&pipeline, a).address;
@@ -5605,8 +5645,8 @@ static struct test_Output DynamicsBodyExtentTest(struct test_Environment *env)
         TEST_NOT_ZERO(DynamicsTestNear(sim->max_extent.x, 0.5f, 1.0f) && DynamicsTestNear(sim->max_extent.y, 0.5f, 1.0f) && DynamicsTestNear(sim->max_extent.z, 0.5f, 1.0f));
     }
 
-    const ds_ShapeId shape1 = ds_ShapeAdd(&pipeline, prefab + 1, t + 1, a, DS_EXTERNAL_ID_NULL);
-    const ds_ShapeId shape2 = ds_ShapeAdd(&pipeline, prefab + 2, t + 2, a, DS_EXTERNAL_ID_NULL);
+    const ds_ShapeId shape1 = ds_ShapeAdd(&pipeline, prefab + 1, t + 1, a, 0, 0, 0, DS_EXTERNAL_ID_NULL);
+    const ds_ShapeId shape2 = ds_ShapeAdd(&pipeline, prefab + 2, t + 2, a, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_ShapeIdNullCheck(shape1) && !ds_ShapeIdNullCheck(shape2));
     {
         const struct ds_Body *body = ds_BodyLookup(&pipeline, a).address;
@@ -5623,7 +5663,7 @@ static struct test_Output DynamicsBodyExtentTest(struct test_Environment *env)
     }
 
     /* no extents for a static body or a body without shapes */
-    const ds_ShapeId shape3 = ds_ShapeAdd(&pipeline, prefab + 0, t + 0, b, DS_EXTERNAL_ID_NULL);
+    const ds_ShapeId shape3 = ds_ShapeAdd(&pipeline, prefab + 0, t + 0, b, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(!ds_ShapeIdNullCheck(shape3));
     const ds_BodyId no_extent[2] = { b, c };
     for (u32 i = 0; i < 2; ++i)
@@ -6201,7 +6241,7 @@ static struct test_Output DynamicsParkingTest(struct test_Environment *env)
     const struct slot cshape = c_ShapeDBAdd(&cshape_db, Utf8Format(&mem, "box_upper"), &src);
     const struct ds_ShapePrefab shape_prefab = { .cshape = cshape.index, .density = 1.0f, .friction = 0.5f };
     const ds_Transform t_local = { .rotation = QIdentity(), .position = V3(0.0f, 1.03f, 0.0f) };
-    const ds_ShapeId upper = ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id[5], DS_EXTERNAL_ID_NULL);
+    const ds_ShapeId upper = ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id[5], 0, 0, 0, DS_EXTERNAL_ID_NULL);
     TEST_NOT_ZERO(lone->set == SOLVER_SET_ACTIVE && box->set >= SOLVER_SET_SLEEPING_FIRST);
     SnapshotTestTick(&pipeline);
     const u32 upper_wall = ds_ContactKeyLookup(&pipeline, ds_ContactKeyCanonical(ds_ShapeLookup(&pipeline, upper).index, wall->shape_list.first)).index;
@@ -8253,7 +8293,7 @@ static struct test_Output DynamicsVelocityCapTest(struct test_Environment *env)
     const ds_TransformWorld t_body = { .rotation = QIdentity(), .position = V3F64(0.0, 10.0, 0.0) };
     const ds_BodyId id = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_body, 1);
     const struct ds_ShapePrefab shape_prefab = { .cshape = cube_slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.5f };
-    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id, DS_EXTERNAL_ID_NULL);
+    ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id, 0, 0, 0, DS_EXTERNAL_ID_NULL);
 
     const f32 v_max = pipeline.config.solver.max_linear_velocity_magnitude;
     const f32 w_max = pipeline.config.solver.max_angular_velocity_magnitude;
@@ -8323,12 +8363,12 @@ static struct test_Output DynamicsSpeculativeSphereTest(struct test_Environment 
         const ds_TransformWorld t_fixed = { .rotation = QIdentity(), .position = V3F64(x, 0.0, 0.0) };
         const ds_BodyId fixed = ds_BodyAdd(&pipeline, &static_prefab, &t_fixed, 2*i);
         const struct ds_ShapePrefab big_prefab = { .cshape = big_slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.5f };
-        ds_ShapeAdd(&pipeline, &big_prefab, &t_local, fixed, DS_EXTERNAL_ID_NULL);
+        ds_ShapeAdd(&pipeline, &big_prefab, &t_local, fixed, 0, 0, 0, DS_EXTERNAL_ID_NULL);
 
         const ds_TransformWorld t_ball = { .rotation = QIdentity(), .position = V3F64(x, rest + gap, 0.0) };
         ball[i] = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_ball, 2*i + 1);
         const struct ds_ShapePrefab small_prefab = { .cshape = small_slot.index, .density = 1.0f, .restitution = (f32) i, .friction = 0.5f };
-        ds_ShapeAdd(&pipeline, &small_prefab, &t_local, ball[i], DS_EXTERNAL_ID_NULL);
+        ds_ShapeAdd(&pipeline, &small_prefab, &t_local, ball[i], 0, 0, 0, DS_EXTERNAL_ID_NULL);
 
         const struct ds_Body *body = ds_BodyLookup(&pipeline, ball[i]).address;
         TEST_NOT_ZERO(body->set == SOLVER_SET_ACTIVE);
@@ -8404,7 +8444,7 @@ static struct test_Output DynamicsSpeculativeHullTest(struct test_Environment *e
         const ds_TransformWorld t_body = { .rotation = rotation[kind], .position = V3F64(4.0 * (f64) i - 10.0, rest[kind] + gap, 0.0) };
         id[i] = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_body, i + 1);
         const struct ds_ShapePrefab shape_prefab = { .cshape = cshape[kind], .density = 1.0f, .restitution = (f32) (i % 2), .friction = 0.5f };
-        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id[i], DS_EXTERNAL_ID_NULL);
+        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id[i], 0, 0, 0, DS_EXTERNAL_ID_NULL);
 
         const struct ds_Body *body = ds_BodyLookup(&pipeline, id[i]).address;
         TEST_NOT_ZERO(body->set == SOLVER_SET_ACTIVE);
@@ -8670,7 +8710,7 @@ static ds_BodyId DynamicsWarmShapeAdd(struct arena *mem, struct ds_Dynamics *pip
     const ds_BodyId body = ds_BodyAdd(pipeline, &body_prefab, &t_world, index);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = ws->friction };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body, DS_EXTERNAL_ID_NULL);
+    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     return body;
 }
 
@@ -8876,7 +8916,7 @@ static ds_BodyId SlideWarmAdd(struct arena *mem, struct ds_Dynamics *pipeline, s
     const ds_BodyId body = ds_BodyAdd(pipeline, &body_prefab, &t_world, index);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = friction };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body, DS_EXTERNAL_ID_NULL);
+    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, body, 0, 0, 0, DS_EXTERNAL_ID_NULL);
     return body;
 }
 
@@ -9002,13 +9042,13 @@ static struct test_Output DynamicsMassRejectTest(struct test_Environment *env)
 
     /* density zero, negative and NaN: refused on the dynamic body; the static body takes any */
     volatile f32 zero = 0.0f;
-    TEST_NOT_ZERO(ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic, DS_EXTERNAL_ID_NULL)));
+    TEST_NOT_ZERO(ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic, 0, 0, 0, DS_EXTERNAL_ID_NULL)));
     prefab.density = -1.0f;
-    TEST_NOT_ZERO(ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic, DS_EXTERNAL_ID_NULL)));
+    TEST_NOT_ZERO(ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic, 0, 0, 0, DS_EXTERNAL_ID_NULL)));
     prefab.density = zero / zero;
-    TEST_NOT_ZERO(ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic, DS_EXTERNAL_ID_NULL)));
+    TEST_NOT_ZERO(ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic, 0, 0, 0, DS_EXTERNAL_ID_NULL)));
     prefab.density = 0.0f;
-    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, fixed, DS_EXTERNAL_ID_NULL)));
+    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, fixed, 0, 0, 0, DS_EXTERNAL_ID_NULL)));
 
     /* joints on the shapeless dynamic body: refused; with a shape: accepted */
     struct ds_DistanceJointPrefab distance_prefab;
@@ -9019,7 +9059,7 @@ static struct test_Output DynamicsMassRejectTest(struct test_Environment *env)
     TEST_NOT_ZERO(ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &distance_prefab, fixed, &t_local, dynamic, &t_local, DS_EXTERNAL_ID_NULL)));
     TEST_NOT_ZERO(ds_JointIdNullCheck(ds_MouseJointAdd(&pipeline, &mouse_prefab, dynamic, &t_local, DS_EXTERNAL_ID_NULL)));
     prefab.density = 1.0f;
-    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic, DS_EXTERNAL_ID_NULL)));
+    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &prefab, &t_local, dynamic, 0, 0, 0, DS_EXTERNAL_ID_NULL)));
     TEST_NOT_ZERO(!ds_JointIdNullCheck(ds_DistanceJointAdd(&pipeline, &distance_prefab, dynamic, &t_local, fixed, &t_local, DS_EXTERNAL_ID_NULL)));
     TEST_NOT_ZERO(!ds_JointIdNullCheck(ds_MouseJointAdd(&pipeline, &mouse_prefab, dynamic, &t_local, DS_EXTERNAL_ID_NULL)));
 
@@ -9281,7 +9321,7 @@ static void DynamicsTestFloorAdd(struct arena *mem, struct ds_Dynamics *pipeline
     const ds_BodyId floor = ds_BodyAdd(pipeline, &body_prefab, &t_world, 0);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
     const ds_Transform t_local = ds_TransformIdentity();
-    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, floor, DS_EXTERNAL_ID_NULL);
+    ds_ShapeAdd(pipeline, &shape_prefab, &t_local, floor, 0, 0, 0, DS_EXTERNAL_ID_NULL);
 }
 
 /*
@@ -9477,7 +9517,7 @@ static struct test_Output DynamicsSpeculativeMeshTest(struct test_Environment *e
         const ds_TransformWorld t_body = { .rotation = rotation[kind], .position = V3F64(1.3 + 1.9 * (f64) i, rest[kind] + gap, 6.4) };
         id[i] = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_body, i + 1);
         const struct ds_ShapePrefab shape_prefab = { .cshape = cshape[kind], .density = 1.0f, .restitution = (f32) (i % 2), .friction = 0.5f };
-        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id[i], DS_EXTERNAL_ID_NULL);
+        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, id[i], 0, 0, 0, DS_EXTERNAL_ID_NULL);
 
         const struct ds_Body *body = ds_BodyLookup(&pipeline, id[i]).address;
         TEST_NOT_ZERO(body->set == SOLVER_SET_ACTIVE);
@@ -10500,7 +10540,7 @@ static u32 SnapshotDamageTestScene(struct arena *mem, struct ds_Dynamics *pipeli
     const ds_TransformWorld t_origin = { .rotation = QIdentity(), .position = dynamics_test_origin[0] };
     const ds_Transform t_local = ds_TransformIdentity();
     const ds_BodyId terrain_body = ds_BodyAdd(pipeline, &static_prefab, &t_origin, 0);
-    ds_ShapeAdd(pipeline, &terrain_prefab, &t_local, terrain_body, DS_EXTERNAL_ID_NULL);
+    ds_ShapeAdd(pipeline, &terrain_prefab, &t_local, terrain_body, 0, 0, 0, DS_EXTERNAL_ID_NULL);
 
     /* 0: on the terrain; 1: the floor; 2-4 and 5-7: the stacks, bottom first; 8: the lone box */
     const v3 unit = V3(0.5f, 0.5f, 0.5f);
@@ -10551,7 +10591,7 @@ static u32 SnapshotDamageTestScene(struct arena *mem, struct ds_Dynamics *pipeli
         const v3f64 at = V3F64Add(dynamics_test_origin[0], V3Promote(kinematic_position[i]));
         const ds_TransformWorld t_kinematic = { .rotation = QIdentity(), .position = at };
         kinematic[i] = ds_BodyAdd(pipeline, &kinematic_prefab, &t_kinematic, 200 + i);
-        ds_ShapeAdd(pipeline, &unit_prefab, &t_local, kinematic[i], 210 + i);
+        ds_ShapeAdd(pipeline, &unit_prefab, &t_local, kinematic[i], 0, 0, 0, 210 + i);
     }
     ds_BodyVelocitySet(pipeline, kinematic[0], V3(0.25f, 0.0f, 0.0f), V3(0.0f, 0.0f, 0.0f));
 
@@ -10567,7 +10607,7 @@ static u32 SnapshotDamageTestScene(struct arena *mem, struct ds_Dynamics *pipeli
     const v3f64 zone_at = V3F64Add(dynamics_test_origin[0], V3Promote(V3(41.5f, 1.5f, 0.0f)));
     const ds_TransformWorld t_zone = { .rotation = QIdentity(), .position = zone_at };
     const ds_BodyId zone_body = ds_BodyAdd(pipeline, &static_prefab, &t_zone, 300);
-    ds_ShapeAdd(pipeline, &zone_prefab, &t_local, zone_body, 301);
+    ds_ShapeAdd(pipeline, &zone_prefab, &t_local, zone_body, 0, 0, 0, 301);
 
     for (u32 t = 0; t < SNAPSHOT_DAMAGE_TEST_TICK_MAX; ++t)
     {
@@ -10829,14 +10869,14 @@ static struct test_Output DynamicsBroadphaseCompleteTest(struct test_Environment
     u64 id = 1;
 
     const ds_BodyId ground = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, -0.5f, 0.0f), id);
-    ds_ShapeAdd(&pipeline, &prefab, &t_identity, ground, id);
+    ds_ShapeAdd(&pipeline, &prefab, &t_identity, ground, 0, 0, 0, id);
     prefab.cshape = post_cshape;
     for (u32 i = 0; i < 4; ++i)
     {
         id += 1;
         const v3 position = V3((i & 1) ? 1.5f : -1.5f, 1.0f, (i & 2) ? 1.5f : -1.5f);
         const ds_BodyId post = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, position, id);
-        ds_ShapeAdd(&pipeline, &prefab, &t_identity, post, id);
+        ds_ShapeAdd(&pipeline, &prefab, &t_identity, post, 0, 0, 0, id);
     }
 
     prefab.cshape = box_cshape;
@@ -10856,7 +10896,7 @@ static struct test_Output DynamicsBroadphaseCompleteTest(struct test_Environment
         const v3 position = V3(0.6f*(f32) ix - 0.9f + offset[0], 1.0f + 0.7f*(f32) iy + offset[1], 0.6f*(f32) iz - 0.9f + offset[2]);
         id += 1;
         const ds_BodyId box = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, position, id);
-        ds_ShapeAdd(&pipeline, &prefab, &t_identity, box, id);
+        ds_ShapeAdd(&pipeline, &prefab, &t_identity, box, 0, 0, 0, id);
     }
 
     for (u32 i = 0; i < 2; ++i)
@@ -10864,7 +10904,7 @@ static struct test_Output DynamicsBroadphaseCompleteTest(struct test_Environment
         const f32 side = (i == 0) ? -1.0f : 1.0f;
         id += 1;
         const ds_BodyId kinematic = SensorFetchTestBody(&pipeline, DS_MOTION_KINEMATIC, V3(4.0f*side, 0.3f, 0.4f*side), id);
-        ds_ShapeAdd(&pipeline, &prefab, &t_identity, kinematic, id);
+        ds_ShapeAdd(&pipeline, &prefab, &t_identity, kinematic, 0, 0, 0, id);
         ds_BodyVelocitySet(&pipeline, kinematic, V3(-side, 0.0f, 0.0f), V3(0.0f, 0.0f, 0.0f));
     }
 
@@ -10986,8 +11026,8 @@ A lattice of static boxes of mixed sizes added row by row, a static sensor box a
        whole rebuild gives: the BVHCost of a copy of the inserted tree rebuilt from its root, which is another
        than the inserted tree's. The snapshot's copy does the same in its first tick;
     3. a tick without a static change leaves the flag clear;
-    4. a static sensor added, then every second static body removed: the flag, and the next tick's tree is a
-       whole rebuild's again;
+    4. a static sensor added leaves the flag clear and the tree as it was; then every second static body removed:
+       the flag, and the next tick's tree is a whole rebuild's again;
     5. every static body removed: the flag, and the next tick leaves an empty tree.
 */
 static struct test_Output DynamicsStaticTreeRebuildTest(struct test_Environment *env)
@@ -11021,7 +11061,7 @@ static struct test_Output DynamicsStaticTreeRebuildTest(struct test_Environment 
     /* 1. */
     const u32 dirty_new = pipeline.static_bvh_dirty;
     const ds_BodyId dynamic = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(-50.0f, 0.0f, 0.0f), id);
-    ds_ShapeAdd(&pipeline, &prefab, &t_identity, dynamic, id);
+    ds_ShapeAdd(&pipeline, &prefab, &t_identity, dynamic, 0, 0, 0, id);
     const u32 dirty_dynamic_added = pipeline.static_bvh_dirty;
     ds_BodyRemove(&mem, &pipeline, dynamic);
     if (dirty_new || dirty_dynamic_added || pipeline.static_bvh_dirty)
@@ -11043,7 +11083,7 @@ static struct test_Output DynamicsStaticTreeRebuildTest(struct test_Environment 
         prefab.cshape = cshape[(sequence >> 16) % 3];
         id += 1;
         body[i] = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(2.0f*(f32) ix, 2.0f*(f32) iy, 2.0f*(f32) iz), id);
-        ds_ShapeAdd(&pipeline, &prefab, &t_identity, body[i], id);
+        ds_ShapeAdd(&pipeline, &prefab, &t_identity, body[i], 0, 0, 0, id);
     }
 
     const f32 cost_inserted = BVHCost(bvh);
@@ -11087,9 +11127,13 @@ static struct test_Output DynamicsStaticTreeRebuildTest(struct test_Environment 
     prefab.pool_flags = DS_SHAPE_SENSOR;
     id += 1;
     const ds_BodyId sensor = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(-3.0f, 0.0f, 0.0f), id);
-    ds_ShapeAdd(&pipeline, &prefab, &t_identity, sensor, id);
-    cost_rebuilt = StaticTreeTestRebuiltCost(&mem, bvh);
-    ok = StaticTreeTestTick(&pipeline, "a static sensor added", cost_rebuilt) && ok;
+    const u32 leaves = bvh->leaf.count;
+    ds_ShapeAdd(&pipeline, &prefab, &t_identity, sensor, 0, 0, 0, id);
+    if (pipeline.static_bvh_dirty || bvh->leaf.count != leaves)
+    {
+        fprintf(stderr, "static tree, a static sensor added: flag %u, %u leaves, before it %u\n", pipeline.static_bvh_dirty, bvh->leaf.count, leaves);
+        ok = 0;
+    }
 
     for (u32 i = 0; i < STATIC_TREE_TEST_COUNT; i += 2)
     {
@@ -11150,8 +11194,8 @@ box, a dynamic box and a static box:
     3. a tick in which no kinematic body moves leaves the flag clear and the tree as it was;
     4. one body moved out of its proxy by a tick: that tick's re-insert sets the flag. The body stopped, the
        next tick clears it and leaves a whole rebuild's tree;
-    5. a kinematic sensor added, then every second kinematic body removed: the flag, and the next tick's tree is
-       a whole rebuild's again;
+    5. a kinematic sensor added leaves the flag clear and the tree as it was; then every second kinematic body
+       removed: the flag, and the next tick's tree is a whole rebuild's again;
     6. every kinematic body removed: the flag, and the next tick leaves an empty tree.
 */
 static struct test_Output DynamicsKinematicTreeRebuildTest(struct test_Environment *env)
@@ -11185,10 +11229,10 @@ static struct test_Output DynamicsKinematicTreeRebuildTest(struct test_Environme
     /* 1. */
     const u32 dirty_new = pipeline.kinematic_bvh_dirty;
     const ds_BodyId dynamic = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(-50.0f, 0.0f, 0.0f), id);
-    ds_ShapeAdd(&pipeline, &prefab, &t_identity, dynamic, id);
+    ds_ShapeAdd(&pipeline, &prefab, &t_identity, dynamic, 0, 0, 0, id);
     id += 1;
     const ds_BodyId fixed = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(-60.0f, 0.0f, 0.0f), id);
-    ds_ShapeAdd(&pipeline, &prefab, &t_identity, fixed, id);
+    ds_ShapeAdd(&pipeline, &prefab, &t_identity, fixed, 0, 0, 0, id);
     const u32 dirty_others_added = pipeline.kinematic_bvh_dirty;
     ds_BodyRemove(&mem, &pipeline, dynamic);
     ds_BodyRemove(&mem, &pipeline, fixed);
@@ -11211,7 +11255,7 @@ static struct test_Output DynamicsKinematicTreeRebuildTest(struct test_Environme
         prefab.cshape = cshape[(sequence >> 16) % 3];
         id += 1;
         body[i] = SensorFetchTestBody(&pipeline, DS_MOTION_KINEMATIC, V3(2.0f*(f32) ix, 2.0f*(f32) iy, 2.0f*(f32) iz), id);
-        ds_ShapeAdd(&pipeline, &prefab, &t_identity, body[i], id);
+        ds_ShapeAdd(&pipeline, &prefab, &t_identity, body[i], 0, 0, 0, id);
     }
 
     const f32 cost_inserted = BVHCost(bvh);
@@ -11270,9 +11314,13 @@ static struct test_Output DynamicsKinematicTreeRebuildTest(struct test_Environme
     prefab.pool_flags = DS_SHAPE_SENSOR;
     id += 1;
     const ds_BodyId sensor = SensorFetchTestBody(&pipeline, DS_MOTION_KINEMATIC, V3(-3.0f, 0.0f, 0.0f), id);
-    ds_ShapeAdd(&pipeline, &prefab, &t_identity, sensor, id);
-    cost_rebuilt = StaticTreeTestRebuiltCost(&mem, bvh);
-    ok = KinematicTreeTestTick(&pipeline, "a kinematic sensor added", cost_rebuilt) && ok;
+    const u32 leaves = bvh->leaf.count;
+    ds_ShapeAdd(&pipeline, &prefab, &t_identity, sensor, 0, 0, 0, id);
+    if (pipeline.kinematic_bvh_dirty || bvh->leaf.count != leaves)
+    {
+        fprintf(stderr, "kinematic tree, a kinematic sensor added: flag %u, %u leaves, before it %u\n", pipeline.kinematic_bvh_dirty, bvh->leaf.count, leaves);
+        ok = 0;
+    }
 
     for (u32 i = 0; i < STATIC_TREE_TEST_COUNT; i += 2)
     {
@@ -11302,6 +11350,120 @@ static struct test_Output DynamicsKinematicTreeRebuildTest(struct test_Environme
     TEST_TRUE(ok);
 
     return output;
+}
+
+#define GROUP_STATIC_TEST_TICKS 60
+
+/* a run of GroupStaticTestRun */
+struct group_TestStatic
+{
+    u64 digest;                 /* 2. the thrown box's poses over the run                       */
+    u32 paired;                 /* 1. the static pairing made the contact                       */
+    u32 fast_ticks;             /* 2. ticks the thrown box was flagged fast                     */
+    f32 height;                 /* 2. the thrown box's centre above the slab's top face, at the end */
+};
+
+/*
+ * One run of DynamicsGroupStaticTest; every shape is of group.
+ *   1. a dynamic box of half width 0.25 in the air, then a static box around it: whether ds_ShapeAdd paired them;
+ *      both bodies are removed after;
+ *   2. a dynamic box of half width 0.25 thrown down at 60 m/s (1 m per tick), then, with_slab, a static slab
+ *      0.1 m thick with its top face 6 m below the box's centre; GROUP_STATIC_TEST_TICKS ticks. The slab is added
+ *      last, so the box has the same indices with and without it.
+ */
+static struct group_TestStatic GroupStaticTestRun(const i32 group, const u32 with_slab)
+{
+    struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    pipeline.config_pending.solver.enable_continuous = 1;
+    ds_DynamicsConfigUpdatePending(&pipeline);
+    struct group_TestStatic result = { .digest = 0xcbf29ce484222325ull };
+
+    const struct c_Shape slab_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(3.0f, 0.05f, 3.0f)) };
+    const struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.25f, 0.25f, 0.25f)) };
+    const struct ds_ShapePrefab slab_prefab =
+    {
+        .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("group_slab"), &slab_src).index,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    const struct ds_ShapePrefab box_prefab =
+    {
+        .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("group_box"), &box_src).index,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    const ds_Transform t_identity = ds_TransformIdentity();
+
+    /* 1. */
+    const ds_BodyId lone = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(10.0f, 3.0f, 0.0f), 1);
+    const ds_ShapeId lone_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, lone, 0, 0, group, 2);
+    const ds_BodyId block = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(10.0f, 3.0f, 0.0f), 3);
+    const ds_ShapeId block_shape = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, block, 0, 0, group, 4);
+    const struct ds_ContactKey key = ds_ContactKeyCanonical(ds_ShapeIdIndex(lone_shape), ds_ShapeIdIndex(block_shape));
+    result.paired = (ds_ContactKeyLookup(&pipeline, key).address != NULL);
+    ds_BodyRemove(&mem, &pipeline, lone);
+    ds_BodyRemove(&mem, &pipeline, block);
+
+    /* 2. */
+    const ds_BodyId box = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(0.0f, 6.0f, 0.0f), 5);
+    ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, box, 0, 0, group, 6);
+    ds_BodyVelocitySet(&pipeline, box, V3(0.0f, -60.0f, 0.0f), V3Zero());
+    if (with_slab)
+    {
+        const ds_BodyId slab = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, -0.05f, 0.0f), 7);
+        ds_ShapeAdd(&pipeline, &slab_prefab, &t_identity, slab, 0, 0, group, 8);
+    }
+
+    for (u32 t = 0; t < GROUP_STATIC_TEST_TICKS; ++t)
+    {
+        SnapshotTestTick(&pipeline);
+        result.digest = SensorPassTestPoseDigest(result.digest, &pipeline, box);
+        const struct ds_Body *b = ds_BodyLookup(&pipeline, box).address;
+        const struct ds_BodySim *sim = pipeline.solver_set_pool.buf[b->set].body_sim_pool.buf + b->sim;
+        result.fast_ticks += (sim->flags & BODY_FLAG_FAST) >> BODY_FLAG_FAST_BIT;
+    }
+    result.height = (f32) (DynamicsTestPose(&pipeline, box).position.y - dynamics_test_origin[0].y);
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return result;
+}
+
+/*
+ * The static queries honour the group (GroupStaticTestRun at group 0 and at group -1). At group 0 the static box
+ * is paired with the box inside it when it is added, and the thrown box is flagged fast and ends on the slab. At
+ * group -1 there is no such contact, and the thrown box is flagged fast and its poses over the run are, bit for
+ * bit, those of the run without the slab: neither the continuous stage nor a contact touched it.
+ */
+static struct test_Output DynamicsGroupStaticTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    const struct group_TestStatic none = GroupStaticTestRun(0, 1);
+    const struct group_TestStatic apart = GroupStaticTestRun(-1, 1);
+    const struct group_TestStatic alone = GroupStaticTestRun(-1, 0);
+    if (!none.paired || !none.fast_ticks || F32Abs(none.height - 0.25f) > 0.02f)
+    {
+        fprintf(stdout, "    group 0: paired %u, fast ticks %u, the box ends at %f (0.25 expected)\n", none.paired, none.fast_ticks, none.height);
+        output.success = 0;
+    }
+
+    if (apart.paired || !apart.fast_ticks || apart.digest != alone.digest)
+    {
+        fprintf(stdout, "    group -1: paired %u, fast ticks %u, pose digest %016llx with the slab, %016llx without\n", apart.paired, apart.fast_ticks, (unsigned long long) apart.digest, (unsigned long long) alone.digest);
+        output.success = 0;
+    }
+
+	return output;
 }
 
 static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
@@ -11387,6 +11549,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsBroadphaseCompleteTest,
     DynamicsStaticTreeRebuildTest,
     DynamicsKinematicTreeRebuildTest,
+    DynamicsGroupStaticTest,
 };
 
 struct suite_Correctness m_dynamics_suite =
@@ -11646,7 +11809,7 @@ static void DynamicsPerfSnapshotBuild(const enum dynamics_PerfScene scene)
         const ds_BodyId body = ds_BodyAdd(&pipeline, &body_prefab, &t_world, index++);
         const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
         const ds_Transform t_local = ds_TransformIdentity();
-        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, body, DS_EXTERNAL_ID_NULL);
+        ds_ShapeAdd(&pipeline, &shape_prefab, &t_local, body, 0, 0, 0, DS_EXTERNAL_ID_NULL);
 
         /* a grid of boxes dropped onto it, inside the grid's extent */
         const f32 extent = DYNAMICS_PERF_TERRAIN_CELL * 12.0f;

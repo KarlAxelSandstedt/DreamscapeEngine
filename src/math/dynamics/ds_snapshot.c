@@ -452,7 +452,7 @@ u32 ds_ExternalTryDeserialize(struct SS *ss, struct ds_External *external)
 	return 1;
 }
 
-#define DS_SHAPE_AUXILLIARY_SERIALIZE_SIZE (2*sizeof(u64) + sizeof(u32) + sizeof(u64))
+#define DS_SHAPE_AUXILLIARY_SERIALIZE_SIZE (sizeof(u64))
 
 u64 ds_ShapeAuxilliarySerializeSize(const struct ds_ShapeAuxilliary *auxilliary)
 {
@@ -461,9 +461,6 @@ u64 ds_ShapeAuxilliarySerializeSize(const struct ds_ShapeAuxilliary *auxilliary)
 
 void ds_ShapeAuxilliarySerialize(struct SS *ss, const struct ds_ShapeAuxilliary *auxilliary)
 {
-	SSWriteU64Le(ss, auxilliary->filter.dummy0);
-	SSWriteU64Le(ss, auxilliary->filter.dummy1);
-	SSWriteU32Le(ss, auxilliary->filter.dummy2);
 	SSWriteU64Le(ss, auxilliary->external.id);
 }
 
@@ -474,9 +471,6 @@ u32 ds_ShapeAuxilliaryTryDeserialize(struct SS *ss, struct ds_ShapeAuxilliary *a
 		return 0;
 	}
 
-	auxilliary->filter.dummy0 = SSReadU64Le(ss);
-	auxilliary->filter.dummy1 = SSReadU64Le(ss);
-	auxilliary->filter.dummy2 = SSReadU32Le(ss);
 	auxilliary->external.id = SSReadU64Le(ss);
 	return 1;
 }
@@ -530,7 +524,7 @@ u32 ds_ShapeTryDeserialize(struct SS *ss, struct ds_Shape *shape)
 	return shape->cshape_type < C_SHAPE_COUNT;
 }
 
-#define DS_SENSOR_SERIALIZE_SIZE (sizeof(u64) + 2*sizeof(u32) + 2*SNAPSHOT_DLL_SIZE)
+#define DS_SENSOR_SERIALIZE_SIZE (sizeof(u64) + 2*sizeof(u32) + 6*sizeof(f32) + sizeof(u32) + 2*SNAPSHOT_DLL_SIZE)
 
 u64 ds_SensorSerializeSize(const struct ds_Sensor *sensor)
 {
@@ -542,6 +536,9 @@ void ds_SensorSerialize(struct SS *ss, const struct ds_Sensor *sensor)
 	SSWriteU64Le(ss, sensor->ns_overlap_start);
 	SSWriteU32Le(ss, sensor->pool_flags);
 	SSWriteU32Le(ss, sensor->shape);
+	V3Serialize(ss, sensor->bbox.min);
+	V3Serialize(ss, sensor->bbox.max);
+	SSWriteU32Le(ss, sensor->filter);
 	DLLSerialize(ss, sensor->body_pair_list);
 	DLLSerialize(ss, sensor->shape_pair_list);
 }
@@ -556,6 +553,9 @@ u32 ds_SensorTryDeserialize(struct SS *ss, struct ds_Sensor *sensor)
 	sensor->ns_overlap_start = SSReadU64Le(ss);
 	sensor->pool_flags = SSReadU32Le(ss);
 	sensor->shape = SSReadU32Le(ss);
+	V3Deserialize(ss, &sensor->bbox.min);
+	V3Deserialize(ss, &sensor->bbox.max);
+	sensor->filter = SSReadU32Le(ss);
 	DLLDeserialize(ss, sensor->body_pair_list);
 	DLLDeserialize(ss, sensor->shape_pair_list);
 	return 1;
@@ -2066,7 +2066,7 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 	pipeline->static_bvh_dirty = SSReadU32Le(ss);
 	pipeline->kinematic_bvh_dirty = SSReadU32Le(ss);
 
-	/* a shape's proxy is its own leaf in its motion's tree */
+	/* a shape's proxy is its own leaf in its motion's tree; a sensor shape has none */
 	for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
 	{
 		const struct ds_Shape *shape = pipeline->shape_pool.buf + i;
@@ -2081,7 +2081,14 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		}
 
 		const struct BVH *bvh = pipeline->bvh + ds_ShapeMotion(shape);
-		if (shape->proxy >= bvh->leaf.count_max
+		if (ds_ShapeSensorCheck(shape))
+		{
+			if (shape->proxy != U32_MAX)
+			{
+				goto failure;
+			}
+		}
+		else if (shape->proxy >= bvh->leaf.count_max
 			|| !ds_PoolSlotAllocated(bvh->leaf.buf + shape->proxy)
 			|| bvh->leaf.buf[shape->proxy].shape != i)
 		{

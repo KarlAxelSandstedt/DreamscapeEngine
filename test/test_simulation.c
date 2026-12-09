@@ -558,7 +558,19 @@ static struct test_Output SimCmdSerializeTest(struct test_Environment *env)
         const ds_TransformWorld t_world = { .rotation = rotation, .position = V3F64(1.5, -2.5, 1000000.25) };
         const ds_Transform t_local = { .rotation = QIdentity(), .position = V3(0.25f, 0.5f, -0.75f) };
         const struct ds_SimCmd body_add = { .type = SIM_CMD_BODY_ADD, .body_add = { .prefab = Utf8Inline("crate"), .t_world = t_world, .linear_velocity = V3(1.5f, -2.5f, 3.0f), .angular_velocity = V3(0.0f, 0.5f, -1.0f), .entity = 7 } };
-        const struct ds_SimCmd shape_add = { .type = SIM_CMD_SHAPE_ADD, .shape_add = { .prefab = Utf8Inline("crate_box"), .t_local = t_local, .entity = 7 } };
+        const struct ds_SimCmd shape_add =
+        {
+            .type = SIM_CMD_SHAPE_ADD,
+            .shape_add =
+            {
+                .prefab = Utf8Inline("crate_box"),
+                .t_local = t_local,
+                .entity = 7,
+                .category = (u32) 1 << 31,
+                .filter = (u32) 1 << 7,
+                .group = -3,
+            },
+        };
         const struct ds_SimCmd joint_add = { .type = SIM_CMD_JOINT_ADD, .joint_add = { .collide_connected = 1, .target = 2.0f, .range = Intv(1.0f, 3.0f), .enable_spring = 1, .hertz = 4.0f, .damping_ratio = 0.5f, .breakage = ds_BreakageOption(10.0f, 20.0f), .entity = { 7, 9 }, .local_frame = { t_local, ds_TransformIdentity() } } };
         ds_CPoolPushValue(scene, body_add);
         ds_CPoolPushValue(scene, shape_add);
@@ -584,6 +596,7 @@ static struct test_Output SimCmdSerializeTest(struct test_Environment *env)
         TEST_EQUAL(SIM_CMD_SHAPE_ADD, read.type);
         TEST_EQUAL(1, Utf8Equivalence(Utf8Inline("crate_box"), read.shape_add.prefab));
         TEST_TRUE(read.shape_add.t_local.position.z == -0.75f && read.shape_add.t_local.rotation.w == 1.0f && read.shape_add.entity == 7);
+        TEST_TRUE(read.shape_add.category == ((u32) 1 << 31) && read.shape_add.filter == ((u32) 1 << 7) && read.shape_add.group == -3);
 
         TEST_EQUAL(1, ds_SimCmdTryDeserializeBitPacked(env->mem_1, &cmds, &read));
         TEST_EQUAL(SIM_CMD_JOINT_ADD, read.type);

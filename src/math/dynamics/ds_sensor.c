@@ -324,18 +324,17 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
             const u32 si = (u32) ds_BitBlockNext(&it);
             const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + si;
             const struct ds_Shape *shape = pipeline->shape_pool.buf + sensor->shape;
-            const struct aabb *box = &pipeline->bvh[ ds_ShapeMotion(shape) ].leaf.buf[shape->proxy].bbox;
             //TODO no mesh against mesh overlap test: a mesh sensor filters the meshes out
-            const u32 filter = DS_SHAPE_SENSOR | DS_SHAPE_SENSOR_UNDETECTABLE | ds_ShapeConcaveCheck(shape);
+            const u32 filter = DS_SHAPE_SENSOR_UNDETECTABLE | (shape->pool_flags & DS_CONCAVE) | sensor->filter;
             for (u32 m = 0; m < 3; ++m)
             {
                 ArenaPushRecord(tmp);
-                const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + m, box, filter, 0);
+                const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + m, &sensor->bbox, 0, filter, 0);
                 for (u32 h = 0; h < hits.length; ++h)
                 {
                     const u32 vi = hits.buf[h];
                     const struct ds_Shape *visitor = pipeline->shape_pool.buf + vi;
-                    ds_Assert(!(visitor->pool_flags & filter));
+                    ds_Assert(!(pipeline->bvh[m].leaf.buf[visitor->proxy].category & filter));
                     if (visitor->body == shape->body)
                     {
                         continue;

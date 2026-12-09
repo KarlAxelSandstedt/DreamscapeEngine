@@ -134,7 +134,7 @@ static void ds_GeometricMoverMeshPlanes(struct arena *mem, ds_Array(ds_Geometric
     const v3 half = M3V3Mul(rot_abs, local.max);
     const struct aabb bbox = { .min = V3Sub(pos, half), .max = V3Add(pos, half) };
 
-    const ds_Array(u32) query = BVHQuery(mem, &mesh->bvh, &bbox, 0, 0);
+    const ds_Array(u32) query = BVHQuery(mem, &mesh->bvh, &bbox, 0, 0, 0);
     for (u32 i = 0; i < query.length; ++i)
     {
         const u32 *v = mesh->tri[query.buf[i]].buf;
@@ -205,7 +205,7 @@ static ds_Array(ds_GeometricMoverPlane) ds_GeometricMoverPlanes(struct ds_Geomet
     ds_Array(ds_GeometricMoverPlane) planes = { .buf = buf, .length = 0, .base = U32_MAX };
     for (u32 b = 0; b < 3; ++b)
     {
-        const ds_Array(u32) query = BVHQuery(tmp, dynamics->bvh + b, &bbox, 0, 0);
+        const ds_Array(u32) query = BVHQuery(tmp, dynamics->bvh + b, &bbox, 0, 0, 0);
         for (u32 i = 0; i < query.length; ++i)
         {
             const struct ds_Shape *shape = dynamics->shape_pool.buf + query.buf[i];

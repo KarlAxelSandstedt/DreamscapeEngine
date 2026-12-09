@@ -131,13 +131,13 @@ static u32 ds_ShapeAddCmdTryExecute(struct ds_Sim *sim, const struct ds_ShapeAdd
     }
 
     const struct ds_ShapePrefab *prefab = ds_SDBLookup(*sim->dynamics.external->shape_prefab_db, cmd->prefab).address;
-    ds_ShapeAdd(&sim->dynamics, prefab, &cmd->t_local, ds_GameBodyByEntity(&sim->game, &sim->dynamics, cmd->entity), DS_EXTERNAL_ID_NULL);
+    ds_ShapeAdd(&sim->dynamics, prefab, &cmd->t_local, ds_GameBodyByEntity(&sim->game, &sim->dynamics, cmd->entity), cmd->category, cmd->filter, cmd->group, DS_EXTERNAL_ID_NULL);
     return 1;
 }
 
 static u64 ds_ShapeAddCmdSerializeBitPackedSize(const struct ds_ShapeAddCmd *cmd)
 {
-    return DS_SIM_CMD_ID_BITS(cmd->prefab) + ds_TransformSerializeBitPackedSize(&cmd->t_local) + 32;
+    return DS_SIM_CMD_ID_BITS(cmd->prefab) + ds_TransformSerializeBitPackedSize(&cmd->t_local) + 4*32;
 }
 
 static void ds_ShapeAddCmdSerializeBitPacked(struct SS *ss, const struct ds_ShapeAddCmd *cmd)
@@ -149,17 +149,23 @@ static void ds_ShapeAddCmdSerializeBitPacked(struct SS *ss, const struct ds_Shap
     }
     ds_TransformSerializeBitPacked(ss, &cmd->t_local);
     SSWriteU64Partial(ss, cmd->entity, 32);
+    SSWriteU64Partial(ss, cmd->category, 32);
+    SSWriteU64Partial(ss, cmd->filter, 32);
+    SSWriteI32Partial(ss, cmd->group, 32);
 }
 
 static u32 ds_ShapeAddCmdTryDeserializeBitPacked(struct arena *mem, struct SS *ss, struct ds_ShapeAddCmd *cmd)
 {
-    if (!ds_SimCmdTryReadId(mem, ss, &cmd->prefab) || SSBitsLeft(ss) < ds_TransformSerializeBitPackedSize(&cmd->t_local) + 32)
+    if (!ds_SimCmdTryReadId(mem, ss, &cmd->prefab) || SSBitsLeft(ss) < ds_TransformSerializeBitPackedSize(&cmd->t_local) + 4*32)
     {
         return 0;
     }
 
     ds_TransformDeserializeBitPacked(ss, &cmd->t_local);
     cmd->entity = (u32) SSReadU64Partial(ss, 32);
+    cmd->category = (u32) SSReadU64Partial(ss, 32);
+    cmd->filter = (u32) SSReadU64Partial(ss, 32);
+    cmd->group = SSReadI32Partial(ss, 32);
     return 1;
 }
 

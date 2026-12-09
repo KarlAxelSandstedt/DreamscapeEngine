@@ -337,7 +337,7 @@ f32 ds_TimeOfImpactConcave(struct arena *mem, const struct ds_TimeOfImpactArg *m
     const v3 shape_com_mesh1 = V3Transform(convex->shape->center_of_mass, &shape_to_mesh1);
 
     ArenaPushRecord(mem);
-    const ds_Array(u32) query = BVHQuery(mem, &m->bvh, &bbox, 0, 0);
+    const ds_Array(u32) query = BVHQuery(mem, &m->bvh, &bbox, 0, 0, 0);
     f32 toi = max_toi;
     for (u32 i = 0; i < query.length; ++i)
     {
