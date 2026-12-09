@@ -177,7 +177,7 @@ struct led *led_Alloc(const utf8 simulation_path, const utf8 record_path, const 
 	shape_stub->density = 1.0f;
 	shape_stub->restitution = 0.0f;
 	shape_stub->friction = 0.0f;
-	shape_stub->pool_flags = DS_SHAPE_SENSOR_UNDETECTABLE;
+	shape_stub->pool_flags = 0;
     shape_stub->render_mesh = ds_SDBReference(g_editor->render_mesh_db, Utf8Empty()).index;
 
     struct slot slot = ds_PoolAdd(g_editor->shape_prefab_instance_pool);
@@ -186,6 +186,9 @@ struct led *led_Alloc(const utf8 simulation_path, const utf8 record_path, const 
     instance->id = Utf8Cstr(&g_editor->mem_persistent, "Stub");
 	instance->shape_prefab = ds_SDBReference(g_editor->shape_prefab_db, Utf8Empty()).index;
     instance->t_local = ds_TransformIdentity();
+    instance->category = DS_CATEGORY_SENSOR_UNDETECTABLE;
+    instance->filter = 0;
+    instance->group = 0;
 
 	struct ds_BodyPrefab *prefab_stub = g_editor->body_prefab_db.pool.buf + SDB_STUB;
 	prefab_stub->motion = DS_MOTION_DYNAMIC;

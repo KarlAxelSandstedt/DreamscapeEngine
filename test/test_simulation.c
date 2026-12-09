@@ -623,6 +623,11 @@ static struct test_Output SimCmdSerializeTest(struct test_Environment *env)
         bad = body_add;
         bad.body_add.angular_velocity.z = (b32) { .u = 0x7f800000u }.f;
         TEST_EQUAL(0, ds_SimCmdFormVerify(&bad));
+
+        /* malformed: a shape category holding DS_CONCAVE */
+        bad = shape_add;
+        bad.shape_add.category |= DS_CONCAVE;
+        TEST_EQUAL(0, ds_SimCmdFormVerify(&bad));
     }
 
     /* the grab commands round trip; malformed: a negative scale, a NaN target */
@@ -2258,7 +2263,7 @@ static struct test_Output ServerSensorLiftTest(struct test_Environment *env)
     const char *shape_id[3] = { "deck_shape", "zone_shape", "cube_shape" };
     const u32 shape_flags[3] =
     {
-        DS_SHAPE_SENSOR_UNDETECTABLE,
+        0,
         DS_SHAPE_SENSOR | DS_SENSOR_EMIT_BODY_OVERLAP,
         0,
     };
@@ -2305,9 +2310,11 @@ static struct test_Output ServerSensorLiftTest(struct test_Environment *env)
     ds_CPoolPushValue(lift.cmds, body_add);
     shape_add.shape_add.prefab = Utf8Inline("deck_shape");
     shape_add.shape_add.entity = 1;
+    shape_add.shape_add.category = DS_CATEGORY_SENSOR_UNDETECTABLE;
     ds_CPoolPushValue(lift.cmds, shape_add);
     shape_add.shape_add.prefab = Utf8Inline("zone_shape");
     shape_add.shape_add.t_local.position = V3(0.0f, 0.6f, 0.0f);
+    shape_add.shape_add.category = 0;
     ds_CPoolPushValue(lift.cmds, shape_add);
 
     body_add.body_add.prefab = Utf8Inline("dynamic");

@@ -325,7 +325,7 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
             const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + si;
             const struct ds_Shape *shape = pipeline->shape_pool.buf + sensor->shape;
             //TODO no mesh against mesh overlap test: a mesh sensor filters the meshes out
-            const u32 filter = DS_SHAPE_SENSOR_UNDETECTABLE | (shape->pool_flags & DS_CONCAVE) | sensor->filter;
+            const u32 filter = DS_CATEGORY_SENSOR_UNDETECTABLE | (shape->pool_flags & DS_CONCAVE) | sensor->filter;
             for (u32 m = 0; m < 3; ++m)
             {
                 ArenaPushRecord(tmp);

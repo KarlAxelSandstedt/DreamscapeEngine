@@ -113,7 +113,7 @@ static u32 ds_BodyAddCmdTryDeserializeBitPacked(struct arena *mem, struct SS *ss
 
 static u32 ds_ShapeAddCmdFormVerify(const struct ds_ShapeAddCmd *cmd)
 {
-    return ds_SimCmdPrefabIdCheck(cmd->prefab) && ds_TransformFiniteCheck(&cmd->t_local);
+    return ds_SimCmdPrefabIdCheck(cmd->prefab) && ds_TransformFiniteCheck(&cmd->t_local) && !(cmd->category & DS_CONCAVE);
 }
 
 static u32 ds_ShapeAddCmdDataVerify(const struct ds_Sim *sim, const struct ds_ShapeAddCmd *cmd)

@@ -563,7 +563,7 @@ struct slot led_ShapePrefabAdd(struct led *led, const utf8 id, const utf8 cshape
 			prefab->restitution = restitution;
 			prefab->friction = friction;
 			prefab->density = density;
-			prefab->pool_flags = DS_SHAPE_SENSOR_UNDETECTABLE;
+			prefab->pool_flags = 0;
 		}
 	}
 
@@ -677,7 +677,7 @@ struct slot led_RigidBodyPrefabLookup(struct led *led, const utf8 id)
 	return ds_SDBLookup(led->body_prefab_db, id);
 }
 
-void led_RigidBodyPrefabAttachShape(struct led *led, const utf8 rb_id, const utf8 shape_id, const utf8 local_shape_id, const ds_Transform *t_local)
+void led_RigidBodyPrefabAttachShape(struct led *led, const utf8 rb_id, const utf8 shape_id, const utf8 local_shape_id, const ds_Transform *t_local, const u32 category, const u32 filter, const i32 group)
 {
     struct ds_BodyPrefab *body_prefab = led_RigidBodyPrefabLookup(led, rb_id).address;
     struct ds_ShapePrefab *shape_prefab = led_ShapePrefabLookup(led, shape_id).address;
@@ -702,6 +702,9 @@ void led_RigidBodyPrefabAttachShape(struct led *led, const utf8 rb_id, const utf
         instance->id = Utf8Copy(&led->mem_persistent, local_shape_id);
         instance->shape_prefab = ds_SDBReference(led->shape_prefab_db, shape_id).index;
         instance->t_local = *t_local;
+        instance->category = category;
+        instance->filter = filter;
+        instance->group = group;
     }
 }
 
@@ -1002,9 +1005,9 @@ void led_RopeSetup(struct led *led)
     led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_capsule"), Utf8Inline("rm_capsule"));
 
     ds_Transform transform = ds_TransformIdentity();
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_ceil"), Utf8Inline("s_ceil"), Utf8Inline("l_s_ceilr"), &transform);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &transform);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_capsule"), Utf8Inline("s_capsule"), Utf8Inline("l_s_capsule"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_ceil"), Utf8Inline("s_ceil"), Utf8Inline("l_s_ceilr"), &transform, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &transform, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_capsule"), Utf8Inline("s_capsule"), Utf8Inline("l_s_capsule"), &transform, 0, 0, 0);
 
     ds_Id rope_id[ROPE_COUNT + 1];
     ds_Transform rope_t[ROPE_COUNT + 1];
@@ -1163,11 +1166,11 @@ void led_JointSetup(struct led *led)
     led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_capsule"), Utf8Inline("rm_capsule"));
 
     const ds_Transform identity = ds_TransformIdentity();
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_bar"), Utf8Inline("s_bar"), Utf8Inline("l_s_bar"), &identity);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &identity);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_post"), Utf8Inline("s_post"), Utf8Inline("l_s_post"), &identity);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_box"), Utf8Inline("s_box"), Utf8Inline("l_s_box"), &identity);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_capsule"), Utf8Inline("s_capsule"), Utf8Inline("l_s_capsule"), &identity);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_bar"), Utf8Inline("s_bar"), Utf8Inline("l_s_bar"), &identity, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &identity, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_post"), Utf8Inline("s_post"), Utf8Inline("l_s_post"), &identity, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_box"), Utf8Inline("s_box"), Utf8Inline("l_s_box"), &identity, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_capsule"), Utf8Inline("s_capsule"), Utf8Inline("l_s_capsule"), &identity, 0, 0, 0);
 
     /* statics: the floor and one bar per row; a hang point on a bar is (x, -bar_hw.y, 0) in bar space */
     led_JointSceneNodeAdd(led, "floor", 0, V3(0.0f, -floor_hw.y, 0.5f * (row1_z + row3_z)), Utf8Inline("rb_floor"), static_color);
@@ -1503,9 +1506,9 @@ void led_KinematicSetup(struct led *led)
     led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_cube"), Utf8Inline("rm_cube"));
 
     const ds_Transform identity = ds_TransformIdentity();
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &identity);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_slab"), Utf8Inline("s_slab"), Utf8Inline("l_s_slab"), &identity);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_cube"), Utf8Inline("s_cube"), Utf8Inline("l_s_cube"), &identity);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &identity, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_slab"), Utf8Inline("s_slab"), Utf8Inline("l_s_slab"), &identity, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_cube"), Utf8Inline("s_cube"), Utf8Inline("l_s_cube"), &identity, 0, 0, 0);
 
     /* the tumbler's walls: floor and ceiling as they are, the x walls turned a quarter about z, the z walls a quarter about x */
     const f32 wall_offset = 2.0f + wall_hw.y;
@@ -1513,19 +1516,19 @@ void led_KinematicSetup(struct led *led)
     const q quarter_x = QNormalize(Q(1.0f, 0.0f, 0.0f, 1.0f));
     ds_Transform wall = ds_TransformIdentity();
     wall.position = V3(0.0f, -wall_offset, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall0"), &wall);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall0"), &wall, 0, 0, 0);
     wall.position = V3(0.0f, wall_offset, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall1"), &wall);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall1"), &wall, 0, 0, 0);
     wall.rotation = quarter_z;
     wall.position = V3(-wall_offset, 0.0f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall2"), &wall);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall2"), &wall, 0, 0, 0);
     wall.position = V3(wall_offset, 0.0f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall3"), &wall);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall3"), &wall, 0, 0, 0);
     wall.rotation = quarter_x;
     wall.position = V3(0.0f, 0.0f, -wall_offset);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall4"), &wall);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall4"), &wall, 0, 0, 0);
     wall.position = V3(0.0f, 0.0f, wall_offset);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall5"), &wall);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_tumbler"), Utf8Inline("s_wall"), Utf8Inline("l_s_wall5"), &wall, 0, 0, 0);
 
     led_JointSceneNodeAdd(led, "floor", 0, floor_center, Utf8Inline("rb_floor"), static_color);
 
@@ -1671,8 +1674,7 @@ void led_SensorSetup(struct led *led)
         led_CollisionMeshAdd(led, Utf8Cstr(sys_win->ui->mem_frame, patch[i]), mesh);
     }
 
-    /* shape prefab s_<name> on c_<name> with its render mesh and its flags (a new prefab is undetectable) */
-    const u32 hidden = DS_SHAPE_SENSOR_UNDETECTABLE;
+    /* shape prefab s_<name> on c_<name> with its render mesh and its sensor flags */
     const char *shape[13] =
     {
         "floor",
@@ -1692,16 +1694,16 @@ void led_SensorSetup(struct led *led)
     const f32 density[13] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 20.0f, 1.0f, 1.0f, 1.0f };
     const u32 flags[13] =
     {
-        hidden,
         0,
-        hidden,
-        hidden,
+        0,
+        0,
+        0,
         DS_SHAPE_SENSOR | DS_SENSOR_EMIT_BODY_OVERLAP,
-        hidden,
-        hidden,
+        0,
+        0,
         DS_SHAPE_SENSOR,
         0,
-        hidden,
+        0,
         DS_SHAPE_SENSOR,
         0,
         DS_SHAPE_SENSOR,
@@ -1718,6 +1720,7 @@ void led_SensorSetup(struct led *led)
     }
 
     /* the bodies of one shape */
+    const u32 hidden = DS_CATEGORY_SENSOR_UNDETECTABLE;
     ds_Transform t = ds_TransformIdentity();
     const char *single[6] = { "floor", "cube", "hidden_cube", "field_wall", "waves", "bowl" };
     const u32 single_motion[6] =
@@ -1729,41 +1732,42 @@ void led_SensorSetup(struct led *led)
         DS_MOTION_STATIC,
         DS_MOTION_STATIC,
     };
+    const u32 single_category[6] = { hidden, 0, hidden, 0, 0, 0 };
     for (u32 i = 0; i < 6; ++i)
     {
         const utf8 sp = Utf8Format(sys_win->ui->mem_frame, "s_%s", single[i]);
         const utf8 rb = Utf8Format(sys_win->ui->mem_frame, "rb_%s", single[i]);
         const utf8 l = Utf8Format(sys_win->ui->mem_frame, "l_s_%s", single[i]);
         led_RigidBodyPrefabAdd(led, rb, single_motion[i]);
-        led_RigidBodyPrefabAttachShape(led, rb, sp, l, &t);
+        led_RigidBodyPrefabAttachShape(led, rb, sp, l, &t, single_category[i], 0, 0);
     }
 
     /* the ball and its sensor sphere */
     const utf8 rb_ball = Utf8Inline("rb_ball");
     led_RigidBodyPrefabAdd(led, rb_ball, DS_MOTION_DYNAMIC);
-    led_RigidBodyPrefabAttachShape(led, rb_ball, Utf8Inline("s_ball"), Utf8Inline("l_s_ball"), &t);
-    led_RigidBodyPrefabAttachShape(led, rb_ball, Utf8Inline("s_reach"), Utf8Inline("l_s_reach"), &t);
+    led_RigidBodyPrefabAttachShape(led, rb_ball, Utf8Inline("s_ball"), Utf8Inline("l_s_ball"), &t, hidden, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, rb_ball, Utf8Inline("s_reach"), Utf8Inline("l_s_reach"), &t, 0, 0, 0);
 
     /* the lift: its sensor from the deck's top up to 1 m over it */
     const utf8 rb_lift = Utf8Inline("rb_lift");
     led_RigidBodyPrefabAdd(led, rb_lift, DS_MOTION_KINEMATIC);
-    led_RigidBodyPrefabAttachShape(led, rb_lift, Utf8Inline("s_deck"), Utf8Inline("l_s_deck"), &t);
+    led_RigidBodyPrefabAttachShape(led, rb_lift, Utf8Inline("s_deck"), Utf8Inline("l_s_deck"), &t, hidden, 0, 0);
     t.position = V3(0.0f, 0.6f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, rb_lift, Utf8Inline("s_lift_zone"), Utf8Inline("l_s_zone"), &t);
+    led_RigidBodyPrefabAttachShape(led, rb_lift, Utf8Inline("s_lift_zone"), Utf8Inline("l_s_zone"), &t, 0, 0, 0);
 
     /* the crate: its inside is 3 x 1.5 x 3 m over the floor, the sensor fills it */
     const utf8 rb_crate = Utf8Inline("rb_crate");
     led_RigidBodyPrefabAdd(led, rb_crate, DS_MOTION_STATIC);
     t.position = V3(0.0f, 0.75f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_zone"), Utf8Inline("l_s_zone"), &t);
+    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_zone"), Utf8Inline("l_s_zone"), &t, 0, 0, 0);
     t.position = V3(-1.55f, 0.75f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_x"), Utf8Inline("l_s_wall0"), &t);
+    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_x"), Utf8Inline("l_s_wall0"), &t, hidden, 0, 0);
     t.position = V3(1.55f, 0.75f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_x"), Utf8Inline("l_s_wall1"), &t);
+    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_x"), Utf8Inline("l_s_wall1"), &t, hidden, 0, 0);
     t.position = V3(0.0f, 0.75f, -1.55f);
-    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_z"), Utf8Inline("l_s_wall2"), &t);
+    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_z"), Utf8Inline("l_s_wall2"), &t, hidden, 0, 0);
     t.position = V3(0.0f, 0.75f, 1.55f);
-    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_z"), Utf8Inline("l_s_wall3"), &t);
+    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_z"), Utf8Inline("l_s_wall3"), &t, hidden, 0, 0);
 
     led_JointSceneNodeAdd(led, "floor", 0, floor_center, Utf8Inline("rb_floor"), color);
 
@@ -1877,7 +1881,7 @@ void led_MeshSetup(struct led *led)
         led_RenderMeshAdd(led, rm, c);
         led_ShapePrefabAdd(led, sp, c, 1.0f, 0.0f, 0.5f);
         led_ShapePrefabAttachRenderMesh(led, sp, rm);
-        led_RigidBodyPrefabAttachShape(led, rb, sp, l, &identity);
+        led_RigidBodyPrefabAttachShape(led, rb, sp, l, &identity, 0, 0, 0);
     }
 
     /* heavy box and sphere: density 50, so their contact forces are 50 times the others' */
@@ -1892,7 +1896,7 @@ void led_MeshSetup(struct led *led)
         led_RigidBodyPrefabAdd(led, rb, rb_dynamic);
         led_ShapePrefabAdd(led, sp, c, 50.0f, 0.0f, 0.5f);
         led_ShapePrefabAttachRenderMesh(led, sp, rm);
-        led_RigidBodyPrefabAttachShape(led, rb, sp, l, &identity);
+        led_RigidBodyPrefabAttachShape(led, rb, sp, l, &identity, 0, 0, 0);
     }
 
     const f32 mesh_x[3] = { -25.0f, 0.0f, 25.0f };
@@ -1952,7 +1956,7 @@ static void led_DungeonBoxAdd(struct led *led, const u32 index, const v3 center,
     led_RenderMeshAdd(led, rm, c);
     led_ShapePrefabAdd(led, sp, c, 1.0f, 0.0f, 0.5f);
     led_ShapePrefabAttachRenderMesh(led, sp, rm);
-    led_RigidBodyPrefabAttachShape(led, rb, sp, l, &identity);
+    led_RigidBodyPrefabAttachShape(led, rb, sp, l, &identity, 0, 0, 0);
     const ds_Id node = led_JointSceneNodeAdd(led, "dungeon", index, center, rb, color);
     struct led_Node *led_node = led->node_hierarchy.pool.buf + ds_IdIndex(node);
     led_node->transform.rotation = QUnitAxisAngle(V3(0.0f, 1.0f, 0.0f), yaw);
@@ -2109,7 +2113,7 @@ void led_DungeonSetup(struct led *led)
         led_RenderMeshAdd(led, rm, c);
         led_ShapePrefabAdd(led, sp, c, density[i], 0.0f, 0.5f);
         led_ShapePrefabAttachRenderMesh(led, sp, rm);
-        led_RigidBodyPrefabAttachShape(led, rb, sp, l, &identity);
+        led_RigidBodyPrefabAttachShape(led, rb, sp, l, &identity, 0, 0, 0);
     }
 
     /* one static body per spiral segment: slab and railing */
@@ -2124,7 +2128,7 @@ void led_DungeonSetup(struct led *led)
         led_RenderMeshAdd(led, rm, c);
         led_ShapePrefabAdd(led, sp, c, 1.0f, 0.0f, 0.5f);
         led_ShapePrefabAttachRenderMesh(led, sp, rm);
-        led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_spiral"), sp, l, &identity);
+        led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_spiral"), sp, l, &identity, 0, 0, 0);
     }
 
     led_JointSceneNodeAdd(led, "ramp", 0, V3(4.3f, 0.0f, 0.0f), Utf8Inline("rb_ramp"), static_color);
@@ -2191,7 +2195,7 @@ void led_DungeonSetup(struct led *led)
         led_RenderMeshAdd(led, rm, c);
         led_ShapePrefabAdd(led, sp, c, 1.0f, 0.0f, 0.5f);
         led_ShapePrefabAttachRenderMesh(led, sp, rm);
-        led_RigidBodyPrefabAttachShape(led, rb, sp, l, &identity);
+        led_RigidBodyPrefabAttachShape(led, rb, sp, l, &identity, 0, 0, 0);
         led_JointSceneNodeAdd(led, "ridge", k, ridge_center, rb, rock_color);
     }
 
@@ -2275,9 +2279,9 @@ void led_LargeSetup(struct led *led)
     led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_sphere"), Utf8Inline("rm_sphere"));
 
     ds_Transform transform = ds_TransformIdentity();
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &transform);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_box"), Utf8Inline("s_box"), Utf8Inline("l_s_box"), &transform);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_sphere"), Utf8Inline("s_sphere"), Utf8Inline("l_s_sphere"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &transform, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_box"), Utf8Inline("s_box"), Utf8Inline("l_s_box"), &transform, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_sphere"), Utf8Inline("s_sphere"), Utf8Inline("l_s_sphere"), &transform, 0, 0, 0);
 
     led_JointSceneNodeAdd(led, "floor", 0, V3(0.0f, -0.5f, 0.0f), Utf8Inline("rb_floor"), floor_color);
 
@@ -2348,8 +2352,8 @@ void led_PyramidSetup(struct led *led)
     led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_box"), Utf8Inline("rm_box"));
 
     ds_Transform transform = ds_TransformIdentity();
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &transform);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_box"), Utf8Inline("s_box"), Utf8Inline("l_s_box"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &transform, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_box"), Utf8Inline("s_box"), Utf8Inline("l_s_box"), &transform, 0, 0, 0);
 
     led_JointSceneNodeAdd(led, "floor", 0, V3(0.0f, -0.5f, floor_z), Utf8Inline("rb_floor"), floor_color);
 
@@ -2534,49 +2538,49 @@ void led_WallSmashSimulationSetup(struct led *led)
     led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_bar"), Utf8Inline("rm_bar"));
 
     ds_Transform transform = ds_TransformIdentity();
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_mesh"), Utf8Inline("s_mesh"), Utf8Inline("l_s_mesh"), &transform);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &transform);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_box"), Utf8Inline("s_box"), Utf8Inline("l_s_box"), &transform);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_capsule"), Utf8Inline("s_capsule"), Utf8Inline("l_s_capsule"), &transform);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_sphere"), Utf8Inline("s_sphere"), Utf8Inline("l_s_sphere"), &transform);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_s_sphere"), Utf8Inline("s_s_sphere"), Utf8Inline("l_s_s_sphere"), &transform);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_dsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere"), &transform);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_ramp"), Utf8Inline("s_ramp"), Utf8Inline("l_s_ramp"), &transform);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_bar"), Utf8Inline("s_bar"), Utf8Inline("l_s_bar"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_mesh"), Utf8Inline("s_mesh"), Utf8Inline("l_s_mesh"), &transform, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &transform, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_box"), Utf8Inline("s_box"), Utf8Inline("l_s_box"), &transform, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_capsule"), Utf8Inline("s_capsule"), Utf8Inline("l_s_capsule"), &transform, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_sphere"), Utf8Inline("s_sphere"), Utf8Inline("l_s_sphere"), &transform, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_s_sphere"), Utf8Inline("s_s_sphere"), Utf8Inline("l_s_s_sphere"), &transform, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_dsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere"), &transform, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_ramp"), Utf8Inline("s_ramp"), Utf8Inline("l_s_ramp"), &transform, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_bar"), Utf8Inline("s_bar"), Utf8Inline("l_s_bar"), &transform, 0, 0, 0);
 
     transform.position = V3(0.0f, 0.0f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box0"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box0"), &transform, 0, 0, 0);
     transform.position = V3(2.0f, 0.0f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box1"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box1"), &transform, 0, 0, 0);
     transform.position = V3(0.0f, 0.0f, 2.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box2"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box2"), &transform, 0, 0, 0);
     transform.position = V3(2.0f, 0.0f, 2.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box3"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box3"), &transform, 0, 0, 0);
     transform.position = V3(0.0f, 1.0f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box4"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box4"), &transform, 0, 0, 0);
     transform.position = V3(2.0f, 1.0f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box5"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box5"), &transform, 0, 0, 0);
     transform.position = V3(0.0f, 1.0f, 2.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box6"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box6"), &transform, 0, 0, 0);
     transform.position = V3(2.0f, 1.0f, 2.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box7"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multibox"), Utf8Inline("s_box"), Utf8Inline("l_s_box7"), &transform, 0, 0, 0);
 
     transform.position = V3(0.0f, 0.0f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere0"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere0"), &transform, 0, 0, 0);
     transform.position = V3(2.0f, 0.0f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere1"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere1"), &transform, 0, 0, 0);
     transform.position = V3(0.0f, 0.0f, 2.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere2"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere2"), &transform, 0, 0, 0);
     transform.position = V3(2.0f, 0.0f, 2.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere3"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere3"), &transform, 0, 0, 0);
     transform.position = V3(0.0f, 1.0f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere4"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere4"), &transform, 0, 0, 0);
     transform.position = V3(2.0f, 1.0f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere5"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere5"), &transform, 0, 0, 0);
     transform.position = V3(0.0f, 1.0f, 2.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere6"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere6"), &transform, 0, 0, 0);
     transform.position = V3(2.0f, 1.0f, 2.0f);
-    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere7"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_multidsphere"), Utf8Inline("s_dsphere"), Utf8Inline("l_s_dsphere7"), &transform, 0, 0, 0);
 
 	v3 floor_translation = V3(0.0f, -ramp_width/2.0f - 1.0f, ramp_length / 2.0f -ramp_width/2.0f);
     //const v3 mesh_translation = V3(0.0f, -25.0f, 0.0f);
@@ -3444,7 +3448,19 @@ static void led_EngineInit(struct led *led)
             {
                 instance = led->shape_prefab_instance_pool.buf + j;
                 shape_prefab = led->shape_prefab_db.pool.buf + instance->shape_prefab;
-                const struct ds_SimCmd shape_add = { .type = SIM_CMD_SHAPE_ADD, .shape_add = { .prefab = shape_prefab->id, .t_local = instance->t_local, .entity = it.at } };
+                const struct ds_SimCmd shape_add =
+                {
+                    .type = SIM_CMD_SHAPE_ADD,
+                    .shape_add =
+                    {
+                        .prefab = shape_prefab->id,
+                        .t_local = instance->t_local,
+                        .entity = it.at,
+                        .category = instance->category,
+                        .filter = instance->filter,
+                        .group = instance->group,
+                    },
+                };
                 ds_CPoolPushValue(cmds, shape_add);
             }
         }

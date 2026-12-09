@@ -64,6 +64,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 	DLLAppend(body->shape_list, pipeline->shape_pool.buf, shape_slot.index, body_shape);
 
     ds_Assert(!(prefab->pool_flags & DS_FREE));
+    ds_Assert(!(category & DS_CONCAVE));
 	const struct c_Shape *cshape = c_ShapeDBShape(pipeline->external->cshape_db, prefab->cshape);
     const u32 concave = (cshape->type == C_SHAPE_TRI_MESH) ? DS_CONCAVE : 0;
     shape->pool_flags = ds_BodyMotion(body) | concave | (prefab->pool_flags & ~(DS_MOTION_MASK | DS_CONCAVE));
@@ -114,7 +115,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 	bbox_proxy.min = V3AddConstant(bbox_proxy.min, -pipeline->config.solver.speculative_distance);
 	bbox_proxy.max = V3AddConstant(bbox_proxy.max, pipeline->config.solver.speculative_distance);
 
-    const u32 leaf_category = (shape->pool_flags & (DS_CONCAVE | DS_SHAPE_SENSOR_UNDETECTABLE)) | category;
+    const u32 leaf_category = (shape->pool_flags & DS_CONCAVE) | category;
 
     if (ds_BodyDynamicCheck(body))
     {

@@ -474,14 +474,13 @@ void ds_DynamicsValidate(const struct ds_Dynamics *pipeline)
         }
         else
         {
-            /* a shape's leaf names it and its body, and carries its flags DS_CONCAVE and DS_SHAPE_SENSOR_UNDETECTABLE */
+            /* a shape's leaf names it and its body, and carries its flag DS_CONCAVE */
             const struct BVH *bvh = pipeline->bvh + ds_ShapeMotion(shape);
             const struct BVHLeaf *leaf = bvh->leaf.buf + shape->proxy;
-            const u32 leaf_flags = DS_CONCAVE | DS_SHAPE_SENSOR_UNDETECTABLE;
             ds_Assert(shape->proxy < bvh->leaf.count_max && ds_PoolSlotAllocated(leaf));
             ds_Assert(leaf->shape == i);
             ds_Assert(leaf->body == shape->body);
-            ds_Assert((leaf->category & leaf_flags) == (shape->pool_flags & leaf_flags));
+            ds_Assert((leaf->category & DS_CONCAVE) == (shape->pool_flags & DS_CONCAVE));
             leaf_count[ ds_ShapeMotion(shape) ] += 1;
             ds_Assert(shape->sensor == POOL_NULL);
         }

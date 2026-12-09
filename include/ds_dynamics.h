@@ -284,9 +284,10 @@ transform, ds_Body must also store its center of mass:
 
 /* bits 0-1: the motion (DS_MOTION_MASK); bit 2: DS_CONCAVE */
 #define DS_SHAPE_SENSOR                 ((u32) 1 << 3)
-#define DS_SHAPE_SENSOR_UNDETECTABLE    ((u32) 1 << 4)
 #define DS_SENSOR_EMIT_SHAPE_OVERLAP    ((u32) 1 << 5)
 #define DS_SENSOR_EMIT_BODY_OVERLAP     ((u32) 1 << 6)
+
+#define DS_CATEGORY_SENSOR_UNDETECTABLE ((u32) 1 << 4)
 
 #define ds_ShapeMotion(b)	    ((b)->pool_flags & DS_MOTION_MASK)
 #define ds_ShapeStaticCheck(b)	(ds_ShapeMotion(b) == DS_MOTION_STATIC)
@@ -363,6 +364,9 @@ struct ds_ShapePrefabInstance
     utf8                id;         /* local identifier within a body    */
     u32                 shape_prefab;
 	ds_Transform	    t_local;	/* local body frame transform        */
+    u32                 category;
+    u32                 filter;
+    i32                 group;
 };
 DEFINE_POOL(ds_ShapePrefabInstance);
 
