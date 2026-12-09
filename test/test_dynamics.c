@@ -11464,6 +11464,111 @@ static struct test_Output DynamicsGroupStaticTest(struct test_Environment *env)
 	return output;
 }
 
+#define JOINT_SWEEP_TEST_TICKS  60
+
+/* a run of JointSweepTestRun */
+struct joint_TestSweep
+{
+    u64 digest;                 /* the thrown box's poses over the run                          */
+    u32 fast_ticks;             /* ticks the thrown box was flagged fast                        */
+    f32 height;                 /* the thrown box's centre above the slab's top face, at the end */
+};
+
+/*
+ * One run of DynamicsJointSweepTest: a dynamic box of half width 0.25 thrown down at 60 m/s (1 m per tick); a
+ * static body with, with_slab, a slab 0.1 m thick whose top face is 6 m below the box's centre; a distance joint
+ * with collide_connected and the range [1, 1000] m between the box and a point 20 m beside the slab, so that it
+ * never pulls; JOINT_SWEEP_TEST_TICKS ticks. The box is added first, so it has the same indices in every run.
+ */
+static struct joint_TestSweep JointSweepTestRun(const u32 collide_connected, const u32 with_slab)
+{
+    struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    pipeline.config_pending.solver.enable_continuous = 1;
+    ds_DynamicsConfigUpdatePending(&pipeline);
+    struct joint_TestSweep result = { .digest = 0xcbf29ce484222325ull };
+
+    const struct c_Shape slab_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(3.0f, 0.05f, 3.0f)) };
+    const struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.25f, 0.25f, 0.25f)) };
+    const struct ds_ShapePrefab slab_prefab =
+    {
+        .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("joint_sweep_slab"), &slab_src).index,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    const struct ds_ShapePrefab box_prefab =
+    {
+        .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("joint_sweep_box"), &box_src).index,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    const ds_Transform t_identity = ds_TransformIdentity();
+
+    const ds_BodyId box = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(0.0f, 6.0f, 0.0f), 1);
+    ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, box, 0, 0, 0, 2);
+    ds_BodyVelocitySet(&pipeline, box, V3(0.0f, -60.0f, 0.0f), V3Zero());
+    const ds_BodyId frame = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, -0.05f, 0.0f), 3);
+    if (with_slab)
+    {
+        ds_ShapeAdd(&pipeline, &slab_prefab, &t_identity, frame, 0, 0, 0, 4);
+    }
+
+    struct ds_DistanceJointPrefab joint_prefab;
+    ds_DistanceJointPrefabRange(&joint_prefab, Intv(1.0f, 1000.0f), ds_BreakageOptionNone());
+    joint_prefab.collide_connected = collide_connected;
+    const ds_Transform beside = { .rotation = QIdentity(), .position = V3(20.0f, 0.0f, 0.0f) };
+    ds_DistanceJointAdd(&pipeline, &joint_prefab, box, &t_identity, frame, &beside, 5);
+
+    for (u32 t = 0; t < JOINT_SWEEP_TEST_TICKS; ++t)
+    {
+        SnapshotTestTick(&pipeline);
+        result.digest = SensorPassTestPoseDigest(result.digest, &pipeline, box);
+        const struct ds_Body *b = ds_BodyLookup(&pipeline, box).address;
+        const struct ds_BodySim *sim = pipeline.solver_set_pool.buf[b->set].body_sim_pool.buf + b->sim;
+        result.fast_ticks += (sim->flags & BODY_FLAG_FAST) >> BODY_FLAG_FAST_BIT;
+    }
+    result.height = (f32) (DynamicsTestPose(&pipeline, box).position.y - dynamics_test_origin[0].y);
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return result;
+}
+
+/*
+ * The static sweep honours joints (JointSweepTestRun). With collide_connected the box is flagged fast and ends on
+ * the slab. Without it the box is flagged fast and its poses over the run are, bit for bit, those of the run
+ * without the slab: neither the continuous stage nor a contact touched it.
+ */
+static struct test_Output DynamicsJointSweepTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    const struct joint_TestSweep allowed = JointSweepTestRun(1, 1);
+    const struct joint_TestSweep suppressed = JointSweepTestRun(0, 1);
+    const struct joint_TestSweep alone = JointSweepTestRun(0, 0);
+    if (!allowed.fast_ticks || F32Abs(allowed.height - 0.25f) > 0.02f)
+    {
+        fprintf(stdout, "    collide_connected: fast ticks %u, the box ends at %f (0.25 expected)\n", allowed.fast_ticks, allowed.height);
+        output.success = 0;
+    }
+
+    if (!suppressed.fast_ticks || suppressed.digest != alone.digest)
+    {
+        fprintf(stdout, "    no collide_connected: fast ticks %u, pose digest %016llx with the slab, %016llx without\n", suppressed.fast_ticks, (unsigned long long) suppressed.digest, (unsigned long long) alone.digest);
+        output.success = 0;
+    }
+
+	return output;
+}
+
 static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
 {
     DynamicsAllocConfigTest,
@@ -11548,6 +11653,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsStaticTreeRebuildTest,
     DynamicsKinematicTreeRebuildTest,
     DynamicsGroupStaticTest,
+    DynamicsJointSweepTest,
 };
 
 struct suite_Correctness m_dynamics_suite =
