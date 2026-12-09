@@ -118,6 +118,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
         }
         else
         {
+            //TODO: Overlap is first checked against margin bounding box, we could further use compact bounding box before test?...
             bbox_proxy.min = V3AddConstant(bbox_proxy.min, -shape->margin);
             bbox_proxy.max = V3AddConstant(bbox_proxy.max, shape->margin);
             shape->proxy = DBVHInsert(&pipeline->moving_sensor_bvh, shape->body, shape_slot.index, &bbox_proxy, 0, sensor_filter, 0);
