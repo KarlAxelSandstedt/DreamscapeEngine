@@ -305,7 +305,7 @@ struct ds_Shape
 
     ds_ShapeId      id;                 /* Generational identifier                          */
 	u32 			body;		        /* ds_Body owner of node 			                */
-	u32			    proxy;		        /* BVH index, U32_MAX if sensor 	                */
+	u32			    proxy;		        /* BVH index; a sensor's in its sensor BVH          */
     struct DLL   contact_list;       /* list of the shape's contacts                     */
 
 	enum c_ShapeType cshape_type;	    /* collisionShape type 				                */
@@ -492,8 +492,6 @@ struct ds_Sensor
     u32             pool_flags;
 
     u32             shape;
-    struct aabb     bbox;           /* shape's world bounding box   */
-    u32             filter;         /* see BVHQuery                 */
 
     struct DLL      body_pair_list;
     struct DLL      shape_pair_list;
@@ -2262,6 +2260,10 @@ struct ds_Dynamics
     u32                             dbvh_top_rebuild_job;   /* bvh[DS_MOTION_DYNAMIC]: the global job rebuilding its top; U32_MAX: none */
     u32                             static_bvh_dirty;       /* a static shape was added or removed since bvh[DS_MOTION_STATIC]'s last rebuild */
     u32                             kinematic_bvh_dirty;    /* a kinematic shape was added, removed or re-inserted since bvh[DS_MOTION_KINEMATIC]'s last rebuild */
+    struct BVH                      static_sensor_bvh;      /* the static sensors; leaf filter: the sensor search's */
+    struct BVH                      moving_sensor_bvh;      /* the kinematic and dynamic sensors; leaf filter: the sensor search's */
+    u32                             static_sensor_bvh_dirty; /* a static sensor was added or removed since static_sensor_bvh's last rebuild */
+    u32                             moving_sensor_bvh_dirty; /* a moving sensor was added, removed or re-inserted since moving_sensor_bvh's last rebuild */
 
     struct ds_BitSet                shape_dirty_set;        /* the shapes whose proxy box changed since the last broadphase: they query for pairs, then the set is cleared */
     ds_CPool(ds_ProxyQuery)         dirty_shape_query;      /* per shape index: the broadphase's new pairs of the frame */

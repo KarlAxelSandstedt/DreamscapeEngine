@@ -82,7 +82,6 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
         sensor->ns_overlap_start = 0;
         sensor->pool_flags = shape->pool_flags;
         sensor->shape = shape_slot.index;
-        sensor->filter = filter;
         DLLFlush(sensor->body_pair_list);
         DLLFlush(sensor->shape_pair_list);
         shape->sensor = sensor_slot.index;
@@ -103,17 +102,30 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 	              ? F32Max(pipeline->config.numerics.proxy_margin_min, pipeline->config.numerics.proxy_margin_scale * cshape->max_bounding_box_side_length)
 	              : pipeline->config.numerics.proxy_margin_min;
 
-    /* a sensor has no proxy: no mass, no contacts, nobody woken */
-    if (ds_ShapeSensorCheck(shape))
-    {
-        pipeline->sensor_pool.buf[shape->sensor].bbox = ds_ShapeWorldBbox(pipeline, shape);
-        shape->proxy = U32_MAX;
-        return shape->id;
-    }
-
 	struct aabb bbox_proxy = ds_ShapeWorldBbox(pipeline, shape);
 	bbox_proxy.min = V3AddConstant(bbox_proxy.min, -pipeline->config.solver.speculative_distance);
 	bbox_proxy.max = V3AddConstant(bbox_proxy.max, pipeline->config.solver.speculative_distance);
+
+    /* a sensor: a leaf in its sensor bvh; no mass, no contacts, nobody woken */
+    if (ds_ShapeSensorCheck(shape))
+    {
+        //TODO no mesh against mesh overlap test: a mesh sensor filters the meshes out
+        const u32 sensor_filter = DS_CATEGORY_SENSOR_UNDETECTABLE | (shape->pool_flags & DS_CONCAVE) | filter;
+        if (ds_BodyStaticCheck(body))
+        {
+            shape->proxy = DBVHInsert(&pipeline->static_sensor_bvh, shape->body, shape_slot.index, &bbox_proxy, 0, sensor_filter, 0);
+            pipeline->static_sensor_bvh_dirty = 1;
+        }
+        else
+        {
+            bbox_proxy.min = V3AddConstant(bbox_proxy.min, -shape->margin);
+            bbox_proxy.max = V3AddConstant(bbox_proxy.max, shape->margin);
+            shape->proxy = DBVHInsert(&pipeline->moving_sensor_bvh, shape->body, shape_slot.index, &bbox_proxy, 0, sensor_filter, 0);
+            pipeline->moving_sensor_bvh_dirty = 1;
+        }
+
+        return shape->id;
+    }
 
     const u32 leaf_category = (shape->pool_flags & DS_CONCAVE) | category;
 
@@ -179,6 +191,17 @@ void ds_ShapeRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, const u3
         ds_Assert(sensor->body_pair_list.count == 0);
         ds_BitSetSet(&pipeline->sensor_usage_set, shape->sensor, 0);
         ds_PoolRemove(pipeline->sensor_pool, shape->sensor);
+
+        if (ds_ShapeStaticCheck(shape))
+        {
+            DBVHRemove(&pipeline->static_sensor_bvh, shape->proxy);
+            pipeline->static_sensor_bvh_dirty = 1;
+        }
+        else
+        {
+            DBVHRemove(&pipeline->moving_sensor_bvh, shape->proxy);
+            pipeline->moving_sensor_bvh_dirty = 1;
+        }
     }
     else
     {

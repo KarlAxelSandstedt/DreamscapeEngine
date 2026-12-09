@@ -400,16 +400,12 @@ void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_Proxy
         for (u32 j = body->shape_list.first; (i32) j != DLL_SENTINEL; j = shape->body_shape.next)
         {
             shape = pipeline->shape_pool.buf + j;
-            if (ds_ShapeSensorCheck(shape))
-            {
-                pipeline->sensor_pool.buf[shape->sensor].bbox = ds_ShapeWorldBbox(pipeline, shape);
-                continue;
-            }
+            const struct BVH *shape_bvh = ds_ShapeSensorCheck(shape) ? &pipeline->moving_sensor_bvh : bvh;
 
             dirty->bbox = ds_ShapeWorldBbox(pipeline, shape);
             dirty->bbox.min = V3AddConstant(dirty->bbox.min, -g_solver_config->speculative_distance);
             dirty->bbox.max = V3AddConstant(dirty->bbox.max, g_solver_config->speculative_distance);
-            const struct aabb *proxy = &bvh->leaf.buf[shape->proxy].bbox;
+            const struct aabb *proxy = &shape_bvh->leaf.buf[shape->proxy].bbox;
             
             if (!AabbContains(proxy, &dirty->bbox))
             {

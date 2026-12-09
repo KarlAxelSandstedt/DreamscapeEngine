@@ -324,17 +324,17 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
             const u32 si = (u32) ds_BitBlockNext(&it);
             const struct ds_Sensor *sensor = pipeline->sensor_pool.buf + si;
             const struct ds_Shape *shape = pipeline->shape_pool.buf + sensor->shape;
-            //TODO no mesh against mesh overlap test: a mesh sensor filters the meshes out
-            const u32 filter = DS_CATEGORY_SENSOR_UNDETECTABLE | (shape->pool_flags & DS_CONCAVE) | sensor->filter;
+            const struct BVH *sensor_bvh = ds_ShapeStaticCheck(shape) ? &pipeline->static_sensor_bvh : &pipeline->moving_sensor_bvh;
+            const struct BVHLeaf *leaf = sensor_bvh->leaf.buf + shape->proxy;
             for (u32 m = 0; m < 3; ++m)
             {
                 ArenaPushRecord(tmp);
-                const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + m, &sensor->bbox, 0, filter, 0);
+                const ds_Array(u32) hits = BVHQuery(tmp, pipeline->bvh + m, &leaf->bbox, 0, leaf->filter, 0);
                 for (u32 h = 0; h < hits.length; ++h)
                 {
                     const u32 vi = hits.buf[h];
                     const struct ds_Shape *visitor = pipeline->shape_pool.buf + vi;
-                    ds_Assert(!(pipeline->bvh[m].leaf.buf[visitor->proxy].category & filter));
+                    ds_Assert(!(pipeline->bvh[m].leaf.buf[visitor->proxy].category & leaf->filter));
                     if (visitor->body == shape->body)
                     {
                         continue;

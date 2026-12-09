@@ -3344,10 +3344,11 @@ static u32 SensorFilterTestExpected(const u32 category[6], const u32 m, const u3
 }
 
 /*
- * What a sensor finds is decided in the trees, which hold no sensor. A big static sensor box holds, well
+ * What a sensor finds is decided in the shape trees, which hold no sensor. A big static sensor box holds, well
  * apart from each other: a static, a kinematic and a dynamic box; the same three in category
- * DS_CATEGORY_SENSOR_UNDETECTABLE; and a small static sensor. Checked: no sensor shape has a proxy, each tree
- * holds its boxes only, and the big sensor's box is its shape's world box; a query of each tree over that box
+ * DS_CATEGORY_SENSOR_UNDETECTABLE; and a small static sensor. Checked: both sensors are leaves of the static
+ * sensor tree with the search's filter, each shape tree holds its boxes only, and the big sensor's leaf box is
+ * its shape's world box and the speculative distance; a query of each shape tree over that box
  * returns every box there whose category has no filter bit, and only those, for no filter and the sensors'
  * filter DS_CATEGORY_SENSOR_UNDETECTABLE; a ray along the row hits, for those two filters, the first
  * undetectable box and the first box without the flag; after a tick the big sensor's pairs are the three
@@ -3406,9 +3407,28 @@ static u32 SensorFilterTestRun(void)
 
     const struct ds_Shape *small_shape = ds_ShapeLookup(&pipeline, small).address;
     const struct ds_Shape *big_shape = ds_ShapeLookup(&pipeline, big).address;
-    if (small_shape->proxy != U32_MAX || big_shape->proxy != U32_MAX)
+    /* both sensors are leaves of the static sensor tree, with the search's filter */
+    const struct BVH *sensor_bvh = &pipeline.static_sensor_bvh;
+    const struct ds_Shape *sensor_shape[2] = { small_shape, big_shape };
+    for (u32 s = 0; s < 2; ++s)
     {
-        fprintf(stdout, "    a sensor shape has a proxy\n");
+        const struct BVHLeaf *leaf = sensor_bvh->leaf.buf + sensor_shape[s]->proxy;
+        const u32 ok = sensor_shape[s]->proxy < sensor_bvh->leaf.count_max
+            && ds_PoolSlotAllocated(leaf)
+            && leaf->shape == ds_ShapeIdIndex(sensor_shape[s]->id)
+            && leaf->category == 0
+            && leaf->filter == DS_CATEGORY_SENSOR_UNDETECTABLE
+            && leaf->group == 0;
+        if (!ok)
+        {
+            fprintf(stdout, "    sensor %u: not its leaf in the static sensor tree\n", s);
+            success = 0;
+        }
+    }
+
+    if (sensor_bvh->leaf.count != 2 || pipeline.moving_sensor_bvh.leaf.count != 0)
+    {
+        fprintf(stdout, "    sensor trees: %u static leaves (2 expected), %u moving (0)\n", sensor_bvh->leaf.count, pipeline.moving_sensor_bvh.leaf.count);
         success = 0;
     }
 
@@ -3421,12 +3441,15 @@ static u32 SensorFilterTestRun(void)
         }
     }
 
-    const struct ds_Sensor *big_zone = ds_SensorLookup(&pipeline, big).address;
-    const struct aabb box = big_zone->bbox;
+    /* a static leaf: the world box and the speculative distance */
+    const struct aabb box = sensor_bvh->leaf.buf[big_shape->proxy].bbox;
     const struct aabb big_world = ds_ShapeWorldBbox(&pipeline, big_shape);
-    if (!AabbContains(&box, &big_world) || !AabbContains(&big_world, &box))
+    struct aabb big_limit = big_world;
+    big_limit.min = V3AddConstant(big_limit.min, -pipeline.config.solver.speculative_distance);
+    big_limit.max = V3AddConstant(big_limit.max, pipeline.config.solver.speculative_distance);
+    if (!AabbContains(&box, &big_world) || !AabbContains(&big_limit, &box))
     {
-        fprintf(stdout, "    the big sensor's box is not its shape's world box\n");
+        fprintf(stdout, "    the big sensor's leaf is not its shape's world box and the speculative distance\n");
         success = 0;
     }
 
@@ -3510,6 +3533,207 @@ static struct test_Output DynamicsSensorFilterTest(struct test_Environment *env)
 	return output;
 }
 
+/* the sensor's leaf in its sensor tree (static or moving) names it and its body */
+static u32 SensorTreeTestLeafCheck(const struct ds_Dynamics *pipeline, const ds_ShapeId id)
+{
+    const struct ds_Shape *shape = ds_ShapeLookup(pipeline, id).address;
+    const struct BVH *bvh = ds_ShapeStaticCheck(shape) ? &pipeline->static_sensor_bvh : &pipeline->moving_sensor_bvh;
+    return shape->proxy < bvh->leaf.count_max
+        && ds_PoolSlotAllocated(bvh->leaf.buf + shape->proxy)
+        && bvh->leaf.buf[shape->proxy].shape == ds_ShapeIdIndex(id)
+        && bvh->leaf.buf[shape->proxy].body == shape->body;
+}
+
+static struct aabb SensorTreeTestLeafBox(const struct ds_Dynamics *pipeline, const ds_ShapeId id)
+{
+    const struct ds_Shape *shape = ds_ShapeLookup(pipeline, id).address;
+    return pipeline->moving_sensor_bvh.leaf.buf[shape->proxy].bbox;
+}
+
+/*
+ * The sensor trees. A static sensor box; a kinematic body carrying a sensor box, moving along +x at 6 m/s; a
+ * dynamic body of a box and a sensor box above it, falling freely. Checked: each sensor is a leaf of its tree
+ * (the static one in static_sensor_bvh, the others in moving_sensor_bvh) naming it and its body; the adds set
+ * both trees' flags and the first tick clears the static one; on each of 60 ticks the moving sensors' leaves
+ * hold their shape's box and are no larger than it and twice its padding, and moving_sensor_bvh_dirty is set
+ * exactly when a moving sensor's leaf was re-inserted (on some tick); a snapshot keeps both trees' leaf boxes
+ * and flags; a removal takes the leaf out and sets its tree's flag, and the next tick clears it.
+ */
+static u32 SensorTreeTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 16*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = 1;
+
+    const struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.5f, 0.5f, 0.5f)) };
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("tree_box"), &box_src).index;
+    const struct ds_ShapePrefab solid =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+    };
+    const struct ds_ShapePrefab zone =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .restitution = 0.0f,
+        .friction = 0.8f,
+        .pool_flags = DS_SHAPE_SENSOR,
+    };
+    const ds_Transform t_identity = ds_TransformIdentity();
+    const ds_Transform t_above = { .rotation = QIdentity(), .position = V3(0.0f, 2.0f, 0.0f) };
+
+    /* [0] static, [1] kinematic, [2] dynamic */
+    ds_BodyId body[3];
+    ds_ShapeId sensor[3];
+    body[0] = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(-10.0f, 1.0f, 0.0f), 10);
+    sensor[0] = ds_ShapeAdd(&pipeline, &zone, &t_identity, body[0], 0, 0, 0, 11);
+    body[1] = SensorFetchTestBody(&pipeline, DS_MOTION_KINEMATIC, V3(0.0f, 1.0f, 0.0f), 20);
+    sensor[1] = ds_ShapeAdd(&pipeline, &zone, &t_identity, body[1], 0, 0, 0, 21);
+    body[2] = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(10.0f, 1.0f, 0.0f), 30);
+    ds_ShapeAdd(&pipeline, &solid, &t_identity, body[2], 0, 0, 0, 31);
+    sensor[2] = ds_ShapeAdd(&pipeline, &zone, &t_above, body[2], 0, 0, 0, 32);
+    ds_BodyVelocitySet(&pipeline, body[1], V3(6.0f, 0.0f, 0.0f), V3Zero());
+
+    if (pipeline.static_sensor_bvh.leaf.count != 1 || pipeline.moving_sensor_bvh.leaf.count != 2 || !pipeline.static_sensor_bvh_dirty || !pipeline.moving_sensor_bvh_dirty)
+    {
+        fprintf(stdout, "    after the adds: %u static and %u moving leaves (1, 2 expected), flags %u %u (1 1 expected)\n", pipeline.static_sensor_bvh.leaf.count, pipeline.moving_sensor_bvh.leaf.count, pipeline.static_sensor_bvh_dirty, pipeline.moving_sensor_bvh_dirty);
+        success = 0;
+    }
+
+    for (u32 s = 0; s < 3; ++s)
+    {
+        if (!SensorTreeTestLeafCheck(&pipeline, sensor[s]))
+        {
+            fprintf(stdout, "    sensor %u: not its leaf in its sensor tree\n", s);
+            success = 0;
+        }
+    }
+
+    u32 reinsert_ticks = 0;
+    for (u32 t = 0; t < 60; ++t)
+    {
+        const struct aabb before[2] = { SensorTreeTestLeafBox(&pipeline, sensor[1]), SensorTreeTestLeafBox(&pipeline, sensor[2]) };
+        SnapshotTestTick(&pipeline);
+
+        u32 reinserted = 0;
+        for (u32 s = 1; s < 3; ++s)
+        {
+            const struct ds_Shape *shape = ds_ShapeLookup(&pipeline, sensor[s]).address;
+            const struct aabb leaf = SensorTreeTestLeafBox(&pipeline, sensor[s]);
+            const struct aabb world = ds_ShapeWorldBbox(&pipeline, shape);
+            const f32 padding = 2.0f*(pipeline.config.solver.speculative_distance + shape->margin);
+            struct aabb limit = world;
+            limit.min = V3AddConstant(limit.min, -padding);
+            limit.max = V3AddConstant(limit.max, padding);
+            if (!AabbContains(&leaf, &world) || !AabbContains(&limit, &leaf) || !SensorTreeTestLeafCheck(&pipeline, sensor[s]))
+            {
+                fprintf(stdout, "    tick %u, sensor %u: its leaf does not hold its box, is too large or is not its own\n", t, s);
+                success = 0;
+            }
+
+            if (!AabbContains(&leaf, before + s - 1) || !AabbContains(before + s - 1, &leaf))
+            {
+                reinserted = 1;
+            }
+        }
+
+        reinsert_ticks += reinserted;
+        if (pipeline.static_sensor_bvh_dirty || pipeline.moving_sensor_bvh_dirty != reinserted)
+        {
+            fprintf(stdout, "    tick %u: flags %u %u, a moving leaf re-inserted %u\n", t, pipeline.static_sensor_bvh_dirty, pipeline.moving_sensor_bvh_dirty, reinserted);
+            success = 0;
+        }
+    }
+
+    if (reinsert_ticks == 0)
+    {
+        fprintf(stdout, "    no moving sensor's leaf was re-inserted in 60 ticks\n");
+        success = 0;
+    }
+
+    /* the snapshot keeps both trees and their flags */
+    const u64 size = ds_DynamicsSerializeSize(&pipeline);
+    struct SS snap = SSAlloc(&mem, size);
+    ds_DynamicsSerialize(&snap, &pipeline);
+    const u64 written = snap.bit_index;
+    snap.bit_index = 0;
+    struct ds_Dynamics copy;
+    if (written != 8*size || !ds_DynamicsTryDeserialize(&mem, &snap, &copy, &external))
+    {
+        fprintf(stdout, "    the snapshot wrote %llu of %llu bits or did not restore\n", (unsigned long long) written, (unsigned long long) (8*size));
+        success = 0;
+    }
+    else
+    {
+        ds_DynamicsValidate(&copy);
+        u32 same = copy.static_sensor_bvh.leaf.count == 1
+            && copy.moving_sensor_bvh.leaf.count == 2
+            && copy.static_sensor_bvh_dirty == pipeline.static_sensor_bvh_dirty
+            && copy.moving_sensor_bvh_dirty == pipeline.moving_sensor_bvh_dirty;
+        for (u32 s = 0; same && s < 3; ++s)
+        {
+            const struct ds_Shape *shape = ds_ShapeLookup(&pipeline, sensor[s]).address;
+            const struct BVH *bvh = (s == 0) ? &pipeline.static_sensor_bvh : &pipeline.moving_sensor_bvh;
+            const struct BVH *bvh_copy = (s == 0) ? &copy.static_sensor_bvh : &copy.moving_sensor_bvh;
+            const struct aabb *box = &bvh->leaf.buf[shape->proxy].bbox;
+            const struct aabb *box_copy = &bvh_copy->leaf.buf[shape->proxy].bbox;
+            same = SensorTreeTestLeafCheck(&copy, sensor[s]) && AabbContains(box, box_copy) && AabbContains(box_copy, box);
+        }
+
+        if (!same)
+        {
+            fprintf(stdout, "    the restored copy's sensor trees differ from the original's\n");
+            success = 0;
+        }
+
+        ds_DynamicsDealloc(&copy);
+    }
+
+    /* the removals take the leaves out, the next tick rebuilds both trees */
+    ArenaPushRecord(&mem);
+    ds_BodyRemove(&mem, &pipeline, body[0]);
+    ds_BodyRemove(&mem, &pipeline, body[1]);
+    ArenaPopRecord(&mem);
+    if (pipeline.static_sensor_bvh.leaf.count != 0 || pipeline.moving_sensor_bvh.leaf.count != 1 || !pipeline.static_sensor_bvh_dirty || !pipeline.moving_sensor_bvh_dirty)
+    {
+        fprintf(stdout, "    after the removals: %u static and %u moving leaves (0, 1 expected), flags %u %u (1 1 expected)\n", pipeline.static_sensor_bvh.leaf.count, pipeline.moving_sensor_bvh.leaf.count, pipeline.static_sensor_bvh_dirty, pipeline.moving_sensor_bvh_dirty);
+        success = 0;
+    }
+
+    const struct aabb before = SensorTreeTestLeafBox(&pipeline, sensor[2]);
+    SnapshotTestTick(&pipeline);
+    const struct aabb after = SensorTreeTestLeafBox(&pipeline, sensor[2]);
+    const u32 reinserted = !AabbContains(&after, &before) || !AabbContains(&before, &after);
+    if (pipeline.static_sensor_bvh_dirty || pipeline.moving_sensor_bvh_dirty != reinserted || !SensorTreeTestLeafCheck(&pipeline, sensor[2]))
+    {
+        fprintf(stdout, "    the tick after the removals: flags %u %u (0 %u expected), or the dynamic body's sensor lost its leaf\n", pipeline.static_sensor_bvh_dirty, pipeline.moving_sensor_bvh_dirty, reinserted);
+        success = 0;
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* static_sensor_bvh and moving_sensor_bvh (SensorTreeTestRun) */
+static struct test_Output DynamicsSensorTreeTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SensorTreeTestRun());
+
+	return output;
+}
+
 /********************************** sensor examples **********************************/
 
 #define SENSOR_ELEVATOR_TEST_HEIGHT     4.0f    /* b above a, m */
@@ -3583,7 +3807,8 @@ static void SensorElevatorTestRunTo(struct sensor_TestElevator *e, struct sensor
  * Checked: the trips, where the platform parks, that each rider is still on the deck after its ride,
  * the sensor's events (begin, end, begin) and nothing else, the rider's entry in the fetched data
  * with the ride's time, that the sensor shape never has a contact, and that after the round trip
- * neither of the platform's proxies is larger than its shape's box and twice its padding.
+ * both of the platform's proxies (the deck's, the sensor's) hold their shape's box and are no larger than it
+ * and twice its padding.
  */
 static u32 SensorElevatorTestRun(void)
 {
@@ -3695,31 +3920,27 @@ static u32 SensorElevatorTestRun(void)
     }
 
     /*
-     * after the round trip the deck's proxy is no larger than its box and twice its padding, and the zone's box
-     * is its shape's world box
+     * after the round trip the deck's proxy (kinematic tree) and the zone's (moving sensor tree) hold their
+     * shape's box and are no larger than it and twice its padding
      */
     const struct ds_Body *platform = ds_BodyLookup(&pipeline, elevator.platform).address;
     const struct ds_Shape *part = NULL;
     for (i32 si = platform->shape_list.first; si != DLL_SENTINEL; si = part->body_shape.next)
     {
         part = pipeline.shape_pool.buf + si;
-        if (ds_ShapeSensorCheck(part))
-        {
-            const struct aabb *zone_box = &pipeline.sensor_pool.buf[part->sensor].bbox;
-            const struct aabb world = ds_ShapeWorldBbox(&pipeline, part);
-            if (!AabbContains(zone_box, &world) || !AabbContains(&world, zone_box))
-            {
-                fprintf(stdout, "    the zone's box is not its shape's world box\n");
-                success = 0;
-            }
-            continue;
-        }
-
+        const struct BVH *part_bvh = ds_ShapeSensorCheck(part) ? &pipeline.moving_sensor_bvh : &pipeline.bvh[DS_MOTION_KINEMATIC];
         const f32 padding = 2.0f*(pipeline.config.solver.speculative_distance + part->margin);
-        struct aabb limit = ds_ShapeWorldBbox(&pipeline, part);
+        const struct aabb world = ds_ShapeWorldBbox(&pipeline, part);
+        struct aabb limit = world;
         limit.min = V3AddConstant(limit.min, -padding);
         limit.max = V3AddConstant(limit.max, padding);
-        const struct aabb *proxy = &pipeline.bvh[DS_MOTION_KINEMATIC].leaf.buf[part->proxy].bbox;
+        const struct aabb *proxy = &part_bvh->leaf.buf[part->proxy].bbox;
+        if (!AabbContains(proxy, &world))
+        {
+            fprintf(stdout, "    a proxy of the platform does not hold its shape's box\n");
+            success = 0;
+        }
+
         if (!AabbContains(&limit, proxy))
         {
             const f32 tall = proxy->max.y - proxy->min.y;
@@ -11590,6 +11811,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsSensorFetchTest,
     DynamicsSensorEventTest,
     DynamicsSensorFilterTest,
+    DynamicsSensorTreeTest,
     DynamicsSensorElevatorTest,
     DynamicsSensorCrateTest,
     DynamicsSensorBallTest,

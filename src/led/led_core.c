@@ -1629,7 +1629,9 @@ static struct mesh TriMeshHeightfield(struct arena *mem, const u32 n, const f32 
  * The lift (x = 3): a kinematic deck with a sensor over it (DS_SENSOR_EMIT_BODY_OVERLAP); a body entering
  * while it is parked sends it to its other end, 4 m up or down (led_EngineRun starts it, led_Core stops it).
  * The crate (x = 10): four static walls around a sensor without event flags; the viewport shows its body
- * count. One cube in front of it is undetectable. The ball (x = 17): a heavy ball carrying a sensor sphere
+ * count. One cube in front of it is undetectable, and its sensor filters out the category of the two red cubes
+ * there. The ghost pile (x = 7): five cubes of group -1 fall through each other to the floor, and a plain cube
+ * dropped after them lands on them. The ball (x = 17): a heavy ball carrying a sensor sphere
  * of radius 2, sent at 4 m/s into a field of cubes with a static wall behind.
  * The waves (x = 24): a detectable mesh patch; a second ball rolls past its side to a wall, and the patch is
  * lit while the ball's sensor sphere touches it. The bowl (x = -4): a mesh patch as the sensor, 0.38 m over
@@ -1649,6 +1651,7 @@ void led_SensorSetup(struct led *led)
     const v3 field_center = V3(17.0f, cube_hw, 22.0f);
     const v3 waves_center = V3(24.0f, 0.6f, 21.0f);
     const v3 bowl_center = V3(-4.0f, 0.38f, 21.0f);
+    const v3 ghost_center = V3(7.0f, 0.75f, 18.0f);
     const v4 color = V4(0.8f, 0.6f, 0.6f, 0.6f);
 
     led_CollisionBoxAdd(led, Utf8Inline("c_floor"), V3(20.0f, 0.5f, 10.0f));
@@ -1668,7 +1671,7 @@ void led_SensorSetup(struct led *led)
     const enum led_MeshKind patch_kind[2] = { LED_MESH_WAVES, LED_MESH_BOWL };
     for (u32 i = 0; i < 2; ++i)
     {
-        struct mesh *mesh = ArenaPush(&led->mem_persistent, sizeof(struct mesh));
+        struct mesh *mesh = ArenaPushAligned(&led->mem_persistent, sizeof(struct mesh), DS_CACHE_LINE);
         *mesh = TriMeshHeightfield(&led->mem_persistent, 13, 6.0f, patch_kind[i]);
         MeshConstruct(&led->mem_persistent, mesh);
         led_CollisionMeshAdd(led, Utf8Cstr(sys_win->ui->mem_frame, patch[i]), mesh);
@@ -1721,6 +1724,7 @@ void led_SensorSetup(struct led *led)
 
     /* the bodies of one shape */
     const u32 hidden = DS_CATEGORY_SENSOR_UNDETECTABLE;
+    const u32 red = (u32) 1 << 8;
     ds_Transform t = ds_TransformIdentity();
     const char *single[6] = { "floor", "cube", "hidden_cube", "field_wall", "waves", "bowl" };
     const u32 single_motion[6] =
@@ -1759,7 +1763,7 @@ void led_SensorSetup(struct led *led)
     const utf8 rb_crate = Utf8Inline("rb_crate");
     led_RigidBodyPrefabAdd(led, rb_crate, DS_MOTION_STATIC);
     t.position = V3(0.0f, 0.75f, 0.0f);
-    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_zone"), Utf8Inline("l_s_zone"), &t, 0, 0, 0);
+    led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_zone"), Utf8Inline("l_s_zone"), &t, 0, red, 0);
     t.position = V3(-1.55f, 0.75f, 0.0f);
     led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_x"), Utf8Inline("l_s_wall0"), &t, hidden, 0, 0);
     t.position = V3(1.55f, 0.75f, 0.0f);
@@ -1768,6 +1772,15 @@ void led_SensorSetup(struct led *led)
     led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_z"), Utf8Inline("l_s_wall2"), &t, hidden, 0, 0);
     t.position = V3(0.0f, 0.75f, 1.55f);
     led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_z"), Utf8Inline("l_s_wall3"), &t, hidden, 0, 0);
+
+    /* the red cube, of a category the crate's sensor filters out, and the ghost cube, of group -1 */
+    const utf8 rb_red_cube = Utf8Inline("rb_red_cube");
+    const utf8 rb_ghost_cube = Utf8Inline("rb_ghost_cube");
+    t.position = V3Zero();
+    led_RigidBodyPrefabAdd(led, rb_red_cube, DS_MOTION_DYNAMIC);
+    led_RigidBodyPrefabAttachShape(led, rb_red_cube, Utf8Inline("s_cube"), Utf8Inline("l_s_cube"), &t, red, 0, 0);
+    led_RigidBodyPrefabAdd(led, rb_ghost_cube, DS_MOTION_DYNAMIC);
+    led_RigidBodyPrefabAttachShape(led, rb_ghost_cube, Utf8Inline("s_cube"), Utf8Inline("l_s_cube"), &t, 0, 0, -1);
 
     led_JointSceneNodeAdd(led, "floor", 0, floor_center, Utf8Inline("rb_floor"), color);
 
@@ -1782,7 +1795,7 @@ void led_SensorSetup(struct led *led)
         led_JointSceneNodeAdd(led, "lift_cube", 1 + i, position, Utf8Inline("rb_cube"), color);
     }
 
-    /* --- the crate: three cubes inside; six cubes and the undetectable one in front of it --- */
+    /* --- the crate: three cubes inside; four cubes, two red ones and the undetectable one in front of it --- */
     const ds_Id crate = led_JointSceneNodeAdd(led, "crate", 0, crate_center, Utf8Inline("rb_crate"), color);
     led->crate_entity = led_NodeLookup(led, crate).index;
     for (u32 i = 0; i < 3; ++i)
@@ -1791,14 +1804,30 @@ void led_SensorSetup(struct led *led)
         led_JointSceneNodeAdd(led, "crate_cube", i, position, Utf8Inline("rb_cube"), color);
     }
 
-    for (u32 i = 0; i < 6; ++i)
+    for (u32 i = 0; i < 4; ++i)
     {
         const v3 position = V3(crate_center.x - 1.5f + 0.6f * (f32) i, cube_hw, crate_center.z - 3.0f);
         led_JointSceneNodeAdd(led, "crate_cube", 3 + i, position, Utf8Inline("rb_cube"), color);
     }
 
+    for (u32 i = 0; i < 2; ++i)
+    {
+        const v3 position = V3(crate_center.x + 0.9f + 0.6f * (f32) i, cube_hw, crate_center.z - 3.0f);
+        led_JointSceneNodeAdd(led, "crate_red_cube", i, position, rb_red_cube, color);
+    }
+
     const v3 hidden_position = V3(crate_center.x + 2.1f, cube_hw, crate_center.z - 3.0f);
     led_JointSceneNodeAdd(led, "crate_hidden_cube", 0, hidden_position, Utf8Inline("rb_hidden_cube"), color);
+
+    /* --- the ghost pile: five cubes of group -1 0.6 m apart, a plain cube 1 m over the highest --- */
+    for (u32 i = 0; i < 5; ++i)
+    {
+        const v3 position = V3(ghost_center.x, ghost_center.y + 0.6f * (f32) i, ghost_center.z);
+        led_JointSceneNodeAdd(led, "ghost_cube", i, position, rb_ghost_cube, color);
+    }
+
+    const v3 lid_position = V3(ghost_center.x, ghost_center.y + 3.4f, ghost_center.z);
+    led_JointSceneNodeAdd(led, "ghost_lid", 0, lid_position, Utf8Inline("rb_cube"), color);
 
     /* --- the ball, its 5 x 5 field of cubes 1.5 m apart and the wall behind --- */
     const ds_Id ball = led_JointSceneNodeAdd(led, "ball", 0, ball_center, Utf8Inline("rb_ball"), color);
@@ -3522,9 +3551,9 @@ void led_Core(struct led *led)
 #else
 		//led_DungeonSetup(led);
 		//led_KinematicSetup(led);
-		//led_SensorSetup(led);
+		led_SensorSetup(led);
 		//led_LargeSetup(led);
-		led_PyramidSetup(led);
+		//led_PyramidSetup(led);
 		//led_JointSetup(led);
 		//led_MeshSetup(led);
 		//led_WallSmashSimulationSetup(led);

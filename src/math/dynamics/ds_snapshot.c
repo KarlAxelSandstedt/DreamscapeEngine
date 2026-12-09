@@ -524,7 +524,7 @@ u32 ds_ShapeTryDeserialize(struct SS *ss, struct ds_Shape *shape)
 	return shape->cshape_type < C_SHAPE_COUNT;
 }
 
-#define DS_SENSOR_SERIALIZE_SIZE (sizeof(u64) + 2*sizeof(u32) + 6*sizeof(f32) + sizeof(u32) + 2*SNAPSHOT_DLL_SIZE)
+#define DS_SENSOR_SERIALIZE_SIZE (sizeof(u64) + 2*sizeof(u32) + 2*SNAPSHOT_DLL_SIZE)
 
 u64 ds_SensorSerializeSize(const struct ds_Sensor *sensor)
 {
@@ -536,9 +536,6 @@ void ds_SensorSerialize(struct SS *ss, const struct ds_Sensor *sensor)
 	SSWriteU64Le(ss, sensor->ns_overlap_start);
 	SSWriteU32Le(ss, sensor->pool_flags);
 	SSWriteU32Le(ss, sensor->shape);
-	V3Serialize(ss, sensor->bbox.min);
-	V3Serialize(ss, sensor->bbox.max);
-	SSWriteU32Le(ss, sensor->filter);
 	DLLSerialize(ss, sensor->body_pair_list);
 	DLLSerialize(ss, sensor->shape_pair_list);
 }
@@ -553,9 +550,6 @@ u32 ds_SensorTryDeserialize(struct SS *ss, struct ds_Sensor *sensor)
 	sensor->ns_overlap_start = SSReadU64Le(ss);
 	sensor->pool_flags = SSReadU32Le(ss);
 	sensor->shape = SSReadU32Le(ss);
-	V3Deserialize(ss, &sensor->bbox.min);
-	V3Deserialize(ss, &sensor->bbox.max);
-	sensor->filter = SSReadU32Le(ss);
 	DLLDeserialize(ss, sensor->body_pair_list);
 	DLLDeserialize(ss, sensor->shape_pair_list);
 	return 1;
@@ -1771,12 +1765,14 @@ u32 ds_CGraphTryDeserialize(struct SS *ss, struct ds_Dynamics *pipeline)
 /* a copy restored onto mem holds its tri cache slab there: twice what the original carved, at least this */
 #define DS_SNAPSHOT_TRI_CACHE_LENGTH_MIN 256
 #define DS_SNAPSHOT_MANIFOLD_LENGTH_MIN 256
-/* the dynamic tree's walk, after the three trees: path, depth, next */
+/* the dynamic tree's walk, after the three trees and the two sensor trees: path, depth, next */
 #define DS_SNAPSHOT_BVH_WALK_SIZE (sizeof(u64) + 2*sizeof(u32))
 /* static_bvh_dirty, after the walk */
 #define DS_SNAPSHOT_BVH_STATIC_DIRTY_SIZE sizeof(u32)
 /* kinematic_bvh_dirty, after static_bvh_dirty */
 #define DS_SNAPSHOT_BVH_KINEMATIC_DIRTY_SIZE sizeof(u32)
+/* static_sensor_bvh_dirty, moving_sensor_bvh_dirty, after kinematic_bvh_dirty */
+#define DS_SNAPSHOT_BVH_SENSOR_DIRTY_SIZE (2*sizeof(u32))
 
 /*
  * Every contact's ds_ContactNarrow is serialized after the contact pool; computes by their owners: cgraph
@@ -1807,9 +1803,12 @@ u64 ds_DynamicsSerializeSize(const struct ds_Dynamics *pipeline)
 		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_DYNAMIC])
 		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_STATIC])
 		+ BVHSerializeSize(&pipeline->bvh[DS_MOTION_KINEMATIC])
+		+ BVHSerializeSize(&pipeline->static_sensor_bvh)
+		+ BVHSerializeSize(&pipeline->moving_sensor_bvh)
 		+ DS_SNAPSHOT_BVH_WALK_SIZE
 		+ DS_SNAPSHOT_BVH_STATIC_DIRTY_SIZE
 		+ DS_SNAPSHOT_BVH_KINEMATIC_DIRTY_SIZE
+		+ DS_SNAPSHOT_BVH_SENSOR_DIRTY_SIZE
 		+ ds_BitSetSerializeSize(&pipeline->shape_dirty_set)
 		+ ds_ProxyQueryCPoolSerializeSize(&pipeline->dirty_shape_query)
 		+ ds_PhysicsEventPoolSerializeSize(&pipeline->event_pool)
@@ -1906,11 +1905,15 @@ void ds_DynamicsSerialize(struct SS *ss, const struct ds_Dynamics *pipeline)
 	BVHSerialize(ss, &pipeline->bvh[DS_MOTION_DYNAMIC]);
 	BVHSerialize(ss, &pipeline->bvh[DS_MOTION_STATIC]);
 	BVHSerialize(ss, &pipeline->bvh[DS_MOTION_KINEMATIC]);
+	BVHSerialize(ss, &pipeline->static_sensor_bvh);
+	BVHSerialize(ss, &pipeline->moving_sensor_bvh);
 	SSWriteU64Le(ss, pipeline->dbvh_walk.path);
 	SSWriteU32Le(ss, pipeline->dbvh_walk.depth);
 	SSWriteU32Le(ss, pipeline->dbvh_walk.next);
 	SSWriteU32Le(ss, pipeline->static_bvh_dirty);
 	SSWriteU32Le(ss, pipeline->kinematic_bvh_dirty);
+	SSWriteU32Le(ss, pipeline->static_sensor_bvh_dirty);
+	SSWriteU32Le(ss, pipeline->moving_sensor_bvh_dirty);
 	ds_BitSetSerialize(ss, &pipeline->shape_dirty_set);
 	ds_ProxyQueryCPoolSerialize(ss, &pipeline->dirty_shape_query);
 	ds_PhysicsEventPoolSerialize(ss, &pipeline->event_pool);
@@ -2055,7 +2058,9 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_DYNAMIC], bvh_node_length, g_config->thread_count, GROWABLE)
 		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_STATIC], bvh_node_length, g_config->thread_count, GROWABLE)
 		|| !BVHTryDeserialize(NULL, ss, &pipeline->bvh[DS_MOTION_KINEMATIC], bvh_node_length, g_config->thread_count, GROWABLE)
-		|| SSBytesLeft(ss) < DS_SNAPSHOT_BVH_WALK_SIZE + DS_SNAPSHOT_BVH_STATIC_DIRTY_SIZE + DS_SNAPSHOT_BVH_KINEMATIC_DIRTY_SIZE)
+		|| !BVHTryDeserialize(NULL, ss, &pipeline->static_sensor_bvh, bvh_node_length, g_config->thread_count, GROWABLE)
+		|| !BVHTryDeserialize(NULL, ss, &pipeline->moving_sensor_bvh, bvh_node_length, g_config->thread_count, GROWABLE)
+		|| SSBytesLeft(ss) < DS_SNAPSHOT_BVH_WALK_SIZE + DS_SNAPSHOT_BVH_STATIC_DIRTY_SIZE + DS_SNAPSHOT_BVH_KINEMATIC_DIRTY_SIZE + DS_SNAPSHOT_BVH_SENSOR_DIRTY_SIZE)
 	{
 		goto failure;
 	}
@@ -2065,8 +2070,10 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 	pipeline->dbvh_walk.next = SSReadU32Le(ss);
 	pipeline->static_bvh_dirty = SSReadU32Le(ss);
 	pipeline->kinematic_bvh_dirty = SSReadU32Le(ss);
+	pipeline->static_sensor_bvh_dirty = SSReadU32Le(ss);
+	pipeline->moving_sensor_bvh_dirty = SSReadU32Le(ss);
 
-	/* a shape's proxy is its own leaf in its motion's tree; a sensor shape has none */
+	/* a shape's proxy is its own leaf in its motion's tree, a sensor shape's in its sensor tree */
 	for (u32 i = 0; i < pipeline->shape_pool.count_max; ++i)
 	{
 		const struct ds_Shape *shape = pipeline->shape_pool.buf + i;
@@ -2083,12 +2090,10 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		const struct BVH *bvh = pipeline->bvh + ds_ShapeMotion(shape);
 		if (ds_ShapeSensorCheck(shape))
 		{
-			if (shape->proxy != U32_MAX)
-			{
-				goto failure;
-			}
+			bvh = ds_ShapeStaticCheck(shape) ? &pipeline->static_sensor_bvh : &pipeline->moving_sensor_bvh;
 		}
-		else if (shape->proxy >= bvh->leaf.count_max
+
+		if (shape->proxy >= bvh->leaf.count_max
 			|| !ds_PoolSlotAllocated(bvh->leaf.buf + shape->proxy)
 			|| bvh->leaf.buf[shape->proxy].shape != i)
 		{
@@ -2101,6 +2106,8 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 		|| pipeline->dbvh_walk.next > BVH_UP
 		|| pipeline->static_bvh_dirty > 1
 		|| pipeline->kinematic_bvh_dirty > 1
+		|| pipeline->static_sensor_bvh_dirty > 1
+		|| pipeline->moving_sensor_bvh_dirty > 1
 		|| !ds_BitSetTryDeserialize(NULL, ss, &pipeline->shape_dirty_set, GROWABLE)
 		|| !ds_ProxyQueryCPoolTryDeserialize(NULL, ss, &pipeline->dirty_shape_query, GROWABLE)
 		|| !ds_PhysicsEventPoolTryDeserialize(NULL, ss, &pipeline->event_pool, GROWABLE)
