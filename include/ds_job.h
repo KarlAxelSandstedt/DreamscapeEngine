@@ -110,7 +110,11 @@ void        ds_WSDequePublish(struct ds_WSDeque *deque);
  * otherwise (empty) DS_JOB_ID_EMPTY is returned. 
  */
 ds_JobId    ds_WSDequeTryPopBottom(struct ds_WSDeque *deque);
-/* Try pop the top of Deque (any thread). On success, the id is returned, otherwise (empty, or another thread won the race) DS_JOB_ID_NULL is returned. */
+/* 
+ * Try pop the top of Deque (any thread). On success, the id is returned.
+ * On a failed CAS (another thread won the race; the deque may hold more), return DS_JOB_ID_NULL,
+ * otherwise (empty) DS_JOB_ID_EMPTY is returned. 
+ */
 ds_JobId    ds_WSDequeTrySteal(struct ds_WSDeque *deque);
 
 
@@ -192,6 +196,27 @@ u32     ds_JobPhaseAddFetchRemaining(struct ds_JobPhase *phase, const u32 new_jo
 /* Reserve a number of job slots of the given type, and return the starting index */
 u32     ds_JobPhaseReserve(struct ds_JobPhase *phase, const u32 job_type, const u32 new_jobs_count);
 
+/* 
+ds_GlobalJob
+============
+General job pushed by master and executed by threads before any phase local jobs are seeded
+and executed. The global jobs are allocated, setup and deallocated by the master.
+*/
+
+struct ds_GlobalJob
+{
+    u32     pool_flags;
+    void    (*job)(void *arg);
+    void *  arg;
+    u32     a_finished;         /* Last op by job executor is releasing a_finished = 1 */
+};
+
+DEFINE_POOL(ds_GlobalJob);
+
+/* Push global job and return its index */
+u32     ds_MasterGlobalJobPush(void (*job)(void *), void *arg);
+/* Wait on global job finishing, then dealloc. While waiting, run any exisiting global jobs. */
+void *  ds_MasterGlobalJobWaitAndDealloc(const u32 index);
 
 /*
 ds_JobScheduler
@@ -250,13 +275,14 @@ struct ds_Align(DS_CACHE_LINE) ds_JobScheduler
 	struct ds_Worker *  worker;
     struct ds_WSDeque * deque;              /* worker[i] owns deque[i] */
     struct ds_WSDeque * seed_deque;         /* Special deque used for seeding tasks */ 
+    struct ds_WSDeque * global_deque;       /* Special deque used for global tasks */ 
     struct ds_JobPhase *phase;              /* Currently running phase, if any. */
 
     u32                 worker_count;
     u32                 a_running;
     u32                 steal_attempts;
 
-    u8                  pad1[64 - 4*sizeof(void *) - 3*sizeof(u32)];
+    u8                  pad1[64 - 5*sizeof(void *) - 3*sizeof(u32)];
 
 	semaphore 	        jobs_are_available;  
     u8                  pad2[64 - sizeof(semaphore)];
@@ -268,12 +294,15 @@ struct ds_Align(DS_CACHE_LINE) ds_JobScheduler
     u8                  pad4[64 - sizeof(u32)];
 
     semaphore           phase_completed;
+    u8                  pad5[64 - sizeof(semaphore)];
+
+    ds_Pool(ds_GlobalJob) global_job;       /* NOT_GROWABLE; added to and removed from by the master */
 };
 
 extern struct ds_JobScheduler *g_scheduler;
 
 /* Init Scheduler and setup threads inside ds_WorkerMain: worker 0 is the caller, workers 1 .. thread_count - 1 are cloned in order; returns once all have started. Called by ds_PlatformApiInit. */
-void 	ds_JobSchedulerInit(struct arena *mem_persistent, const u32 thread_count, const u64 stacksize, const u64 scratchsize, const u32 scratch_count, const u64 initial_deque_size);
+void 	ds_JobSchedulerInit(struct arena *mem_persistent, const u32 thread_count, const u64 stacksize, const u64 scratchsize, const u32 scratch_count, const u64 initial_deque_size, const u32 global_job_max_count);
 /* Destroy resources: stop and join the workers, free the deques */
 void 	ds_JobSchedulerShutdown(void);
 

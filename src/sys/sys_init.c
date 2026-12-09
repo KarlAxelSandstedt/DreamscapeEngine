@@ -58,7 +58,8 @@ void ds_PlatformApiInit(struct arena *mem, const u64 scratchsize, const u32 scra
 #endif
     const u64 stacksize = 64*1024;
     const u64 initial_deque_size = 4096;
-    ds_JobSchedulerInit(mem, thread_count, stacksize, scratchsize, scratch_count, initial_deque_size); 
+    const u32 global_job_max_count = 128;
+    ds_JobSchedulerInit(mem, thread_count, stacksize, scratchsize, scratch_count, initial_deque_size, global_job_max_count); 
 }
 
 void ds_PlatformApiShutdown(void)

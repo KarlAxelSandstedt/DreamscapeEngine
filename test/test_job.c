@@ -103,8 +103,8 @@ struct test_PerformanceParallel jobscheduler_parallel_test[] =
 };
 
 /*
- * ds_WSDeque on one thread: pops come back LIFO and steals FIFO, an empty deque gives DS_JOB_ID_EMPTY (pop) and
- * DS_JOB_ID_NULL (steal), unpublished ids are not stealable, and a deque of initial size 1 grows through many
+ * ds_WSDeque on one thread: pops come back LIFO and steals FIFO, an empty deque gives DS_JOB_ID_EMPTY (pop and
+ * steal), unpublished ids are not stealable, and a deque of initial size 1 grows through many
  * reallocations without losing or reordering ids.
  */
 static struct test_Output WSDequeSerialTest(struct test_Environment *env)
@@ -116,11 +116,11 @@ static struct test_Output WSDequeSerialTest(struct test_Environment *env)
     ds_WSDequeAlloc(deque, ds_ThreadSelfIndex(), 1);
 
     TEST_EQUAL(DS_JOB_ID_EMPTY, ds_WSDequeTryPopBottom(deque));
-    TEST_EQUAL(DS_JOB_ID_NULL, ds_WSDequeTrySteal(deque));
+    TEST_EQUAL(DS_JOB_ID_EMPTY, ds_WSDequeTrySteal(deque));
 
     /* pushed but not published: invisible to stealers */
     ds_WSDequePushBottom(deque, 7);
-    TEST_EQUAL(DS_JOB_ID_NULL, ds_WSDequeTrySteal(deque));
+    TEST_EQUAL(DS_JOB_ID_EMPTY, ds_WSDequeTrySteal(deque));
     ds_WSDequePublish(deque);
     TEST_EQUAL(7, ds_WSDequeTrySteal(deque));
 
@@ -130,7 +130,7 @@ static struct test_Output WSDequeSerialTest(struct test_Environment *env)
     for (u32 i = 0; i < n / 2; ++i) { TEST_EQUAL(i, ds_WSDequeTrySteal(deque)); }
     for (u32 i = n; i > n / 2; --i) { TEST_EQUAL(i - 1, ds_WSDequeTryPopBottom(deque)); }
     TEST_EQUAL(DS_JOB_ID_EMPTY, ds_WSDequeTryPopBottom(deque));
-    TEST_EQUAL(DS_JOB_ID_NULL, ds_WSDequeTrySteal(deque));
+    TEST_EQUAL(DS_JOB_ID_EMPTY, ds_WSDequeTrySteal(deque));
 
     /* interleaved, across the ring's end */
     u32 next_push = 0;
@@ -200,7 +200,7 @@ static void WSDequeParallelJob(void *args)
         while (AtomicLoadAcq32(&t->a_total) < WSDEQUE_PARALLEL_IDS)
         {
             const ds_JobId stolen = ds_WSDequeTrySteal(t->deque);
-            if (stolen != DS_JOB_ID_NULL) { WSDequeParallelTake(t, stolen); }
+            if (stolen != DS_JOB_ID_NULL && stolen != DS_JOB_ID_EMPTY) { WSDequeParallelTake(t, stolen); }
         }
     }
 
@@ -321,11 +321,149 @@ static struct test_Output JobPhaseTreeTest(struct test_Environment *env)
 	return output;
 }
 
+static void GlobalJobCount(void *arg)
+{
+    AtomicAddFetchRlx32((u32 *) arg, 1);
+}
+
+/*
+ * Global jobs: a full pool of them is pushed and waited for in an order that differs from the push order, so
+ * a wait runs the jobs queued before its own. Every job runs exactly once, a wait returns its job's argument
+ * and frees the job (the pool and the deque end empty), and a second pass does it again on the reused slots.
+ */
+static struct test_Output GlobalJobPushWaitTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    const u32 count = g_scheduler->global_job.length;
+    u32 *a_executed = ArenaPush(env->mem_1, count*sizeof(u32));
+    u32 *index = ArenaPush(env->mem_1, count*sizeof(u32));
+    TEST_TRUE(a_executed != NULL && index != NULL);
+    TEST_EQUAL(0, g_scheduler->global_job.count);
+
+    for (u32 pass = 0; pass < 2; ++pass)
+    {
+        memset(a_executed, 0, count*sizeof(u32));
+
+        u32 wrong_index = 0;
+        for (u32 i = 0; i < count; ++i)
+        {
+            index[i] = ds_MasterGlobalJobPush(GlobalJobCount, a_executed + i);
+            wrong_index += (index[i] >= count);
+        }
+        TEST_EQUAL(0, wrong_index);
+        TEST_EQUAL(count, g_scheduler->global_job.count);
+
+        /* a stride coprime to count visits every job once; the loop below it waits for any job left */
+        u32 waited = 0;
+        u32 wrong_arg = 0;
+        for (u32 i = 0; i < count; ++i)
+        {
+            const u32 k = (37*i + 5) % count;
+            if (index[k] != U32_MAX)
+            {
+                const void *arg = ds_MasterGlobalJobWaitAndDealloc(index[k]);
+                wrong_arg += (arg != a_executed + k);
+                index[k] = U32_MAX;
+                waited += 1;
+            }
+        }
+
+        for (u32 i = 0; i < count; ++i)
+        {
+            if (index[i] != U32_MAX)
+            {
+                const void *arg = ds_MasterGlobalJobWaitAndDealloc(index[i]);
+                wrong_arg += (arg != a_executed + i);
+                waited += 1;
+            }
+        }
+        TEST_EQUAL(count, waited);
+        TEST_EQUAL(0, wrong_arg);
+
+        u32 wrong = 0;
+        for (u32 i = 0; i < count; ++i)
+        {
+            wrong += (AtomicLoadRlx32(a_executed + i) != 1);
+        }
+        TEST_EQUAL(0, wrong);
+        TEST_EQUAL(0, g_scheduler->global_job.count);
+        TEST_TRUE(ds_WSDequeTryPopBottom(g_scheduler->global_deque) == DS_JOB_ID_EMPTY);
+    }
+
+	return output;
+}
+
+struct test_GlobalJobRecord
+{
+    u32     a_executed;     /* times the job ran */
+    u32     thread;         /* the thread that ran it */
+};
+
+static void GlobalJobRecord(void *arg)
+{
+    struct test_GlobalJobRecord *record = arg;
+    record->thread = ds_ThreadSelfIndex();
+    AtomicAddFetchRel32(&record->a_executed, 1);
+}
+
+/*
+ * Global jobs reach the workers: two jobs are pushed and the master does not wait until both have run, so a
+ * woken worker took each of them (within 5 s). The waits then free them. 2000 pairs. Skipped with one thread.
+ */
+static struct test_Output GlobalJobWorkerTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    if (g_scheduler->worker_count == 1)
+    {
+        return output;
+    }
+
+    u32 late = 0;
+    u32 wrong = 0;
+    u32 wrong_arg = 0;
+    u32 on_master = 0;
+    for (u32 pair = 0; pair < 2000 && late == 0; ++pair)
+    {
+        struct test_GlobalJobRecord record[2] = { 0 };
+        u32 index[2];
+        index[0] = ds_MasterGlobalJobPush(GlobalJobRecord, record + 0);
+        index[1] = ds_MasterGlobalJobPush(GlobalJobRecord, record + 1);
+
+        const u64 ns_end = ds_TimeNs() + (u64) 5*NSEC_PER_SEC;
+        u32 executed = 0;
+        while (executed < 2 && ds_TimeNs() < ns_end)
+        {
+            ds_CpuPause(8);
+            executed = AtomicLoadAcq32(&record[0].a_executed) + AtomicLoadAcq32(&record[1].a_executed);
+        }
+        late += (executed < 2);
+
+        for (u32 i = 0; i < 2; ++i)
+        {
+            const void *arg = ds_MasterGlobalJobWaitAndDealloc(index[i]);
+            wrong_arg += (arg != record + i);
+            wrong += (AtomicLoadAcq32(&record[i].a_executed) != 1);
+            on_master += (record[i].thread == 0);
+        }
+    }
+    TEST_EQUAL(0, late);
+    TEST_EQUAL(0, wrong);
+    TEST_EQUAL(0, wrong_arg);
+    TEST_EQUAL(0, on_master);
+    TEST_EQUAL(0, g_scheduler->global_job.count);
+
+	return output;
+}
+
 static struct test_Output (*jobscheduler_tests[])(struct test_Environment *) =
 {
     WSDequeSerialTest,
     WSDequeParallelTest,
     JobPhaseTreeTest,
+    GlobalJobPushWaitTest,
+    GlobalJobWorkerTest,
 };
 
 struct suite_Correctness storage_jobscheduler_correctness_suite =

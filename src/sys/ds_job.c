@@ -79,6 +79,7 @@ static void ds_JobSchedulerStaticAssert(void)
     ds_StaticAssert((u64) &((struct ds_JobScheduler *)0)->worker == 0, "");
     ds_StaticAssert((u64) &((struct ds_JobScheduler *)0)->deque < DS_CACHE_LINE, "");
     ds_StaticAssert((u64) &((struct ds_JobScheduler *)0)->seed_deque < DS_CACHE_LINE, "");
+    ds_StaticAssert((u64) &((struct ds_JobScheduler *)0)->global_deque < DS_CACHE_LINE, "");
     ds_StaticAssert((u64) &((struct ds_JobScheduler *)0)->phase < DS_CACHE_LINE, "");
     ds_StaticAssert((u64) &((struct ds_JobScheduler *)0)->worker_count < DS_CACHE_LINE, "");
     ds_StaticAssert((u64) &((struct ds_JobScheduler *)0)->a_running < DS_CACHE_LINE, "");
@@ -87,7 +88,8 @@ static void ds_JobSchedulerStaticAssert(void)
     ds_StaticAssert((u64) &((struct ds_JobScheduler *)0)->a_workers_waiting == 2*DS_CACHE_LINE, "");
     ds_StaticAssert((u64) &((struct ds_JobScheduler *)0)->a_seeds_remaining == 3*DS_CACHE_LINE, "");
     ds_StaticAssert((u64) &((struct ds_JobScheduler *)0)->phase_completed == 4*DS_CACHE_LINE, "");
-    ds_StaticAssert(sizeof(struct ds_JobScheduler) == 5*DS_CACHE_LINE, "Unexpected size of ds_JobScheduler");
+    ds_StaticAssert((u64) &((struct ds_JobScheduler *)0)->global_job == 5*DS_CACHE_LINE, "");
+    ds_StaticAssert(sizeof(struct ds_JobScheduler) == 6*DS_CACHE_LINE, "Unexpected size of ds_JobScheduler");
 }
 
 static void ds_ParallelForStaticAssert(void)
@@ -258,7 +260,7 @@ ds_JobId ds_WSDequeTryPopBottom(struct ds_WSDeque *deque)
 
 ds_JobId ds_WSDequeTrySteal(struct ds_WSDeque *deque)
 {
-    u32 id = DS_JOB_ID_NULL;
+    u32 id = DS_JOB_ID_EMPTY;
     u64 local_top = AtomicLoadRlx64(&deque->a_top);
     /*
      * The fence orders the load of a_top before the load of a_bottom against the owner's store-fence-load in
@@ -325,7 +327,7 @@ static void ds_TrySeedAndRunJobs(struct ds_Worker *w, const u32 thread)
     {
         if (AtomicCompareExchangeRlxRlx32(&g_scheduler->a_seeds_remaining, &local_seeds_remaining, local_seeds_remaining - 1))
         {
-            while ((job = ds_WSDequeTrySteal(g_scheduler->seed_deque)) == DS_JOB_ID_NULL);
+            while ((job = ds_WSDequeTrySteal(g_scheduler->seed_deque)) == DS_JOB_ID_NULL || job == DS_JOB_ID_EMPTY);
             ds_WorkerRunJob(job);
 
             while ((job = ds_WSDequeTryPopBottom(g_scheduler->deque + thread)) != DS_JOB_ID_EMPTY)
@@ -351,10 +353,24 @@ RUN_JOBS:
     for (u32 i = 0; i < g_scheduler->steal_attempts; ++i)
     {
         const u32 index = (u32) RngU64Range(0, g_scheduler->worker_count-1);
-        if (index != thread && (job = ds_WSDequeTrySteal(g_scheduler->deque + index)) != DS_JOB_ID_NULL)
+        if (index != thread && (job = ds_WSDequeTrySteal(g_scheduler->deque + index)) != DS_JOB_ID_NULL && job != DS_JOB_ID_EMPTY)
         {
             ds_WorkerRunJob(job);
             goto RUN_JOBS;
+        }
+    }
+}
+
+static void ds_WorkerRunGlobalJobs(void)
+{
+    ds_JobId index;
+    while ((index = ds_WSDequeTrySteal(g_scheduler->global_deque)) != DS_JOB_ID_EMPTY)
+    {
+        if (index != DS_JOB_ID_NULL)
+        {
+            struct ds_GlobalJob *global_job = g_scheduler->global_job.buf + index;
+            global_job->job(global_job->arg);
+            AtomicStoreRel32(&global_job->a_finished, 1);
         }
     }
 }
@@ -389,6 +405,7 @@ void ds_WorkerMain(ds_Thread *thr)
 		SemaphoreWait(&g_scheduler->jobs_are_available);
         AtomicFetchSubRlx32(&g_scheduler->a_workers_waiting, 1);
 
+        ds_WorkerRunGlobalJobs();
         ds_TrySeedAndRunJobs(g_scheduler->worker + index_self, index_self);
 	}
 
@@ -404,7 +421,63 @@ void ds_MasterRunAvailableJobs(void)
     ds_TrySeedAndRunJobs(g_scheduler->worker + 0, 0);
 }
 
-void ds_JobSchedulerInit(struct arena *mem_persistent, const u32 thread_count, const u64 stacksize, const u64 scratchsize, const u32 scratch_count, const u64 initial_deque_size)
+u32 ds_MasterGlobalJobPush(void (*job)(void *), void *arg)
+{
+    ds_Assert(ds_ThreadSelfIndex() == 0);
+
+    const struct slot slot = ds_PoolAdd(g_scheduler->global_job);
+    if (slot.index == POOL_NULL)
+    {
+        LogString(T_SYSTEM, S_FATAL, "The global job pool is full, exiting.");
+        FatalCleanupAndExit();
+    }
+
+    struct ds_GlobalJob *global_job = slot.address;
+    global_job->job = job;
+    global_job->arg = arg;
+    AtomicStoreRlx32(&global_job->a_finished, 0);
+
+    /* the publish releases the slot's fields to whoever takes its index */
+    ds_WSDequePushBottom(g_scheduler->global_deque, slot.index);
+    ds_WSDequePublish(g_scheduler->global_deque);
+    SemaphorePost(&g_scheduler->jobs_are_available);
+
+    return slot.index;
+}
+
+void *ds_MasterGlobalJobWaitAndDealloc(const u32 index)
+{
+    ds_Assert(ds_ThreadSelfIndex() == 0);
+    ds_Assert(index < g_scheduler->global_job.count_max);
+    ds_Assert(ds_PoolSlotAllocated(g_scheduler->global_job.buf + index));
+
+    const struct ds_GlobalJob *awaited = g_scheduler->global_job.buf + index;
+    while (!AtomicLoadAcq32(&awaited->a_finished))
+    {
+        const ds_JobId queued = ds_WSDequeTryPopBottom(g_scheduler->global_deque);
+        if (queued == DS_JOB_ID_EMPTY || queued == DS_JOB_ID_NULL)
+        {
+            break;
+        }
+
+        struct ds_GlobalJob *global_job = g_scheduler->global_job.buf + queued;
+        global_job->job(global_job->arg);
+        AtomicStoreRel32(&global_job->a_finished, 1);
+    }
+
+    /* only the master pushes: the deque stays empty, the job is running on a worker */
+    while (!AtomicLoadAcq32(&awaited->a_finished))
+    {
+        ds_CpuPause(8);
+    }
+
+    void *arg = awaited->arg;
+    ds_PoolRemove(g_scheduler->global_job, index);
+
+    return arg;
+}
+
+void ds_JobSchedulerInit(struct arena *mem_persistent, const u32 thread_count, const u64 stacksize, const u64 scratchsize, const u32 scratch_count, const u64 initial_deque_size, const u32 global_job_max_count)
 {
 	Log(T_SYSTEM, S_NOTE, "ds_JobScheduler worker count: %u", thread_count);
 
@@ -414,6 +487,7 @@ void ds_JobSchedulerInit(struct arena *mem_persistent, const u32 thread_count, c
 	g_scheduler->worker = ArenaPushAlignedZero(mem_persistent, thread_count*sizeof(struct ds_Worker), DS_CACHE_LINE);	
     g_scheduler->deque = ArenaPushAligned(mem_persistent, thread_count*sizeof(struct ds_WSDeque), DS_CACHE_LINE);
     g_scheduler->seed_deque = ArenaPushAligned(mem_persistent, sizeof(struct ds_WSDeque), DS_CACHE_LINE);
+    g_scheduler->global_deque = ArenaPushAligned(mem_persistent, sizeof(struct ds_WSDeque), DS_CACHE_LINE);
     g_scheduler->phase = NULL;
     g_scheduler->steal_attempts = (4*thread_count < 64)
                                     ? 4*thread_count
@@ -424,6 +498,8 @@ void ds_JobSchedulerInit(struct arena *mem_persistent, const u32 thread_count, c
 	SemaphoreInit(&g_scheduler->jobs_are_available, 0);
     SemaphoreInit(&g_scheduler->phase_completed, 0);
     ds_WSDequeAlloc(g_scheduler->seed_deque, 0, initial_deque_size);
+    ds_WSDequeAlloc(g_scheduler->global_deque, 0, global_job_max_count);
+    ds_PoolAlloc(mem_persistent, g_scheduler->global_job, global_job_max_count, NOT_GROWABLE);
 	for (u32 i = 0; i < thread_count; ++i)
 	{
         ds_WSDequeAlloc(g_scheduler->deque + i, i, initial_deque_size);
@@ -469,6 +545,8 @@ void ds_JobSchedulerShutdown(void)
 	    ds_WSDequeDealloc(g_scheduler->deque + i);
 	}
 	ds_WSDequeDealloc(g_scheduler->seed_deque);
+	ds_WSDequeDealloc(g_scheduler->global_deque);
+	ds_PoolDealloc(g_scheduler->global_job);
 
 	SemaphoreDestroy(&g_scheduler->jobs_are_available);
     SemaphoreDestroy(&g_scheduler->phase_completed);
