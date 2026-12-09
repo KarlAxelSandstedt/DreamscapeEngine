@@ -2315,6 +2315,62 @@ void led_LargeSetup(struct led *led)
     }
 }
 
+/* box pyramids on one flat floor (top at y = 0): every layer is one box shorter than the layer below and half a box in */
+void led_PyramidSetup(struct led *led)
+{
+    ds_CPoolFlush(led->joint_pool);
+
+    const u32 pyramid_layers = 80;
+    const u32 pyramid_count = 1;
+    const f32 pyramid_spacing = 10.0f;
+    const f32 layer_gap = 0.0f;
+    const f32 box_hw = 0.5f;
+    const f32 pyramid_height = (2.0f * box_hw + layer_gap) * (f32) pyramid_layers;
+    const f32 floor_hw_x = box_hw * (f32) pyramid_layers + pyramid_height;
+    const f32 floor_hw_z = 0.5f * pyramid_spacing * (f32) (pyramid_count + 1) + pyramid_height;
+    const f32 floor_z = -0.5f * pyramid_spacing * (f32) (pyramid_count + 1);
+    const v4 floor_color = V4(0.8f, 0.6f, 0.6f, 0.5f);
+    const v4 box_color = V4(254.0f/256.0f, 181.0f/256.0f, 82.0f/256.0f, 0.5f);
+
+    led_CollisionBoxAdd(led, Utf8Inline("c_floor"), V3(floor_hw_x, 0.5f, floor_hw_z));
+    led_CollisionBoxAdd(led, Utf8Inline("c_box"), V3(box_hw, box_hw, box_hw));
+
+    led_RigidBodyPrefabAdd(led, Utf8Inline("rb_floor"), 0);
+    led_RigidBodyPrefabAdd(led, Utf8Inline("rb_box"), 1);
+
+    led_RenderMeshAdd(led, Utf8Inline("rm_floor"), Utf8Inline("c_floor"));
+    led_RenderMeshAdd(led, Utf8Inline("rm_box"), Utf8Inline("c_box"));
+
+    led_ShapePrefabAdd(led, Utf8Inline("s_floor"), Utf8Inline("c_floor"), 1.0f, 0.0f, 0.8f);
+    led_ShapePrefabAdd(led, Utf8Inline("s_box"), Utf8Inline("c_box"), 1.0f, 0.0f, 1.0f);
+
+    led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_floor"), Utf8Inline("rm_floor"));
+    led_ShapePrefabAttachRenderMesh(led, Utf8Inline("s_box"), Utf8Inline("rm_box"));
+
+    ds_Transform transform = ds_TransformIdentity();
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_floor"), Utf8Inline("s_floor"), Utf8Inline("l_s_floor"), &transform);
+    led_RigidBodyPrefabAttachShape(led, Utf8Inline("rb_box"), Utf8Inline("s_box"), Utf8Inline("l_s_box"), &transform);
+
+    led_JointSceneNodeAdd(led, "floor", 0, V3(0.0f, -0.5f, floor_z), Utf8Inline("rb_floor"), floor_color);
+
+    /* a pyramid stands in the x-y plane; the pyramids follow each other along -z */
+    u32 n = 0;
+    for (u32 k = 0; k < pyramid_count; ++k)
+    {
+        const f32 z = -pyramid_spacing * (f32) (k + 1);
+        for (u32 i = 0; i < pyramid_layers; ++i)
+        {
+            const f32 y = box_hw + (2.0f * box_hw + layer_gap) * (f32) i;
+            for (u32 j = 0; j < pyramid_layers - i; ++j)
+            {
+                const f32 x = 2.0f * box_hw * (f32) j - box_hw * (f32) (pyramid_layers - i - 1);
+                led_JointSceneNodeAdd(led, "pyramid_box", n, V3(x, y, z), Utf8Inline("rb_box"), box_color);
+                n += 1;
+            }
+        }
+    }
+}
+
 void led_WallSmashSimulationSetup(struct led *led)
 {
 	struct ds_Window *sys_win = ds_WindowAddress(g_editor->window);
@@ -3451,7 +3507,8 @@ void led_Core(struct led *led)
 		//led_DungeonSetup(led);
 		//led_KinematicSetup(led);
 		//led_SensorSetup(led);
-		led_LargeSetup(led);
+		//led_LargeSetup(led);
+		led_PyramidSetup(led);
 		//led_JointSetup(led);
 		//led_MeshSetup(led);
 		//led_WallSmashSimulationSetup(led);

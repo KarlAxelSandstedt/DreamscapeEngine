@@ -206,15 +206,15 @@ and executed. The global jobs are allocated, setup and deallocated by the master
 struct ds_GlobalJob
 {
     u32     pool_flags;
-    void    (*job)(void *arg);
-    void *  arg;
+    void    (*job)(void *args);
+    void *  args;
     u32     a_finished;         /* Last op by job executor is releasing a_finished = 1 */
 };
 
 DEFINE_POOL(ds_GlobalJob);
 
 /* Push global job and return its index */
-u32     ds_MasterGlobalJobPush(void (*job)(void *), void *arg);
+u32     ds_MasterGlobalJobPush(void (*job)(void *), void *args);
 /* Wait on global job finishing, then dealloc. While waiting, run any exisiting global jobs. */
 void *  ds_MasterGlobalJobWaitAndDealloc(const u32 index);
 

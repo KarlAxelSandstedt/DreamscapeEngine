@@ -2265,6 +2265,7 @@ struct ds_Dynamics
     struct ds_BitSet                sensor_shape_pair_usage_set; /* Shape pairs in use */
     struct BVH                      bvh[3];                 /* [motion]: the bvh of the static, dynamic and kinematic shapes */
     struct BVHWalk                  dbvh_walk;              /* bvh[DS_MOTION_DYNAMIC]: where its subtree rebuilds go on */
+    u32                             dbvh_top_rebuild_job;   /* bvh[DS_MOTION_DYNAMIC]: the global job rebuilding its top; U32_MAX: none */
     u32                             static_bvh_dirty;       /* a static shape was added or removed since bvh[DS_MOTION_STATIC]'s last rebuild */
     u32                             kinematic_bvh_dirty;    /* a kinematic shape was added, removed or re-inserted since bvh[DS_MOTION_KINEMATIC]'s last rebuild */
 

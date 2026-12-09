@@ -369,7 +369,11 @@ static void ds_WorkerRunGlobalJobs(void)
         if (index != DS_JOB_ID_NULL)
         {
             struct ds_GlobalJob *global_job = g_scheduler->global_job.buf + index;
-            global_job->job(global_job->arg);
+            ProfZoneNamed("GlobalJob");
+            {
+                global_job->job(global_job->args);
+            }
+            ProfZoneEnd;
             AtomicStoreRel32(&global_job->a_finished, 1);
         }
     }
@@ -421,7 +425,7 @@ void ds_MasterRunAvailableJobs(void)
     ds_TrySeedAndRunJobs(g_scheduler->worker + 0, 0);
 }
 
-u32 ds_MasterGlobalJobPush(void (*job)(void *), void *arg)
+u32 ds_MasterGlobalJobPush(void (*job)(void *), void *args)
 {
     ds_Assert(ds_ThreadSelfIndex() == 0);
 
@@ -434,7 +438,7 @@ u32 ds_MasterGlobalJobPush(void (*job)(void *), void *arg)
 
     struct ds_GlobalJob *global_job = slot.address;
     global_job->job = job;
-    global_job->arg = arg;
+    global_job->args = args;
     AtomicStoreRlx32(&global_job->a_finished, 0);
 
     /* the publish releases the slot's fields to whoever takes its index */
@@ -448,6 +452,8 @@ u32 ds_MasterGlobalJobPush(void (*job)(void *), void *arg)
 void *ds_MasterGlobalJobWaitAndDealloc(const u32 index)
 {
     ds_Assert(ds_ThreadSelfIndex() == 0);
+    ds_Assert(index != U32_MAX);
+
     ds_Assert(index < g_scheduler->global_job.count_max);
     ds_Assert(ds_PoolSlotAllocated(g_scheduler->global_job.buf + index));
 
@@ -461,7 +467,11 @@ void *ds_MasterGlobalJobWaitAndDealloc(const u32 index)
         }
 
         struct ds_GlobalJob *global_job = g_scheduler->global_job.buf + queued;
-        global_job->job(global_job->arg);
+        ProfZoneNamed("GlobalJob");
+        {
+            global_job->job(global_job->args);
+        }
+        ProfZoneEnd;
         AtomicStoreRel32(&global_job->a_finished, 1);
     }
 
@@ -471,10 +481,10 @@ void *ds_MasterGlobalJobWaitAndDealloc(const u32 index)
         ds_CpuPause(8);
     }
 
-    void *arg = awaited->arg;
+    void *args = awaited->args;
     ds_PoolRemove(g_scheduler->global_job, index);
 
-    return arg;
+    return args;
 }
 
 void ds_JobSchedulerInit(struct arena *mem_persistent, const u32 thread_count, const u64 stacksize, const u64 scratchsize, const u32 scratch_count, const u64 initial_deque_size, const u32 global_job_max_count)

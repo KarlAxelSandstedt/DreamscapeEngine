@@ -1968,6 +1968,7 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
         .timestep = (f32) ns_tick / NSEC_PER_SEC,
 		.external = external,
 		.island_to_split = ds_IslandIdNull(),
+		.dbvh_top_rebuild_job = U32_MAX,
 	};
 	DLLFlush(pipeline->event_list);
     ds_DynamicsRuntimeAlloc(mem, &pipeline->runtime);

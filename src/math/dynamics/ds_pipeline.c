@@ -258,6 +258,7 @@ struct ds_Dynamics ds_DynamicsAlloc(const struct ds_DynamicsConfig *config, cons
     pipeline.bvh[DS_MOTION_STATIC] = DBVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
     pipeline.bvh[DS_MOTION_KINEMATIC] = DBVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
     pipeline.dbvh_walk = (struct BVHWalk) { .next = BVH_UP };
+    pipeline.dbvh_top_rebuild_job = U32_MAX;
     pipeline.static_bvh_dirty = 0;
     pipeline.kinematic_bvh_dirty = 0;
     pipeline.shape_dirty_set = ds_BitSetAlloc(NULL, initial_size, 0, GROWABLE);
@@ -410,6 +411,7 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
     DBVHFlush(&pipeline->bvh[DS_MOTION_STATIC]);
     DBVHFlush(&pipeline->bvh[DS_MOTION_KINEMATIC]);
     pipeline->dbvh_walk = (struct BVHWalk) { .next = BVH_UP };
+    pipeline->dbvh_top_rebuild_job = U32_MAX;
     pipeline->static_bvh_dirty = 0;
     pipeline->kinematic_bvh_dirty = 0;
 	ds_PoolFlush(pipeline->shape_pool);
@@ -688,6 +690,19 @@ u32 ds_NarrowJobPhaseDispatch(const ds_JobId job)
     return U32_MAX;
 }
 
+struct ds_TopRebuildArgs
+{
+    struct BVH *bvh;
+    u32         subtree_limit;
+};
+
+void ds_TopRebuildJob(void *void_args)
+{
+    struct ds_TopRebuildArgs *args = void_args;
+    struct ds_DynamicsWorker *worker = g_dynamics_worker + ds_ThreadSelfIndex();
+    DBVHTopRebuild(worker->frame, args->bvh, args->subtree_limit);
+}
+
 static void CollisionDetection(struct ds_Dynamics *pipeline)
 {
     /*
@@ -756,6 +771,15 @@ static void CollisionDetection(struct ds_Dynamics *pipeline)
 
         pipeline->runtime.profile->ns_broadphase_end = ds_TimeNs();
         ProfZoneEnd;
+    }
+
+    /* the dynamic tree's walk is back at the root: this tick rebuilds its top */
+    if (pipeline->dbvh_walk.depth == 0 && pipeline->dbvh_walk.next == BVH_UP)
+    {
+        struct ds_TopRebuildArgs *args = ArenaPush(pipeline->runtime.mem_tick, sizeof(struct ds_TopRebuildArgs));
+        args->bvh = pipeline->bvh + DS_MOTION_DYNAMIC;
+        args->subtree_limit = g_config->dynamics_top_rebuild_limit;
+        pipeline->dbvh_top_rebuild_job = ds_MasterGlobalJobPush(ds_TopRebuildJob, args);
     }
 
     {
@@ -1381,6 +1405,13 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         }
 
         pipeline->runtime.profile->ns_rebuildphase_start = ds_TimeNs();
+
+        if (pipeline->dbvh_top_rebuild_job != U32_MAX)
+        {
+            ds_MasterGlobalJobWaitAndDealloc(pipeline->dbvh_top_rebuild_job);
+            pipeline->dbvh_top_rebuild_job = U32_MAX;
+        }
+
         {
             ProfZoneNamed("BVH Reinsert");
             for (u32 ri = 0; ri < pf->range_count; ++ri)
@@ -1405,7 +1436,6 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         struct BVH *dbvh = pipeline->bvh + DS_MOTION_DYNAMIC;
         if (pipeline->dbvh_walk.depth == 0 && pipeline->dbvh_walk.next == BVH_UP)
         {
-            DBVHTopRebuild(pipeline->runtime.mem_tick, dbvh, g_config->dynamics_top_rebuild_limit);
             pipeline->dbvh_walk = (struct BVHWalk) { 0 };
         }
         else
