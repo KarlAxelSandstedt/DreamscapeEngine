@@ -131,7 +131,7 @@ end:
 	return mesh;
 }
 
-/* the tree's boxes as lines: a box per used slot, so every leaf and every node but the root; NULL for an empty tree */
+/* the tree's boxes as lines: the root's box and a box per used slot, so every leaf and every node; NULL for an empty tree */
 static struct r_Mesh *BVHMesh(struct arena *mem, const struct BVH *bvh, const v3f64 position, const q rotation, const v3f64 origin, const v4 color)
 {
 	if (bvh->leaf.count == 0)
@@ -141,9 +141,9 @@ static struct r_Mesh *BVHMesh(struct arena *mem, const struct BVH *bvh, const v3
 
 	const m3 rot = M3QUnit(rotation);
 
-	/* a node other than the root holds two children or more: at most 2*leaf.count boxes */
+	/* a node other than the root holds two children or more: at most 2*leaf.count boxes, and the root's */
 	ArenaPushRecord(mem);
-	const u32 vertex_max = 3*8*2*bvh->leaf.count;
+	const u32 vertex_max = 3*8*(2*bvh->leaf.count + 1);
 	struct r_Mesh *mesh = ArenaPush(mem, sizeof(struct r_Mesh));
 	u8 *vertex_data = ArenaPush(mem, vertex_max * L_COLOR_STRIDE);
 	if (!mesh || !vertex_data) 
@@ -163,6 +163,14 @@ static struct r_Mesh *BVHMesh(struct arena *mem, const struct BVH *bvh, const v3
 
 	const struct BVHNode *nodes = bvh->node.buf;
 	u64 mem_left = vertex_max*L_COLOR_STRIDE;
+
+	const struct aabb root_box = AABBWideUnion(&nodes[BVH_ROOT].box);
+	const u64 root_bytes_written = AabbTransformPushLinesBuffered(vertex_data, mem_left, &root_box, rot, color);
+	ds_Assert(root_bytes_written == 24*L_COLOR_STRIDE);
+	vertex_data += root_bytes_written;
+	mem_left -= root_bytes_written;
+	mesh->vertex_count += 24;
+
 	u32 at = BVH_ROOT;
 	u32 slot = 0;
 	for (;;)

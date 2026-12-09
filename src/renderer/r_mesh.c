@@ -464,8 +464,8 @@ struct r_Mesh *r_MeshShapeBvh(struct c_Shape *shape)
 		return NULL;
 	}
 
-	/* a box per used slot; a node other than the root holds two children or more: at most 2*leaf.count boxes */
-	const u32 box_max = 2*bvh->leaf.count;
+	/* the root's box and a box per used slot; a node other than the root holds two children or more: at most 2*leaf.count + 1 boxes */
+	const u32 box_max = 2*bvh->leaf.count + 1;
 
 	/* one block: the mesh, 8 corners per box (position, zero normal), 12 edges per box as index pairs */
 	const u64 vertex_bytes = (u64) box_max * 8 * L_PROXY3D_STRIDE;
@@ -489,6 +489,30 @@ struct r_Mesh *r_MeshShapeBvh(struct c_Shape *shape)
 	u8 *vertex = mesh->vertex_data;
 	u32 *index = mesh->index_data;
 	u32 base = 0;
+
+	const struct aabb root_box = AABBWideUnion(&nodes[BVH_ROOT].box);
+	for (u32 c = 0; c < 8; ++c)
+	{
+		const v3 corner = V3((c & 1) ? root_box.max.x : root_box.min.x,
+		                     (c & 2) ? root_box.max.y : root_box.min.y,
+		                     (c & 4) ? root_box.max.z : root_box.min.z);
+		memcpy(vertex + L_PROXY3D_POSITION_OFFSET, &corner, sizeof(v3));
+		memcpy(vertex + L_PROXY3D_NORMAL_OFFSET, &zero, sizeof(v3));
+		vertex += L_PROXY3D_STRIDE;
+	}
+	for (u32 c = 0; c < 8; ++c)
+	{
+		for (u32 bit = 1; bit < 8; bit <<= 1)
+		{
+			if (!(c & bit))
+			{
+				*index++ = base + c;
+				*index++ = base + (c | bit);
+			}
+		}
+	}
+	base += 8;
+
 	u32 at = BVH_ROOT;
 	u32 slot = 0;
 	for (;;)
