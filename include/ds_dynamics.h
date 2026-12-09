@@ -287,6 +287,7 @@ transform, ds_Body must also store its center of mass:
 #define DS_SENSOR_EMIT_SHAPE_OVERLAP    ((u32) 1 << 5)
 #define DS_SENSOR_EMIT_BODY_OVERLAP     ((u32) 1 << 6)
 
+/* category bit: sensors do not detect the shape */
 #define DS_CATEGORY_SENSOR_UNDETECTABLE ((u32) 1 << 4)
 
 #define ds_ShapeMotion(b)	    ((b)->pool_flags & DS_MOTION_MASK)
@@ -304,7 +305,7 @@ struct ds_Shape
 
     ds_ShapeId      id;                 /* Generational identifier                          */
 	u32 			body;		        /* ds_Body owner of node 			                */
-	u32			    proxy;		        /* BVH index 					                    */
+	u32			    proxy;		        /* BVH index, U32_MAX if sensor 	                */
     struct DLL   contact_list;       /* list of the shape's contacts                     */
 
 	enum c_ShapeType cshape_type;	    /* collisionShape type 				                */
@@ -364,18 +365,17 @@ struct ds_ShapePrefabInstance
     utf8                id;         /* local identifier within a body    */
     u32                 shape_prefab;
 	ds_Transform	    t_local;	/* local body frame transform        */
-    u32                 category;
-    u32                 filter;
-    i32                 group;
+    u32                 category;   /* see BVHQuery                      */
+    u32                 filter;     /* see BVHQuery                      */
+    i32                 group;      /* see BVHQuery                      */
 };
 DEFINE_POOL(ds_ShapePrefabInstance);
 
-/* 
- * Allocates a shape according to the values set in Prefab and with given local body frame transform. On success, 
- * an identifier to the shape is returned. On failure (a missing body, or a dynamic body with a density that is
- * not finite and positive), the null id is returned. A dynamic shape wakes its body; a static shape wakes the
- * dynamic bodies whose proxies overlap its proxy and adds their contacts. A DS_SHAPE_SENSOR shape has no mass (its
- * density is not read), gets no contacts and wakes nobody.
+/*
+ * Add a shape of prefab to body; return its id, or the null id for a missing body or a dynamic body with a
+ * density that is not finite and positive. A dynamic shape wakes its body, a static shape the dynamic bodies
+ * it overlaps. category (no DS_CONCAVE), filter, group: see BVHQuery; a sensor uses only filter, has no mass
+ * and wakes nobody.
  */
 ds_ShapeId  ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab *prefab, const ds_Transform *t, const ds_BodyId body, const u32 category, const u32 filter, const i32 group, const u64 external_id);
 /* 
@@ -492,8 +492,8 @@ struct ds_Sensor
     u32             pool_flags;
 
     u32             shape;
-    struct aabb     bbox;
-    u32             filter;
+    struct aabb     bbox;           /* shape's world bounding box   */
+    u32             filter;         /* see BVHQuery                 */
 
     struct DLL      body_pair_list;
     struct DLL      shape_pair_list;
@@ -2312,9 +2312,8 @@ u64             ds_DynamicsHash(const struct ds_Dynamics *pipeline);
 /* Validate and ds_Assert internal state of physics pipeline */
 void			ds_DynamicsValidate(const struct ds_Dynamics *pipeline);
 /*
- * Return (shape index, t) of the first surface hit over the shapes whose flags share no bit with filter
- * (see ds_ShapeRayCastParameter), or (U32_MAX, F32_INFINITY) on no hit or if |ray->dir|^2 == 0. The ray
- * is in world space.
+ * Return (shape index, t) of the ray's first hit among shapes whose category shares no bit with filter,
+ * or (U32_MAX, F32_INFINITY) on no hit or a zero direction.
  */
 u32f32 			ds_DynamicsRayCastParameter(const struct ds_Dynamics *pipeline, const struct rayWorld *ray, const u32 filter);
 /*

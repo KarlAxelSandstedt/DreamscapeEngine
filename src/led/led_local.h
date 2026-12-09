@@ -151,7 +151,8 @@ void        led_RigidBodyPrefabRemove(struct led *led, const utf8 id);
 /* Return prefab with the given id if it exist; otherwise return (STUB_ADDRESS, STUB_INDEX).  */
 struct slot led_RigidBodyPrefabLookup(struct led *led, const utf8 id);
 /* Create and attach a shape prefab instance to the given body prefab if the body and shape exist; 
- * otherwise no-op. The body's local instance of the shape can be identified by local_id.  */
+ * otherwise no-op. The body's local instance of the shape can be identified by local_shape_id, and
+ * the shape is added with the given category, filter and group.  */
 void        led_RigidBodyPrefabAttachShape(struct led *led, const utf8 rb_id, const utf8 shape_id, const utf8 local_shape_id, const ds_Transform *t_local, const u32 category, const u32 filter, const i32 group);
 /* Detach any shape prefab instace of the given body with local identifier local_id. On failure 
  * to lookup body or the local instance, the call results in a no-op. */

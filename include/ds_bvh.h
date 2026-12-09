@@ -53,9 +53,9 @@ struct BVHLeaf
      */
     u32         pool_flags;
     struct aabb bbox;
-    u32         parent;     /* Internal dbvh node parent                        */
-    u32         category;   /* Categories leaf is part of and may filtered by   */
-    u32         filter;
+    u32         parent;     /* Internal dbvh node parent    */
+    u32         category;   /* See BVHQuery                 */
+    u32         filter;     /* See BVHQuery                 */
 
     /* Group leaf is part of.   
      *   0 => ignored
@@ -135,10 +135,11 @@ f32                 BVHCostRelativeBaseline(struct arena *tmp, const struct BVH 
 /*
  * Return filtered shapes overlapping the provided bounding box.
  *
- * filter: Leaf with (category & filter) != 0 is not reported.
- *  group: Override filter where leaf.group == group and group != 0:
- *          > 0 leaf is reported, no matter its category
- *          < 0 leaf is NOT reported, no matter its category
+ * category: Leaf with (leaf.filter & category) != 0 is not reported.
+ *   filter: Leaf with (leaf.category & filter) != 0 is not reported.
+ *    group: Override category and filter where leaf.group == group and group != 0:
+ *            > 0 leaf is reported, no matter its category and filter
+ *            < 0 leaf is NOT reported, no matter its category and filter
  */  
 ds_Array(u32)       BVHQuery(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 category, const u32 filter, const i32 group);
 
@@ -149,7 +150,7 @@ struct BVH          DBVHAlloc(struct arena *mem, const u32 initial_length, const
 u64                 DBVHAllocMemoryRequirement(const u32 initial_length, const u32 node_length, const u32 thread_count);
 /* Flush/Reset the hierarchy  */
 void                DBVHFlush(struct BVH *bvh);
-/* Insert a leaf for (body, shape) with given bounding box, category and group.  */
+/* Insert a leaf for (body, shape) with given bounding box, category, filter and group.  */
 u32                 DBVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const struct aabb *bbox, const u32 category, const u32 filter, const i32 group);
 /* Remove the provided leaf. */
 void                DBVHRemove(struct BVH *bvh, const u32 leaf);
@@ -158,7 +159,7 @@ void                DBVHReinsertGreedy(struct BVH *bvh, const u32 leaf, const st
 /*
  * Broadphase BVHQuery except for additional filtering on body index: If an overlapping pair's
  * two shapes are both dirty, we only wish to report such pairs once, and we do so by only
- * reporting overlap if other.body < leaf.body.
+ * reporting overlap if other.body > leaf.body.
  */
 ds_Array(u32)       DBVHQueryOnGreaterBody(struct arena *mem, const struct BVH *bvh, const struct BVHLeaf *leaf, const struct ds_BitSet *dirty);
 /* Rebuild provided subtree from its leaves */
