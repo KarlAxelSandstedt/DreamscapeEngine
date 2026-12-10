@@ -5136,6 +5136,351 @@ static struct test_Output DynamicsSensorMeshTest(struct test_Environment *env)
 	return output;
 }
 
+#define SENSOR_CCD_TEST_LANES   7
+#define SENSOR_CCD_TEST_TICKS   8
+#define SENSOR_CCD_TEST_ROW     40
+
+/*
+ * Sensors and continuous collision, one run with it and one without (the control). Lanes 10 m apart in z, no
+ * gravity, every sensor with both event flags. In each lane a dynamic box (half width 0.25) starts at x = -3 (lane
+ * 4: -6) and moves along x at 120 m/s: 2 m per tick, fast every tick. A thin static sensor gate (half x 0.05) stands
+ * at x = 0; in the box's crossing tick (2) neither its start pose (x = -1) nor its end pose (x = 1) overlaps it.
+ *   lane 0: the box crosses the gate;
+ *   lane 1: a static wall (half x 0.05) at x = -0.5 stops it in front of the gate;
+ *   lane 2: the box's category has DS_CATEGORY_SENSOR_UNDETECTABLE;
+ *   lane 3: the gate's filter ignores the box's category;
+ *   lane 4: a thick static sensor (half x 3) instead of the gate, with an undetectable static wall inside at
+ *           x = 1.5; the box enters in tick 2 and stops at the wall, inside;
+ *   lane 5: the gate is a flat mesh (4 x 4 m), its body turned so that the mesh stands in the x = 0 plane;
+ *   lane 6: the box is joined to the gate's body by a slack distance joint.
+ * Checked with continuous collision: lanes 0, 5 and 6 get BODY_BEGIN, SHAPE_BEGIN, SHAPE_END and BODY_END, in that
+ * order, all in tick 2, and keep no pair; lanes 1 to 3 get no event and keep no pair; lane 4 gets BODY_BEGIN and
+ * SHAPE_BEGIN in tick 2 only and keeps its one pair. Without it no lane but 4 gets an event.
+ */
+static u32 SensorCCDTestRun(const u32 continuous)
+{
+    struct arena mem = ArenaAlloc(NULL, 32*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    pipeline.config_pending.solver.enable_continuous = continuous;
+    pipeline.config_pending.solver.gravity = V3Zero();
+    ds_DynamicsConfigUpdatePending(&pipeline);
+    u32 success = 1;
+
+    struct c_Shape gate_src = { .type = C_SHAPE_CONVEX_HULL };
+    gate_src.hull = DcelBox(&mem, V3(0.05f, 2.0f, 2.0f));
+    struct c_Shape thick_src = { .type = C_SHAPE_CONVEX_HULL };
+    thick_src.hull = DcelBox(&mem, V3(3.0f, 2.0f, 2.0f));
+    struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL };
+    box_src.hull = DcelBox(&mem, V3(0.25f, 0.25f, 0.25f));
+    const struct c_Shape mesh_src = SensorMeshTestGrid(&mem, 2, 2.0f);
+    const u32 gate_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sensor_ccd_gate"), &gate_src).index;
+    const u32 thick_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sensor_ccd_thick"), &thick_src).index;
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sensor_ccd_box"), &box_src).index;
+    const u32 mesh_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sensor_ccd_mesh"), &mesh_src).index;
+
+    const u32 both = DS_SHAPE_SENSOR | DS_SENSOR_EMIT_SHAPE_OVERLAP | DS_SENSOR_EMIT_BODY_OVERLAP;
+    const struct ds_ShapePrefab gate_prefab =
+    {
+        .cshape = gate_cshape,
+        .density = 1.0f,
+        .friction = 0.8f,
+        .pool_flags = both,
+    };
+    const struct ds_ShapePrefab thick_prefab =
+    {
+        .cshape = thick_cshape,
+        .density = 1.0f,
+        .friction = 0.8f,
+        .pool_flags = both,
+    };
+    const struct ds_ShapePrefab mesh_prefab =
+    {
+        .cshape = mesh_cshape,
+        .density = 1.0f,
+        .friction = 0.8f,
+        .pool_flags = both,
+    };
+    const struct ds_ShapePrefab wall_prefab =
+    {
+        .cshape = gate_cshape,
+        .density = 1.0f,
+        .friction = 0.8f,
+    };
+    const struct ds_ShapePrefab box_prefab =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .friction = 0.8f,
+    };
+
+    const ds_Transform t_identity = ds_TransformIdentity();
+    const struct ds_BodyPrefab static_prefab = { .motion = DS_MOTION_STATIC };
+    const ds_Transform beside = { .rotation = QIdentity(), .position = V3(0.0f, 0.0f, 5.0f) };
+    const u32 ignored = (u32) 1 << 8;
+
+    /* external ids of lane k: gate body 100 + k, sensor 200 + k, wall body 300 + k, wall 400 + k, box body 1000 + k, box 1100 + k */
+    ds_ShapeId sensor[SENSOR_CCD_TEST_LANES];
+    ds_BodyId box_body[SENSOR_CCD_TEST_LANES];
+    ds_ShapeId box[SENSOR_CCD_TEST_LANES];
+    for (u32 k = 0; k < SENSOR_CCD_TEST_LANES; ++k)
+    {
+        const f32 z = 10.0f*(f32) k;
+        ds_TransformWorld t_gate =
+        {
+            .rotation = QIdentity(),
+            .position = V3F64Add(dynamics_test_origin[0], V3Promote(V3(0.0f, 0.0f, z))),
+        };
+        if (k == 5)
+        {
+            t_gate.rotation = QUnitAxisAngle(V3(0.0f, 0.0f, 1.0f), 0.5f*F32_PI);
+        }
+
+        const ds_BodyId gate_body = ds_BodyAdd(&pipeline, &static_prefab, &t_gate, 100 + k);
+        if (k == 4)
+        {
+            sensor[k] = ds_ShapeAdd(&pipeline, &thick_prefab, &t_identity, gate_body, 0, 0, 0, 200 + k);
+            const ds_BodyId wall_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(1.5f, 0.0f, z), 300 + k);
+            ds_ShapeAdd(&pipeline, &wall_prefab, &t_identity, wall_body, DS_CATEGORY_SENSOR_UNDETECTABLE, 0, 0, 400 + k);
+        }
+        else if (k == 5)
+        {
+            sensor[k] = ds_ShapeAdd(&pipeline, &mesh_prefab, &t_identity, gate_body, 0, 0, 0, 200 + k);
+        }
+        else
+        {
+            const u32 filter = (k == 3) ? ignored : 0;
+            sensor[k] = ds_ShapeAdd(&pipeline, &gate_prefab, &t_identity, gate_body, 0, filter, 0, 200 + k);
+        }
+
+        if (k == 1)
+        {
+            const ds_BodyId wall_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(-0.5f, 0.0f, z), 300 + k);
+            ds_ShapeAdd(&pipeline, &wall_prefab, &t_identity, wall_body, 0, 0, 0, 400 + k);
+        }
+
+        u32 category = 0;
+        if (k == 2)
+        {
+            category = DS_CATEGORY_SENSOR_UNDETECTABLE;
+        }
+        else if (k == 3)
+        {
+            category = ignored;
+        }
+
+        const f32 x = (k == 4) ? -6.0f : -3.0f;
+        box_body[k] = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(x, 0.0f, z), 1000 + k);
+        box[k] = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, box_body[k], category, 0, 0, 1100 + k);
+        ds_BodyVelocitySet(&pipeline, box_body[k], V3(120.0f, 0.0f, 0.0f), V3Zero());
+
+        if (k == 6)
+        {
+            struct ds_DistanceJointPrefab joint_prefab;
+            ds_DistanceJointPrefabRange(&joint_prefab, Intv(1.0f, 1000.0f), ds_BreakageOptionNone());
+            ds_DistanceJointAdd(&pipeline, &joint_prefab, box_body[k], &t_identity, gate_body, &beside, 500 + k);
+        }
+    }
+
+    struct sensor_TestLog *log = ArenaPushZero(&mem, sizeof(struct sensor_TestLog));
+    while (pipeline.frames_completed < SENSOR_CCD_TEST_TICKS)
+    {
+        SensorEventTestTick(log, &pipeline);
+    }
+
+    const u32 bb = PHYSICS_EVENT_SENSOR_BODY_BEGIN;
+    const u32 be = PHYSICS_EVENT_SENSOR_BODY_END;
+    const u32 sb = PHYSICS_EVENT_SENSOR_SHAPE_BEGIN;
+    const u32 se = PHYSICS_EVENT_SENSOR_SHAPE_END;
+    const u64 ns_now = pipeline.frames_completed*pipeline.ns_tick;
+    for (u32 k = 0; k < SENSOR_CCD_TEST_LANES; ++k)
+    {
+        if (!continuous && k == 4)
+        {
+            continue;
+        }
+
+        const u32 crossed = (k == 0 || k == 5 || k == 6);
+        struct sensor_TestExpect x = { .sensor = sensor[k].val, .sensor_external = 200 + k };
+        if (continuous && (crossed || k == 4))
+        {
+            SensorEventTestExpect(&x, bb, 2, box_body[k].val, 1000 + k);
+            SensorEventTestExpect(&x, sb, 2, box[k].val, 1100 + k);
+        }
+
+        if (continuous && crossed)
+        {
+            SensorEventTestExpect(&x, se, 2, box[k].val, 1100 + k);
+            SensorEventTestExpect(&x, be, 2, box_body[k].val, 1000 + k);
+        }
+
+        if (!SensorEventTestMatch(log, &x))
+        {
+            fprintf(stdout, "    continuous %u, lane %u: %u events expected, got\n", continuous, k, x.count);
+            SensorEventTestPrint(log, 200 + k);
+            success = 0;
+        }
+
+        if (!continuous)
+        {
+            continue;
+        }
+
+        ArenaPushRecord(&mem);
+        const ds_Array(ds_SensorData) shapes = ds_SensorFetchShapeData(&mem, &pipeline, sensor[k], ns_now);
+        const u32 kept = (k == 4) ? 1 : 0;
+        if (shapes.length != kept || (kept && shapes.buf[0].external_id != 1100 + k))
+        {
+            fprintf(stdout, "    lane %u: %u pairs kept, %u expected\n", k, shapes.length, kept);
+            success = 0;
+        }
+        ArenaPopRecord(&mem);
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/*
+ * The order of the continuous stage's sensor pairs: SENSOR_CCD_TEST_ROW dynamic boxes (half width 0.25), 1 m apart
+ * in z, cross one wide static sensor gate (half x 0.05, both event flags) in tick 2 at 120 m/s along x, no gravity
+ * (SensorCCDTestRun's lane 0). The boxes are the only active bodies, so they fill the body-update ranges (32 bodies
+ * each) in the order they were added. Checked: no event in tick 1; in tick 2 exactly, box by box, BODY_BEGIN then
+ * SHAPE_BEGIN, then, box by box, SHAPE_END then BODY_END.
+ */
+static u32 SensorCCDTestOrderRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 32*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    pipeline.config_pending.solver.enable_continuous = 1;
+    pipeline.config_pending.solver.gravity = V3Zero();
+    ds_DynamicsConfigUpdatePending(&pipeline);
+    u32 success = 1;
+
+    struct c_Shape gate_src = { .type = C_SHAPE_CONVEX_HULL };
+    gate_src.hull = DcelBox(&mem, V3(0.05f, 2.0f, 25.0f));
+    struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL };
+    box_src.hull = DcelBox(&mem, V3(0.25f, 0.25f, 0.25f));
+    const u32 gate_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sensor_ccd_row_gate"), &gate_src).index;
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sensor_ccd_row_box"), &box_src).index;
+    const struct ds_ShapePrefab gate_prefab =
+    {
+        .cshape = gate_cshape,
+        .density = 1.0f,
+        .friction = 0.8f,
+        .pool_flags = DS_SHAPE_SENSOR | DS_SENSOR_EMIT_SHAPE_OVERLAP | DS_SENSOR_EMIT_BODY_OVERLAP,
+    };
+    const struct ds_ShapePrefab box_prefab =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .friction = 0.8f,
+    };
+    const ds_Transform t_identity = ds_TransformIdentity();
+
+    const ds_BodyId gate_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3Zero(), 100);
+    const ds_ShapeId gate = ds_ShapeAdd(&pipeline, &gate_prefab, &t_identity, gate_body, 0, 0, 0, 200);
+    ds_BodyId box_body[SENSOR_CCD_TEST_ROW];
+    ds_ShapeId box[SENSOR_CCD_TEST_ROW];
+    for (u32 k = 0; k < SENSOR_CCD_TEST_ROW; ++k)
+    {
+        const f32 z = (f32) k - 0.5f*(f32) (SENSOR_CCD_TEST_ROW - 1);
+        box_body[k] = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(-3.0f, 0.0f, z), 1000 + k);
+        box[k] = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, box_body[k], 0, 0, 0, 2000 + k);
+        ds_BodyVelocitySet(&pipeline, box_body[k], V3(120.0f, 0.0f, 0.0f), V3Zero());
+    }
+
+    struct sensor_TestLog *log = ArenaPushZero(&mem, sizeof(struct sensor_TestLog));
+    SensorEventTestTick(log, &pipeline);
+    if (log->count)
+    {
+        fprintf(stdout, "    row: %u events in tick 1, none expected\n", log->count);
+        success = 0;
+    }
+
+    ds_DynamicsConfigPush(&pipeline);
+    ds_DynamicsTick(DynamicsTestTickArena(), &pipeline, NSEC_PER_SEC / 60);
+
+    const u32 type_first = PHYSICS_EVENT_SENSOR_SHAPE_BEGIN;
+    const u32 type_last = PHYSICS_EVENT_SENSOR_BODY_END;
+    u32 n = 0;
+    const struct ds_PhysicsEvent *event = NULL;
+    for (i32 i = pipeline.event_list.first; i != DLL_SENTINEL; i = event->node.next)
+    {
+        event = pipeline.event_pool.buf + i;
+        const u32 type = (u32) event->type;
+        if (type < type_first || type_last < type)
+        {
+            continue;
+        }
+
+        u32 expected_type = 0;
+        u64 expected_visitor = 0;
+        if (n < 2*SENSOR_CCD_TEST_ROW)
+        {
+            const u32 k = n / 2;
+            expected_type = (n % 2) ? PHYSICS_EVENT_SENSOR_SHAPE_BEGIN : PHYSICS_EVENT_SENSOR_BODY_BEGIN;
+            expected_visitor = (n % 2) ? box[k].val : box_body[k].val;
+        }
+        else if (n < 4*SENSOR_CCD_TEST_ROW)
+        {
+            const u32 k = (n - 2*SENSOR_CCD_TEST_ROW) / 2;
+            expected_type = (n % 2) ? PHYSICS_EVENT_SENSOR_BODY_END : PHYSICS_EVENT_SENSOR_SHAPE_END;
+            expected_visitor = (n % 2) ? box_body[k].val : box[k].val;
+        }
+
+        const u32 tick = (u32) (event->ns / pipeline.ns_tick);
+        const u64 visitor = event->sensor_visitor_shape.val;
+        const u32 ids = visitor == expected_visitor && event->sensor_shape.val == gate.val;
+        if (type != expected_type || !ids || tick != 2)
+        {
+            fprintf(stdout, "    row: event %u is type %u at tick %u, visitor %llu; expected type %u, visitor %llu\n",
+                    n, type, tick, (unsigned long long) visitor, expected_type, (unsigned long long) expected_visitor);
+            success = 0;
+            break;
+        }
+
+        n += 1;
+    }
+
+    if (success && n != 4*SENSOR_CCD_TEST_ROW)
+    {
+        fprintf(stdout, "    row: %u events in tick 2, %u expected\n", n, 4*SENSOR_CCD_TEST_ROW);
+        success = 0;
+    }
+
+    ds_PoolFlush(pipeline.event_pool);
+    DLLFlush(pipeline.event_list);
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* sensors and continuous collision (SensorCCDTestRun with and without it, SensorCCDTestOrderRun) */
+static struct test_Output DynamicsSensorCCDTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SensorCCDTestRun(1));
+    TEST_TRUE(SensorCCDTestRun(0));
+    TEST_TRUE(SensorCCDTestOrderRun());
+
+	return output;
+}
+
 #define SNAPSHOT_CACHE_TEST_BOXES       2       /* per side */
 #define SNAPSHOT_CACHE_TEST_SLEEP_TICKS 600     /* the boxes fall asleep well before */
 #define SNAPSHOT_CACHE_TEST_MAX         1       /* the lowered cache_count_max */
@@ -11819,6 +12164,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsSensorTurnTest,
     DynamicsSensorCrowdTest,
     DynamicsSensorMeshTest,
+    DynamicsSensorCCDTest,
     DynamicsSnapshotCacheMaxTest,
     DynamicsMeshArrayStatsTest,
     DynamicsShapeTest,

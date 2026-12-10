@@ -425,6 +425,10 @@ ds_Array(ds_SensorHit) ds_BodyCCDStaticSensors(struct arena *mem, struct arena *
             struct ds_TimeOfImpactArg arg_sensor;
             ds_TimeOfImpactArgShape(&arg_sensor, cs_sensor, &s_sensor->t_local, &sim_sensor->world, &sim_sensor->world, sim_sensor->local_center_of_mass, sim->world_center_of_mass);
 
+            /*
+             * TODO: TOIShapeTest for sensors: the same sweeps with a touch test, not the contact target (a hull hits up
+             * to 1.25 slop apart, a sphere or capsule misses overlaps under 0.75 slop); a mesh may stop at its first hit.
+             */
             const f32 t = (s_sensor->cshape_type == C_SHAPE_TRI_MESH)
                         ? ds_TimeOfImpactConcave(tmp, &arg_sensor, &sweep->arg, toi)
                         : ds_TimeOfImpactConvex(&arg_sensor, &sweep->arg, toi);
