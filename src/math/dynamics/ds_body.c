@@ -100,7 +100,7 @@ ds_BodyId ds_BodyAdd(struct ds_Dynamics *pipeline, const struct ds_BodyPrefab *p
 
     sim->body = body_slot.index;
     sim->world = *world;
-    /* no shapes yet: no mass, and no inertia either (ds_BodyUpdateMassProperties sets both from the shapes) */
+    /* no shapes yet: no mass, and no inertia either (for a moving body, ds_BodyUpdateMassProperties sets both from the shapes) */
     sim->inv_mass = 0.0f;
     sim->mass = 0.0f;
     ds_Assert(F32FiniteCheck(prefab->gravity_scale));
@@ -217,116 +217,101 @@ void ds_BodyUpdateMassProperties(struct ds_Dynamics *pipeline, const ds_BodyId i
         return;
     }
 
-    struct arena *tmp = ArenaPushScratch();
-
     struct ds_SolverSet *set = pipeline->solver_set_pool.buf + body->set;
     struct ds_BodySim *sim = set->body_sim_pool.buf + body->sim;
 	ds_Assert(ds_PoolSlotAllocated(body));
 
 	sim->mass = 0.0f;
+    sim->inv_mass = 0.0f;
     sim->local_center_of_mass = V3Zero();
+    sim->local_inv_inertia = M3(0.0f, 0.0f, 0.0f,
+                                0.0f, 0.0f, 0.0f,
+                                0.0f, 0.0f, 0.0f);
+    sim->world_inv_inertia = sim->local_inv_inertia;
     sim->min_extent = F32_MAX_POSITIVE_NORMAL;
     sim->max_extent = V3Zero();
 
-    /* sensor shapes have no mass and no part in the extents */
-    u32 solid_count = 0;
-	struct ds_Shape *shape = NULL;
-	u32 s = body->shape_list.first;
-	for (u32 k = 0; k < body->shape_list.count; ++k)
-	{
-		shape = pipeline->shape_pool.buf + s;
-		s = shape->body_shape.next;
-        if (!ds_ShapeSensorCheck(shape))
-        {
-            solid_count += 1;
-        }
-	}
-
-    /* static bodies and bodies without solid shapes: zero mass, center of mass at the body origin */
-    if (!ds_BodyDynamicCheck(body) || solid_count == 0)
+    if (ds_BodyStaticCheck(body))
     {
-        sim->inv_mass = 0.0f;
-        sim->local_inv_inertia = M3(0.0f, 0.0f, 0.0f,
-                                    0.0f, 0.0f, 0.0f,
-                                    0.0f, 0.0f, 0.0f);
-        sim->world_inv_inertia = sim->local_inv_inertia;
-        ArenaPopScratch();
         return;
     }
 
-	m3 body_inertia_tensor = M3(0.0f, 0.0f, 0.0f,
-				    0.0f, 0.0f, 0.0f,
-				    0.0f, 0.0f, 0.0f);
+    struct arena *tmp = ArenaPushScratch();
 
-	f32 *mass = ArenaPush(tmp, solid_count*sizeof(f32));
-	v3 *center_of_mass = ArenaPush(tmp, solid_count*sizeof(v3));
-	m3 *inertia_tensor = ArenaPush(tmp, solid_count*sizeof(m3));
+    /* kinematic bodies have no mass; sensors have density 0; no mass: center of mass at the body origin */
+    struct ds_Shape *shape = NULL;
+    u32 s = body->shape_list.first;
+    if (ds_BodyDynamicCheck(body))
+    {
+        m3 body_inertia_tensor = M3(0.0f, 0.0f, 0.0f,
+                        0.0f, 0.0f, 0.0f,
+                        0.0f, 0.0f, 0.0f);
 
-	u32 i = 0;
-	s = body->shape_list.first;
-	for (u32 k = 0; k < body->shape_list.count; ++k)
-	{
-		shape = pipeline->shape_pool.buf + s;
-		s = shape->body_shape.next;
-        if (ds_ShapeSensorCheck(shape))
+        const u32 shape_count = body->shape_list.count;
+        f32 *mass = ArenaPush(tmp, shape_count*sizeof(f32));
+        v3 *center_of_mass = ArenaPush(tmp, shape_count*sizeof(v3));
+        m3 *inertia_tensor = ArenaPush(tmp, shape_count*sizeof(m3));
+
+        for (u32 i = 0; i < shape_count; ++i)
         {
-            continue;
+            shape = pipeline->shape_pool.buf + s;
+            s = shape->body_shape.next;
+            const struct c_Shape *cshape = c_ShapeDBShape(pipeline->external->cshape_db, shape->cshape_handle);
+
+            mass[i] = shape->density * cshape->volume;
+            sim->mass += mass[i];
+
+            /* R, R^-1 */
+            const m3 rot_local = M3QUnit(shape->t_local.rotation);
+            const m3 rot_local_inv = M3Transpose(rot_local);
+
+            /* center_of_mass_Shape[i] = R*shape_center_of_mass + pos */
+            center_of_mass[i] = V3Add(M3V3Mul(rot_local, cshape->center_of_mass), shape->t_local.position);
+            sim->local_center_of_mass = V3AddScaled(sim->local_center_of_mass, center_of_mass[i], mass[i]);
+
+            /* I_Shape(i) = R * Shape_Inertia * R^-1 */
+            const m3 shape_inertia = M3Scale(cshape->inertia_tensor, shape->density);
+            inertia_tensor[i] = M3Mul(M3Mul(rot_local, shape_inertia), rot_local_inv);
         }
 
-		const struct c_Shape *cshape = c_ShapeDBShape(pipeline->external->cshape_db, shape->cshape_handle);
+        if (sim->mass > 0.0f)
+        {
+            sim->inv_mass = 1.0f / sim->mass;
+            sim->local_center_of_mass = V3Scale(sim->local_center_of_mass, sim->inv_mass);
 
-		mass[i] = shape->density * cshape->volume;
-		sim->mass += mass[i];
+            /*
+             * d(i) = center_of_mass_Shape(i) - center_of_mass_Body
+             * I_Body = sum { I_Shape(i) + mass_Shape(i) * (Identity*DOT(d(i),d(i) - OUTER(d(i),d(i)))) }
+             */
+            for (u32 i = 0; i < shape_count; ++i)
+            {
+                const v3 d = V3Sub(center_of_mass[i], sim->local_center_of_mass);
 
-		/* R, R^-1 */
-		const m3 rot_local = M3QUnit(shape->t_local.rotation);
-		const m3 rot_local_inv = M3Transpose(rot_local);
+                const m3 tmp1 = M3Scale(M3Identity(), mass[i]*V3Dot(d, d));
+                const m3 tmp2 = M3Scale(M3OuterProduct(d, d), mass[i]);
 
-		/* center_of_mass_Shape[i] = R*shape_center_of_mass + pos */
-		center_of_mass[i] = V3Add(M3V3Mul(rot_local, cshape->center_of_mass), shape->t_local.position);
-		sim->local_center_of_mass = V3AddScaled(sim->local_center_of_mass, center_of_mass[i], mass[i]);
-
-		/* I_Shape(i) = R * Shape_Inertia * R^-1 */
-		const m3 shape_inertia = M3Scale(cshape->inertia_tensor, shape->density);
-		inertia_tensor[i] = M3Mul(M3Mul(rot_local, shape_inertia), rot_local_inv);
-		i += 1;
-	}
-
-    /* zero volume or density on a dynamic body (TODO: c_Shape / body checker) */
-    ds_Assert(sim->mass > 0.0f);
-    sim->inv_mass = 1.0f / sim->mass;
-	sim->local_center_of_mass = V3Scale(sim->local_center_of_mass, sim->inv_mass);
-
-	/*
-	 * d(i) = center_of_mass_Shape(i) - center_of_mass_Body
-	 * I_Body = sum { I_Shape(i) + mass_Shape(i) * (Identity*DOT(d(i),d(i) - OUTER(d(i),d(i)))) }
-	 */
-	for (i = 0; i < solid_count; ++i)
-	{
-		const v3 d = V3Sub(center_of_mass[i], sim->local_center_of_mass);
-
-		const m3 tmp1 = M3Scale(M3Identity(), mass[i]*V3Dot(d, d));
-		const m3 tmp2 = M3Scale(M3OuterProduct(d, d), mass[i]);
-
-		body_inertia_tensor = M3Add(body_inertia_tensor, inertia_tensor[i]);
-		body_inertia_tensor = M3Add(body_inertia_tensor, tmp1);
-		body_inertia_tensor = M3Sub(body_inertia_tensor, tmp2);
-	}
-    /* positive mass gives a positive definite tensor; det <= 0 or NaN would make the inverse inf/NaN */
-    const f32 det = M3Inverse(&sim->local_inv_inertia, body_inertia_tensor);
-    ds_Assert(det > 0.0f);
+                body_inertia_tensor = M3Add(body_inertia_tensor, inertia_tensor[i]);
+                body_inertia_tensor = M3Add(body_inertia_tensor, tmp1);
+                body_inertia_tensor = M3Sub(body_inertia_tensor, tmp2);
+            }
+            /* positive mass gives a positive definite tensor; det <= 0 or NaN would make the inverse inf/NaN */
+            const f32 det = M3Inverse(&sim->local_inv_inertia, body_inertia_tensor);
+            ds_Assert(det > 0.0f);
+        }
+    }
 
     /*
      * min_extent: the smallest com_inscribed_sphere_radius of the shapes; 
      * max_extent: per axis, the largest |p - local_center_of_mass| over the
      *             shapes' points p (body frame)
+     * sensors included, meshes left out; about the origin for a body without mass
      */
     s = body->shape_list.first;
     for (u32 k = 0; k < body->shape_list.count; ++k)
     {
         shape = pipeline->shape_pool.buf + s;
         s = shape->body_shape.next;
-        if (ds_ShapeSensorCheck(shape))
+        if (shape->cshape_type == C_SHAPE_TRI_MESH)
         {
             continue;
         }

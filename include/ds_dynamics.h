@@ -372,10 +372,10 @@ struct ds_ShapePrefabInstance
 DEFINE_POOL(ds_ShapePrefabInstance);
 
 /*
- * Add a shape of prefab to body; return its id, or the null id for a missing body or a dynamic body with a
- * density that is not finite and positive. A dynamic shape wakes its body, a static shape the dynamic bodies
- * it overlaps. category (no DS_CONCAVE), filter, group: see BVHQuery; a sensor uses only filter, has no mass
- * and wakes nobody.
+ * Add a shape of prefab to body; return its id, or the null id for a missing body, a mesh on a dynamic body,
+ * or a dynamic body with a density that is not finite and positive. A dynamic shape wakes its body, a static
+ * shape the dynamic bodies it overlaps. category (no DS_CONCAVE), filter, group: see BVHQuery; a sensor uses
+ * only filter, has no mass and wakes nobody.
  */
 ds_ShapeId  ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab *prefab, const ds_Transform *t, const ds_BodyId body, const u32 category, const u32 filter, const i32 group, const u64 external_id);
 /* 
@@ -679,7 +679,10 @@ ds_BodyId  ds_BodyAdd(struct ds_Dynamics *pipeline, const struct ds_BodyPrefab *
 void            ds_BodyRemove(struct arena *mem_tmp, struct ds_Dynamics *pipeline, const ds_BodyId id);
 /* Lookup the given body and return it. If it does not exist, return (NULL, POOL_NULL). */
 struct slot	    ds_BodyLookup(const struct ds_Dynamics *pipeline, const ds_BodyId id);
-/* Process the body's shape list and set its internal mass properties accordingly. Sensor shapes are left out. */
+/*
+ * Process the body's shape list and set its internal mass properties accordingly. A sensor has no mass but counts
+ * in the extents; a static body keeps ds_BodyAdd's values.
+ */
 void		    ds_BodyUpdateMassProperties(struct ds_Dynamics *pipeline, const ds_BodyId id);
 /* Set the body's velocities; a non-zero velocity wakes the body's island first. A static body is left as it is. */
 void            ds_BodyVelocitySet(struct ds_Dynamics *pipeline, const ds_BodyId id, const v3 linear_velocity, const v3 angular_velocity);

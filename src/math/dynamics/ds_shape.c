@@ -39,6 +39,14 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
         return ds_ShapeIdNull();
     }
 
+	const struct c_Shape *cshape = c_ShapeDBShape(pipeline->external->cshape_db, prefab->cshape);
+    /* mesh contacts take the mesh's body to have no mass */
+    if (ds_BodyDynamicCheck(body) && cshape->type == C_SHAPE_TRI_MESH)
+    {
+        Log(T_PHYSICS, S_WARNING, "shape add rejected: mesh on dynamic body %u, meshes go on static and kinematic bodies", ds_BodyIdIndex(body_id));
+        return ds_ShapeIdNull();
+    }
+
     ds_ShapeId id = ds_ShapeIdNull();
     const u32 old_max = pipeline->shape_pool.count_max;
     const struct slot shape_slot = ds_PoolAdd(pipeline->shape_pool);
@@ -65,7 +73,6 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 
     ds_Assert(!(prefab->pool_flags & DS_FREE));
     ds_Assert(!(category & DS_CONCAVE));
-	const struct c_Shape *cshape = c_ShapeDBShape(pipeline->external->cshape_db, prefab->cshape);
     const u32 concave = (cshape->type == C_SHAPE_TRI_MESH) ? DS_CONCAVE : 0;
     shape->pool_flags = ds_BodyMotion(body) | concave | (prefab->pool_flags & ~(DS_MOTION_MASK | DS_CONCAVE));
     shape->sensor = POOL_NULL;
@@ -88,7 +95,8 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
     }
 
 	shape->body = ds_BodyIdIndex(body_id);
-	shape->density = prefab->density;
+    /* a sensor has no mass */
+	shape->density = ds_ShapeSensorCheck(shape) ? 0.0f : prefab->density;
 	shape->restitution = prefab->restitution;
 	shape->friction = prefab->friction;
 	shape->t_local = *t;
@@ -123,6 +131,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
             bbox_proxy.max = V3AddConstant(bbox_proxy.max, shape->margin);
             shape->proxy = DBVHInsert(&pipeline->moving_sensor_bvh, shape->body, shape_slot.index, &bbox_proxy, 0, sensor_filter, 0);
             pipeline->moving_sensor_bvh_dirty = 1;
+            ds_BodyUpdateMassProperties(pipeline, body_id);
         }
 
         return shape->id;

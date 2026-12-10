@@ -2322,16 +2322,14 @@ static u64 SensorMassTestDigest(const struct ds_Dynamics *pipeline, const ds_Bod
 {
     const struct ds_Body *body = ds_BodyLookup(pipeline, id).address;
     const struct ds_BodySim *sim = pipeline->solver_set_pool.buf[body->set].body_sim_pool.buf + body->sim;
-    u32 value[2 + 3 + 9 + 1 + 3];
+    u32 value[2 + 3 + 9];
     ds_StaticAssert(sizeof(v3) == 3*sizeof(u32) && sizeof(m3) == 9*sizeof(u32), "the digest copies them as words");
     memcpy(value + 0, &sim->mass, sizeof(f32));
     memcpy(value + 1, &sim->inv_mass, sizeof(f32));
     memcpy(value + 2, &sim->local_center_of_mass, sizeof(v3));
     memcpy(value + 5, &sim->local_inv_inertia, sizeof(m3));
-    memcpy(value + 14, &sim->min_extent, sizeof(f32));
-    memcpy(value + 15, &sim->max_extent, sizeof(v3));
     u64 digest = 0xcbf29ce484222325ull;
-    for (u32 v = 0; v < 18; ++v)
+    for (u32 v = 0; v < 14; ++v)
     {
         digest = (digest ^ value[v]) * 0x100000001b3ull;
     }
@@ -2343,8 +2341,11 @@ static u64 SensorMassTestDigest(const struct ds_Dynamics *pipeline, const ds_Bod
  * A sensor shape has no mass. Four dynamic bodies: one with a box (half width 0.5, density 2) off its origin; one
  * with the same box and then a sensor box 3 m to the side; one with the sensor first and the box second; one with
  * the sensor only. The sensor's prefab has density 0, which a shape that is no sensor may not have on a dynamic
- * body. Checked: the first three have the same mass, centre of mass, inverse inertia and extents, bit for bit,
- * with a mass of 2; the last has no mass; a box with density 0 is still refused; all of it holds after ten ticks.
+ * body. Checked: the first three have the same mass, centre of mass and inverse inertia, bit for bit, with a mass
+ * of 2; the last has no mass; a box with density 0 is still refused; all of it holds after ten ticks. The sensor
+ * counts in the extents: the box alone has max_extent (0.5, 0.5, 0.5) about its centre of mass (0.2, 0.1, 0), the
+ * second and third (3.8, 1.1, 1), bit for bit alike, all three min_extent 0.5; the last (4, 1, 1) about its origin,
+ * min_extent 1.
  */
 static u32 SensorMassTestRun(void)
 {
@@ -2402,6 +2403,33 @@ static u32 SensorMassTestRun(void)
         if (only_sim->mass != 0.0f || only_sim->inv_mass != 0.0f)
         {
             fprintf(stdout, "    round %u: the body with a sensor only has mass %f, inverse mass %f\n", round, only_sim->mass, only_sim->inv_mass);
+            success = 0;
+        }
+
+        const v3 expected_max[4] = { V3(0.5f, 0.5f, 0.5f), V3(3.8f, 1.1f, 1.0f), V3(3.8f, 1.1f, 1.0f), V3(4.0f, 1.0f, 1.0f) };
+        const f32 expected_min[4] = { 0.5f, 0.5f, 0.5f, 1.0f };
+        const struct ds_BodySim *extent_sim[4];
+        for (u32 i = 0; i < 4; ++i)
+        {
+            const struct ds_Body *b = ds_BodyLookup(&pipeline, body[i]).address;
+            const struct ds_BodySim *bsim = pipeline.solver_set_pool.buf[b->set].body_sim_pool.buf + b->sim;
+            extent_sim[i] = bsim;
+            const v3 e = bsim->max_extent;
+            const v3 d = V3Abs(V3Sub(e, expected_max[i]));
+            const f32 off = F32Max(F32Max(d.x, d.y), F32Max(d.z, F32Abs(bsim->min_extent - expected_min[i])));
+            if (off > 1e-4f)
+            {
+                fprintf(stdout, "    round %u: body %u has extents min %f, max (%f, %f, %f)\n", round, i, bsim->min_extent, e.x, e.y, e.z);
+                success = 0;
+            }
+        }
+
+        const v3 e1 = extent_sim[1]->max_extent;
+        const v3 e2 = extent_sim[2]->max_extent;
+        const u32 alike = e1.x == e2.x && e1.y == e2.y && e1.z == e2.z && extent_sim[1]->min_extent == extent_sim[2]->min_extent;
+        if (!alike)
+        {
+            fprintf(stdout, "    round %u: the sensor after the box and before it give different extents\n", round);
             success = 0;
         }
 
@@ -5136,6 +5164,82 @@ static struct test_Output DynamicsSensorMeshTest(struct test_Environment *env)
 	return output;
 }
 
+/*
+ * Meshes go on static and kinematic bodies only. A flat grid mesh (2 x 2 cells of 1 m) is offered to a dynamic,
+ * a kinematic and a static body, as a shape and as a sensor. Checked: the dynamic body refuses both and the
+ * shape and sensor pools do not grow; the kinematic and the static body take both.
+ */
+static u32 MeshMotionTestRun(void)
+{
+    struct arena mem = ArenaAlloc(NULL, 1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 8, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    u32 success = 1;
+
+    const struct c_Shape grid_src = SensorMeshTestGrid(&mem, 2, 1.0f);
+    const u32 grid_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("mesh_motion_grid"), &grid_src).index;
+    const struct ds_ShapePrefab shape_prefab =
+    {
+        .cshape = grid_cshape,
+        .density = 1.0f,
+        .friction = 0.8f,
+    };
+    const struct ds_ShapePrefab sensor_prefab =
+    {
+        .cshape = grid_cshape,
+        .density = 1.0f,
+        .friction = 0.8f,
+        .pool_flags = DS_SHAPE_SENSOR,
+    };
+    const ds_Transform t_identity = ds_TransformIdentity();
+
+    const ds_BodyId dynamic_body = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(0.0f, 0.0f, 0.0f), 100);
+    const u32 shape_count = pipeline.shape_pool.count;
+    const u32 sensor_count = pipeline.sensor_pool.count;
+    u32 refused = 1;
+    refused &= ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &shape_prefab, &t_identity, dynamic_body, 0, 0, 0, 200));
+    refused &= ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &sensor_prefab, &t_identity, dynamic_body, 0, 0, 0, 201));
+    if (!refused || pipeline.shape_pool.count != shape_count || pipeline.sensor_pool.count != sensor_count)
+    {
+        fprintf(stdout, "    the dynamic body refused both meshes %u, ", refused);
+        fprintf(stdout, "shapes %u (%u), sensors %u (%u)\n", pipeline.shape_pool.count, shape_count, pipeline.sensor_pool.count, sensor_count);
+        success = 0;
+    }
+
+    const ds_BodyId kinematic_body = SensorFetchTestBody(&pipeline, DS_MOTION_KINEMATIC, V3(10.0f, 0.0f, 0.0f), 101);
+    const ds_BodyId static_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(20.0f, 0.0f, 0.0f), 102);
+    u32 added = 1;
+    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &shape_prefab, &t_identity, kinematic_body, 0, 0, 0, 210));
+    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &sensor_prefab, &t_identity, kinematic_body, 0, 0, 0, 211));
+    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &shape_prefab, &t_identity, static_body, 0, 0, 0, 220));
+    added &= !ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, &sensor_prefab, &t_identity, static_body, 0, 0, 0, 221));
+    if (!added || pipeline.sensor_pool.count != sensor_count + 2)
+    {
+        fprintf(stdout, "    the kinematic and the static body took all four meshes %u, ", added);
+        fprintf(stdout, "sensors %u (%u)\n", pipeline.sensor_pool.count, sensor_count + 2);
+        success = 0;
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* meshes only on static and kinematic bodies (MeshMotionTestRun) */
+static struct test_Output DynamicsMeshMotionTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(MeshMotionTestRun());
+
+	return output;
+}
+
 #define SENSOR_CCD_TEST_LANES   7
 #define SENSOR_CCD_TEST_TICKS   8
 #define SENSOR_CCD_TEST_ROW     40
@@ -6151,7 +6255,10 @@ static struct test_Output DynamicsBodyTest(struct test_Environment *env)
 Body extents: min_extent is the smallest com_inscribed_sphere_radius of the body's shapes, max_extent per axis
 the largest distance of a shape point from the body's center of mass. Checked after the first shape (a sphere: its
 radius on every axis) and after three (sphere, quarter-turned capsule and box) against the shapes' boxes, which are
-tight at quarter turns. A static body with a shape and a dynamic body without shapes keep the no-shape values.
+tight at quarter turns. A static body with a shape and a dynamic body without shapes keep the no-shape values. A
+kinematic body has extents about its origin. A sensor counts in the extents: of two boxes (half width 0.25) moving
+at 3.6 m/s without gravity, 0.06 m a tick, under ccd_safe_advancement_factor (0.5) times the box's min_extent 0.25
+but over it times 0.05, only the one carrying a sensor of half width 0.05 is flagged fast.
 */
 static struct test_Output DynamicsBodyExtentTest(struct test_Environment *env)
 {
@@ -6236,6 +6343,65 @@ static struct test_Output DynamicsBodyExtentTest(struct test_Environment *env)
         const struct ds_BodySim *sim = pipeline.solver_set_pool.buf[body->set].body_sim_pool.buf + body->sim;
         TEST_NOT_ZERO(sim->min_extent == F32_MAX_POSITIVE_NORMAL && sim->max_extent.x == 0.0f && sim->max_extent.y == 0.0f && sim->max_extent.z == 0.0f);
     }
+
+    /* a kinematic body: the sphere 2 m along x from its origin */
+    const struct ds_BodyPrefab kinematic_prefab = { .motion = DS_MOTION_KINEMATIC };
+    const ds_BodyId kinematic = ds_BodyAdd(&pipeline, &kinematic_prefab, &t_world, 3);
+    TEST_NOT_ZERO(!ds_ShapeIdNullCheck(ds_ShapeAdd(&pipeline, prefab + 0, t + 0, kinematic, 0, 0, 0, DS_EXTERNAL_ID_NULL)));
+    {
+        const struct ds_Body *body = ds_BodyLookup(&pipeline, kinematic).address;
+        const struct ds_BodySim *sim = pipeline.solver_set_pool.buf[body->set].body_sim_pool.buf + body->sim;
+        TEST_NOT_ZERO(DynamicsTestNear(sim->min_extent, 0.5f, 1.0f));
+        TEST_NOT_ZERO(DynamicsTestNear(sim->max_extent.x, 2.5f, 1.0f) && DynamicsTestNear(sim->max_extent.y, 0.5f, 1.0f) && DynamicsTestNear(sim->max_extent.z, 0.5f, 1.0f));
+    }
+
+    /* a small sensor makes its body fast */
+    pipeline.config_pending.solver.gravity = V3Zero();
+    ds_DynamicsConfigUpdatePending(&pipeline);
+    struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL };
+    box_src.hull = DcelBox(&mem, V3(0.25f, 0.25f, 0.25f));
+    struct c_Shape small_src = { .type = C_SHAPE_CONVEX_HULL };
+    small_src.hull = DcelBox(&mem, V3(0.05f, 0.05f, 0.05f));
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("extent_box"), &box_src).index;
+    const u32 small_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("extent_small"), &small_src).index;
+    const struct ds_ShapePrefab box_prefab =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .friction = 0.5f,
+    };
+    const struct ds_ShapePrefab small_sensor_prefab =
+    {
+        .cshape = small_cshape,
+        .density = 1.0f,
+        .friction = 0.5f,
+        .pool_flags = DS_SHAPE_SENSOR,
+    };
+
+    const ds_Transform t_identity = ds_TransformIdentity();
+    ds_BodyId mover[2];
+    for (u32 i = 0; i < 2; ++i)
+    {
+        const ds_TransformWorld t_mover = { .rotation = QIdentity(), .position = V3F64(20.0 + 10.0*(f64) i, 0.0, 0.0) };
+        mover[i] = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_mover, 4 + i);
+        ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, mover[i], 0, 0, 0, DS_EXTERNAL_ID_NULL);
+        ds_BodyVelocitySet(&pipeline, mover[i], V3(3.6f, 0.0f, 0.0f), V3Zero());
+    }
+    ds_ShapeAdd(&pipeline, &small_sensor_prefab, &t_identity, mover[1], 0, 0, 0, DS_EXTERNAL_ID_NULL);
+
+    SnapshotTestTick(&pipeline);
+    u32 fast[2];
+    for (u32 i = 0; i < 2; ++i)
+    {
+        const struct ds_Body *body = ds_BodyLookup(&pipeline, mover[i]).address;
+        const struct ds_BodySim *sim = pipeline.solver_set_pool.buf[body->set].body_sim_pool.buf + body->sim;
+        fast[i] = (sim->flags & BODY_FLAG_FAST) >> BODY_FLAG_FAST_BIT;
+    }
+    if (fast[0] || !fast[1])
+    {
+        fprintf(stdout, "    fast: %u for the box alone, %u with the small sensor (0, 1 expected)\n", fast[0], fast[1]);
+    }
+    TEST_NOT_ZERO(!fast[0] && fast[1]);
 
     ds_DynamicsConfigPop(&pipeline);
     ds_DynamicsDealloc(&pipeline);
@@ -12274,6 +12440,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsSensorTurnTest,
     DynamicsSensorCrowdTest,
     DynamicsSensorMeshTest,
+    DynamicsMeshMotionTest,
     DynamicsSensorCCDTest,
     DynamicsSnapshotCacheMaxTest,
     DynamicsMeshArrayStatsTest,
