@@ -5240,14 +5240,14 @@ static struct test_Output DynamicsMeshMotionTest(struct test_Environment *env)
 	return output;
 }
 
-#define SENSOR_CCD_TEST_LANES   7
+#define SENSOR_CCD_TEST_LANES   8
 #define SENSOR_CCD_TEST_TICKS   8
 #define SENSOR_CCD_TEST_ROW     40
 
 /*
  * Sensors and continuous collision, one run with it and one without (the control). Lanes 10 m apart in z, no
- * gravity, every sensor with both event flags. In each lane a dynamic box (half width 0.25) starts at x = -3 (lane
- * 4: -6) and moves along x at 120 m/s: 2 m per tick, fast every tick. A thin static sensor gate (half x 0.05) stands
+ * gravity, every sensor with both event flags. In each lane a box (half width 0.25), dynamic but in lane 7, starts
+ * at x = -3 (lane 4: -6) and moves along x at 120 m/s: 2 m per tick, fast every tick. A thin static sensor gate (half x 0.05) stands
  * at x = 0; in the box's crossing tick (2) neither its start pose (x = -1) nor its end pose (x = 1) overlaps it.
  *   lane 0: the box crosses the gate;
  *   lane 1: a static wall (half x 0.05) at x = -0.5 stops it in front of the gate;
@@ -5256,9 +5256,10 @@ static struct test_Output DynamicsMeshMotionTest(struct test_Environment *env)
  *   lane 4: a thick static sensor (half x 3) instead of the gate, with an undetectable static wall inside at
  *           x = 1.5; the box enters in tick 2 and stops at the wall, inside;
  *   lane 5: the gate is a flat mesh (4 x 4 m), its body turned so that the mesh stands in the x = 0 plane;
- *   lane 6: the box is joined to the gate's body by a slack distance joint.
- * Checked with continuous collision: lanes 0, 5 and 6 get BODY_BEGIN, SHAPE_BEGIN, SHAPE_END and BODY_END, in that
- * order, all in tick 2, and keep no pair; lanes 1 to 3 get no event and keep no pair; lane 4 gets BODY_BEGIN and
+ *   lane 6: the box is joined to the gate's body by a slack distance joint;
+ *   lane 7: the box is kinematic.
+ * Checked with continuous collision: lanes 0, 5, 6 and 7 get BODY_BEGIN, SHAPE_BEGIN, SHAPE_END and BODY_END, in
+ * that order, all in tick 2, and keep no pair; lanes 1 to 3 get no event and keep no pair; lane 4 gets BODY_BEGIN and
  * SHAPE_BEGIN in tick 2 only and keeps its one pair. Without it no lane but 4 gets an event.
  */
 static u32 SensorCCDTestRun(const u32 continuous)
@@ -5377,7 +5378,8 @@ static u32 SensorCCDTestRun(const u32 continuous)
         }
 
         const f32 x = (k == 4) ? -6.0f : -3.0f;
-        box_body[k] = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(x, 0.0f, z), 1000 + k);
+        const u32 motion = (k == 7) ? DS_MOTION_KINEMATIC : DS_MOTION_DYNAMIC;
+        box_body[k] = SensorFetchTestBody(&pipeline, motion, V3(x, 0.0f, z), 1000 + k);
         box[k] = ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, box_body[k], category, 0, 0, 1100 + k);
         ds_BodyVelocitySet(&pipeline, box_body[k], V3(120.0f, 0.0f, 0.0f), V3Zero());
 
@@ -5407,7 +5409,7 @@ static u32 SensorCCDTestRun(const u32 continuous)
             continue;
         }
 
-        const u32 crossed = (k == 0 || k == 5 || k == 6);
+        const u32 crossed = (k == 0 || k == 5 || k == 6 || k == 7);
         struct sensor_TestExpect x = { .sensor = sensor[k].val, .sensor_external = 200 + k };
         if (continuous && (crossed || k == 4))
         {
@@ -5585,13 +5587,13 @@ static struct test_Output DynamicsSensorCCDTest(struct test_Environment *env)
 	return output;
 }
 
-#define SENSOR_STATIC_SWEEP_TEST_LANES  5
+#define SENSOR_STATIC_SWEEP_TEST_LANES  6
 #define SENSOR_STATIC_SWEEP_TEST_TICKS  8
 
 /*
  * Fast sensors swept against static shapes, one run with continuous collision and one without (the control).
- * Lanes 10 m apart in z, no gravity, every sensor with both event flags. In each lane a dynamic body starts at
- * x = -3 and moves along x at 120 m/s: 2 m per tick, fast every tick. A thin static wall (half x 0.05) stands at
+ * Lanes 10 m apart in z, no gravity, every sensor with both event flags. In each lane a body, dynamic but in
+ * lane 5, starts at x = -3 and moves along x at 120 m/s: 2 m per tick, fast every tick. A thin static wall (half x 0.05) stands at
  * x = 0; in the crossing tick (2) neither the body's start pose (x = -1) nor its end pose (x = 1) overlaps it.
  *   lane 0: the body has only a sensor box (half width 0.25) and crosses the wall;
  *   lane 1: the body has a box (half width 0.25) and a small sensor box (half width 0.1) at its center; a
@@ -5600,8 +5602,9 @@ static struct test_Output DynamicsSensorCCDTest(struct test_Environment *env)
  *   lane 3: as lane 0, but the wall is a flat mesh (4 x 4 m), its body turned so that the mesh stands in the
  *           x = 0 plane;
  *   lane 4: as lane 1 without the second wall; the body is joined to the wall's body by a slack distance joint,
- *           so its box passes the wall.
- * Checked with continuous collision: lanes 0, 3 and 4 get BODY_BEGIN, SHAPE_BEGIN, SHAPE_END and BODY_END, in
+ *           so its box passes the wall;
+ *   lane 5: as lane 0, but the body is kinematic.
+ * Checked with continuous collision: lanes 0, 3, 4 and 5 get BODY_BEGIN, SHAPE_BEGIN, SHAPE_END and BODY_END, in
  * that order, all in tick 2; lanes 1 and 2 get no event. Without it no lane gets an event. No lane keeps a pair.
  */
 static u32 SensorStaticSweepTestRun(const u32 continuous)
@@ -5699,7 +5702,8 @@ static u32 SensorStaticSweepTestRun(const u32 continuous)
             ds_ShapeAdd(&pipeline, &wall_prefab, &t_identity, second_body, 0, 0, 0, 400 + k);
         }
 
-        const ds_BodyId body = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(-3.0f, 0.0f, z), 1000 + k);
+        const u32 motion = (k == 5) ? DS_MOTION_KINEMATIC : DS_MOTION_DYNAMIC;
+        const ds_BodyId body = SensorFetchTestBody(&pipeline, motion, V3(-3.0f, 0.0f, z), 1000 + k);
         if (k == 1 || k == 4)
         {
             ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, body, 0, 0, 0, 1200 + k);
@@ -5734,7 +5738,7 @@ static u32 SensorStaticSweepTestRun(const u32 continuous)
     for (u32 k = 0; k < SENSOR_STATIC_SWEEP_TEST_LANES; ++k)
     {
         struct sensor_TestExpect x = { .sensor = sensor[k].val, .sensor_external = 1100 + k };
-        if (continuous && (k == 0 || k == 3 || k == 4))
+        if (continuous && (k == 0 || k == 3 || k == 4 || k == 5))
         {
             SensorEventTestExpect(&x, bb, 2, wall_body[k].val, 100 + k);
             SensorEventTestExpect(&x, sb, 2, wall[k].val, 200 + k);

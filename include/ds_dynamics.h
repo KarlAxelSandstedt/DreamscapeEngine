@@ -2372,8 +2372,8 @@ void ds_DynamicsGeometricMover(struct ds_Dynamics *dynamics, struct ds_Geometric
 /**************** PHYISCS PIPELINE INTERNAL API ****************/
 
 /*
- * Internal: Return on mem a sweep of each fast shape and sensor of the body from its pose to its end pose (bcomp).
- * An entry must not be copied: its arg may point into itself.
+ * Internal: Return on mem a sweep of each fast shape and sensor of the body, meshes left out, from its pose to its
+ * end pose (bcomp). An entry must not be copied: its arg may point into itself.
  */
 ds_Array(ds_ShapeSweep) ds_BodyShapeSweeps(struct arena *mem, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const struct ds_BodyCompute *bcomp);
 /*

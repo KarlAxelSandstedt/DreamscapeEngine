@@ -307,6 +307,12 @@ ds_Array(ds_ShapeSweep) ds_BodyShapeSweeps(struct arena *mem, const struct ds_Dy
     for (i32 i = b->shape_list.first; i != DLL_SENTINEL; i = s->body_shape.next)
     {
         s = pipeline->shape_pool.buf + i;
+        /* NOTE: mesh sweeps not supported */
+        if (s->cshape_type == C_SHAPE_TRI_MESH)
+        {
+            continue;
+        }
+
         const struct c_Shape *cs = c_ShapeDBShape(pipeline->external->cshape_db, s->cshape_handle);
 
         /* motion upper-bound of any shape particle: */
@@ -414,7 +420,7 @@ ds_Array(ds_SensorHit) ds_BodyCCDShapesVsStaticSensors(struct arena *mem, struct
             continue;
         }
 
-        const struct BVHLeaf *leaf = pipeline->bvh[DS_MOTION_DYNAMIC].leaf.buf + s->proxy;
+        const struct BVHLeaf *leaf = pipeline->bvh[ds_ShapeMotion(s)].leaf.buf + s->proxy;
         const ds_Array(u32) query = BVHQuery(tmp, &pipeline->static_sensor_bvh, &sweep->bbox, leaf->category, leaf->filter, leaf->group);
         for (u32 j = 0; j < query.length; ++j)
         {
@@ -550,12 +556,15 @@ void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_Proxy
         const struct ds_Body *body = pipeline->body_pool.buf + sim->body;
 
         sim->flags &= ~BODY_FLAG_FAST;
-        if (g_solver_config->enable_continuous && ds_BodyDynamicCheck(body) && ds_BodyFastCheck(pipeline, sim, bcomp))
+        if (g_solver_config->enable_continuous && ds_BodyFastCheck(pipeline, sim, bcomp))
         {
             sim->flags |= BODY_FLAG_FAST;
             struct arena *tmp = ArenaPushScratch();
             const ds_Array(ds_ShapeSweep) sweeps = ds_BodyShapeSweeps(tmp, pipeline, sim, bcomp);
-            const f32 toi = ds_BodyCCDShapesVsStaticShapes(tmp, bcomp, pipeline, sim, sweeps);
+            const f32 toi = (ds_BodyDynamicCheck(body))
+                          ? ds_BodyCCDShapesVsStaticShapes(tmp, bcomp, pipeline, sim, sweeps)
+                          : 1.0f;
+
             const ds_Array(ds_SensorHit) body_sensors_hit = ds_BodyCCDShapesVsStaticSensors(hit_mem, tmp, pipeline, sim, sweeps, toi);
             ds_Assert(sensors_hit.buf == NULL || body_sensors_hit.buf == sensors_hit.buf + sensors_hit.length);
             if (sensors_hit.buf == NULL)
