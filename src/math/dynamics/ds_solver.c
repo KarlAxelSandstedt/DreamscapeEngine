@@ -345,7 +345,7 @@ ds_Array(ds_ShapeSweep) ds_BodyShapeSweeps(struct arena *mem, const struct ds_Dy
     return sweeps;
 }
 
-f32 ds_BodyCCDStatic(struct arena *tmp, struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const ds_Array(ds_ShapeSweep) sweeps)
+f32 ds_BodyCCDShapesVsStaticShapes(struct arena *tmp, struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const ds_Array(ds_ShapeSweep) sweeps)
 {
     ProfZone;
     f32 toi = 1.0f;
@@ -393,7 +393,7 @@ f32 ds_BodyCCDStatic(struct arena *tmp, struct ds_BodyCompute *bcomp, const stru
     return toi;
 }
 
-ds_Array(ds_SensorHit) ds_BodyCCDStaticSensors(struct arena *mem, struct arena *tmp, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const ds_Array(ds_ShapeSweep) sweeps, const f32 toi)
+ds_Array(ds_SensorHit) ds_BodyCCDShapesVsStaticSensors(struct arena *mem, struct arena *tmp, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const ds_Array(ds_ShapeSweep) sweeps, const f32 toi)
 {
     ProfZone;
     struct memArray arr = ArenaPushAlignedAll(mem, sizeof(struct ds_SensorHit), sizeof(u32));
@@ -487,8 +487,8 @@ void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_Proxy
             sim->flags |= BODY_FLAG_FAST;
             struct arena *tmp = ArenaPushScratch();
             const ds_Array(ds_ShapeSweep) sweeps = ds_BodyShapeSweeps(tmp, pipeline, sim, bcomp);
-            const f32 toi = ds_BodyCCDStatic(tmp, bcomp, pipeline, sim, sweeps);
-            const ds_Array(ds_SensorHit) body_sensors_hit = ds_BodyCCDStaticSensors(hit_mem, tmp, pipeline, sim, sweeps, toi);
+            const f32 toi = ds_BodyCCDShapesVsStaticShapes(tmp, bcomp, pipeline, sim, sweeps);
+            const ds_Array(ds_SensorHit) body_sensors_hit = ds_BodyCCDShapesVsStaticSensors(hit_mem, tmp, pipeline, sim, sweeps, toi);
             ds_Assert(sensors_hit.buf == NULL || body_sensors_hit.buf == sensors_hit.buf + sensors_hit.length);
             if (sensors_hit.buf == NULL)
             {
