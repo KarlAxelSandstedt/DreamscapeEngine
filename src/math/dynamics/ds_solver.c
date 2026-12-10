@@ -307,11 +307,6 @@ ds_Array(ds_ShapeSweep) ds_BodyShapeSweeps(struct arena *mem, const struct ds_Dy
     for (i32 i = b->shape_list.first; i != DLL_SENTINEL; i = s->body_shape.next)
     {
         s = pipeline->shape_pool.buf + i;
-        if (ds_ShapeSensorCheck(s))
-        {
-            continue;
-        }
-
         const struct c_Shape *cs = c_ShapeDBShape(pipeline->external->cshape_db, s->cshape_handle);
 
         /* motion upper-bound of any shape particle: */
@@ -353,6 +348,11 @@ f32 ds_BodyCCDShapesVsStaticShapes(struct arena *tmp, struct ds_BodyCompute *bco
     {
         const struct ds_ShapeSweep *sweep = sweeps.buf + k;
         const struct ds_Shape *s = pipeline->shape_pool.buf + sweep->shape;
+        if (ds_ShapeSensorCheck(s))
+        {
+            continue;
+        }
+
         const struct BVHLeaf *leaf = pipeline->bvh[DS_MOTION_DYNAMIC].leaf.buf + s->proxy;
         const ds_Array(u32) query = BVHQuery(tmp, &pipeline->bvh[DS_MOTION_STATIC], &sweep->bbox, leaf->category, leaf->filter, leaf->group);
         for (u32 j = 0; j < query.length; ++j)
@@ -409,6 +409,11 @@ ds_Array(ds_SensorHit) ds_BodyCCDShapesVsStaticSensors(struct arena *mem, struct
     {
         const struct ds_ShapeSweep *sweep = sweeps.buf + k;
         const struct ds_Shape *s = pipeline->shape_pool.buf + sweep->shape;
+        if (ds_ShapeSensorCheck(s))
+        {
+            continue;
+        }
+
         const struct BVHLeaf *leaf = pipeline->bvh[DS_MOTION_DYNAMIC].leaf.buf + s->proxy;
         const ds_Array(u32) query = BVHQuery(tmp, &pipeline->static_sensor_bvh, &sweep->bbox, leaf->category, leaf->filter, leaf->group);
         for (u32 j = 0; j < query.length; ++j)
@@ -445,6 +450,69 @@ ds_Array(ds_SensorHit) ds_BodyCCDShapesVsStaticSensors(struct arena *mem, struct
                 }
 
                 sensors_hit.buf[sensors_hit.length] = (struct ds_SensorHit) { .sensor = s_sensor->sensor, .shape = sweep->shape };
+                sensors_hit.length += 1;
+            }
+        }
+    }
+    ArenaPopPacked(mem, sizeof(struct ds_SensorHit)*(arr.len - sensors_hit.length));
+
+    ProfZoneEnd;
+    return sensors_hit;
+}
+
+ds_Array(ds_SensorHit) ds_BodyCCDSensorsVsStaticShapes(struct arena *mem, struct arena *tmp, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const ds_Array(ds_ShapeSweep) sweeps, const f32 toi)
+{
+    ProfZone;
+    struct memArray arr = ArenaPushAlignedAll(mem, sizeof(struct ds_SensorHit), sizeof(u32));
+    ds_Array(ds_SensorHit) sensors_hit =
+    {
+        .buf = arr.addr,
+        .length = 0,
+        .base = U32_MAX,
+    };
+
+    /* from t = 0 on; jointed bodies included */
+    for (u32 k = 0; k < sweeps.length; ++k)
+    {
+        const struct ds_ShapeSweep *sweep = sweeps.buf + k;
+        const struct ds_Shape *s = pipeline->shape_pool.buf + sweep->shape;
+        if (!ds_ShapeSensorCheck(s))
+        {
+            continue;
+        }
+
+        const struct BVHLeaf *leaf = pipeline->moving_sensor_bvh.leaf.buf + s->proxy;
+        const ds_Array(u32) query = BVHQuery(tmp, &pipeline->bvh[DS_MOTION_STATIC], &sweep->bbox, 0, leaf->filter, 0);
+        for (u32 j = 0; j < query.length; ++j)
+        {
+            const struct ds_Shape *s_static = pipeline->shape_pool.buf + query.buf[j];
+            const struct ds_SensorPairKey key = ds_SensorPairKeyInit(s->sensor, s_static->id.val);
+            if (ds_SensorShapePairLookup(pipeline, key).index != U32_MAX)
+            {
+                continue;
+            }
+
+            const struct c_Shape *cs_static = c_ShapeDBShape(pipeline->external->cshape_db, s_static->cshape_handle);
+            const struct ds_Body *b_static = pipeline->body_pool.buf + s_static->body;
+            const struct ds_BodySim *sim_static = pipeline->solver_set_pool.buf[b_static->set].body_sim_pool.buf + b_static->sim;
+
+            struct ds_TimeOfImpactArg arg_static;
+            ds_TimeOfImpactArgShape(&arg_static, cs_static, &s_static->t_local, &sim_static->world, &sim_static->world, sim_static->local_center_of_mass, sim->world_center_of_mass);
+
+            /* TODO: TOIShapeTest, as in ds_BodyCCDShapesVsStaticSensors */
+            const f32 t = (s_static->cshape_type == C_SHAPE_TRI_MESH)
+                        ? ds_TimeOfImpactConcave(tmp, &arg_static, &sweep->arg, toi)
+                        : ds_TimeOfImpactConvex(&arg_static, &sweep->arg, toi);
+
+            if (t < toi)
+            {
+                if (sensors_hit.length == arr.len)
+                {
+                    Log(T_SYSTEM, S_FATAL, "Out of memory in %s\n", __func__);
+                    FatalCleanupAndExit();
+                }
+
+                sensors_hit.buf[sensors_hit.length] = (struct ds_SensorHit) { .sensor = s->sensor, .shape = query.buf[j] };
                 sensors_hit.length += 1;
             }
         }
@@ -495,6 +563,14 @@ void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_Proxy
                 sensors_hit.buf = body_sensors_hit.buf;
             }
             sensors_hit.length += body_sensors_hit.length;
+
+            const ds_Array(ds_SensorHit) static_shapes_hit = ds_BodyCCDSensorsVsStaticShapes(hit_mem, tmp, pipeline, sim, sweeps, toi);
+            ds_Assert(sensors_hit.buf == NULL || static_shapes_hit.buf == sensors_hit.buf + sensors_hit.length);
+            if (sensors_hit.buf == NULL)
+            {
+                sensors_hit.buf = static_shapes_hit.buf;
+            }
+            sensors_hit.length += static_shapes_hit.length;
             ArenaPopScratch();
         }
 

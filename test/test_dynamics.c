@@ -5585,6 +5585,198 @@ static struct test_Output DynamicsSensorCCDTest(struct test_Environment *env)
 	return output;
 }
 
+#define SENSOR_STATIC_SWEEP_TEST_LANES  5
+#define SENSOR_STATIC_SWEEP_TEST_TICKS  8
+
+/*
+ * Fast sensors swept against static shapes, one run with continuous collision and one without (the control).
+ * Lanes 10 m apart in z, no gravity, every sensor with both event flags. In each lane a dynamic body starts at
+ * x = -3 and moves along x at 120 m/s: 2 m per tick, fast every tick. A thin static wall (half x 0.05) stands at
+ * x = 0; in the crossing tick (2) neither the body's start pose (x = -1) nor its end pose (x = 1) overlaps it.
+ *   lane 0: the body has only a sensor box (half width 0.25) and crosses the wall;
+ *   lane 1: the body has a box (half width 0.25) and a small sensor box (half width 0.1) at its center; a
+ *           second static wall at x = -0.5 stops the box, so the sensor never reaches the wall at x = 0;
+ *   lane 2: as lane 0, but the sensor's filter ignores the wall's category;
+ *   lane 3: as lane 0, but the wall is a flat mesh (4 x 4 m), its body turned so that the mesh stands in the
+ *           x = 0 plane;
+ *   lane 4: as lane 1 without the second wall; the body is joined to the wall's body by a slack distance joint,
+ *           so its box passes the wall.
+ * Checked with continuous collision: lanes 0, 3 and 4 get BODY_BEGIN, SHAPE_BEGIN, SHAPE_END and BODY_END, in
+ * that order, all in tick 2; lanes 1 and 2 get no event. Without it no lane gets an event. No lane keeps a pair.
+ */
+static u32 SensorStaticSweepTestRun(const u32 continuous)
+{
+    struct arena mem = ArenaAlloc(NULL, 32*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 64, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+    pipeline.config_pending.solver.enable_continuous = continuous;
+    pipeline.config_pending.solver.gravity = V3Zero();
+    ds_DynamicsConfigUpdatePending(&pipeline);
+    u32 success = 1;
+
+    struct c_Shape wall_src = { .type = C_SHAPE_CONVEX_HULL };
+    wall_src.hull = DcelBox(&mem, V3(0.05f, 2.0f, 2.0f));
+    struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL };
+    box_src.hull = DcelBox(&mem, V3(0.25f, 0.25f, 0.25f));
+    struct c_Shape small_src = { .type = C_SHAPE_CONVEX_HULL };
+    small_src.hull = DcelBox(&mem, V3(0.1f, 0.1f, 0.1f));
+    const struct c_Shape mesh_src = SensorMeshTestGrid(&mem, 2, 2.0f);
+    const u32 wall_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sensor_sweep_wall"), &wall_src).index;
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sensor_sweep_box"), &box_src).index;
+    const u32 small_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sensor_sweep_small"), &small_src).index;
+    const u32 mesh_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("sensor_sweep_mesh"), &mesh_src).index;
+
+    const u32 both = DS_SHAPE_SENSOR | DS_SENSOR_EMIT_SHAPE_OVERLAP | DS_SENSOR_EMIT_BODY_OVERLAP;
+    const struct ds_ShapePrefab wall_prefab =
+    {
+        .cshape = wall_cshape,
+        .density = 1.0f,
+        .friction = 0.8f,
+    };
+    const struct ds_ShapePrefab mesh_prefab =
+    {
+        .cshape = mesh_cshape,
+        .density = 1.0f,
+        .friction = 0.8f,
+    };
+    const struct ds_ShapePrefab box_prefab =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .friction = 0.8f,
+    };
+    const struct ds_ShapePrefab box_sensor_prefab =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .friction = 0.8f,
+        .pool_flags = both,
+    };
+    const struct ds_ShapePrefab small_sensor_prefab =
+    {
+        .cshape = small_cshape,
+        .density = 1.0f,
+        .friction = 0.8f,
+        .pool_flags = both,
+    };
+
+    const ds_Transform t_identity = ds_TransformIdentity();
+    const struct ds_BodyPrefab static_prefab = { .motion = DS_MOTION_STATIC };
+    const ds_Transform beside = { .rotation = QIdentity(), .position = V3(0.0f, 0.0f, 5.0f) };
+    const u32 ignored = (u32) 1 << 8;
+
+    /*
+     * external ids of lane k: wall body 100 + k, wall 200 + k, second wall body 300 + k, second wall 400 + k,
+     * moving body 1000 + k, its sensor 1100 + k, its box 1200 + k
+     */
+    ds_BodyId wall_body[SENSOR_STATIC_SWEEP_TEST_LANES];
+    ds_ShapeId wall[SENSOR_STATIC_SWEEP_TEST_LANES];
+    ds_ShapeId sensor[SENSOR_STATIC_SWEEP_TEST_LANES];
+    for (u32 k = 0; k < SENSOR_STATIC_SWEEP_TEST_LANES; ++k)
+    {
+        const f32 z = 10.0f*(f32) k;
+        ds_TransformWorld t_wall =
+        {
+            .rotation = QIdentity(),
+            .position = V3F64Add(dynamics_test_origin[0], V3Promote(V3(0.0f, 0.0f, z))),
+        };
+        if (k == 3)
+        {
+            t_wall.rotation = QUnitAxisAngle(V3(0.0f, 0.0f, 1.0f), 0.5f*F32_PI);
+        }
+
+        wall_body[k] = ds_BodyAdd(&pipeline, &static_prefab, &t_wall, 100 + k);
+        const u32 wall_category = (k == 2) ? ignored : 0;
+        const struct ds_ShapePrefab *prefab = (k == 3) ? &mesh_prefab : &wall_prefab;
+        wall[k] = ds_ShapeAdd(&pipeline, prefab, &t_identity, wall_body[k], wall_category, 0, 0, 200 + k);
+
+        if (k == 1)
+        {
+            const ds_BodyId second_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(-0.5f, 0.0f, z), 300 + k);
+            ds_ShapeAdd(&pipeline, &wall_prefab, &t_identity, second_body, 0, 0, 0, 400 + k);
+        }
+
+        const ds_BodyId body = SensorFetchTestBody(&pipeline, DS_MOTION_DYNAMIC, V3(-3.0f, 0.0f, z), 1000 + k);
+        if (k == 1 || k == 4)
+        {
+            ds_ShapeAdd(&pipeline, &box_prefab, &t_identity, body, 0, 0, 0, 1200 + k);
+            sensor[k] = ds_ShapeAdd(&pipeline, &small_sensor_prefab, &t_identity, body, 0, 0, 0, 1100 + k);
+        }
+        else
+        {
+            const u32 filter = (k == 2) ? ignored : 0;
+            sensor[k] = ds_ShapeAdd(&pipeline, &box_sensor_prefab, &t_identity, body, 0, filter, 0, 1100 + k);
+        }
+        ds_BodyVelocitySet(&pipeline, body, V3(120.0f, 0.0f, 0.0f), V3Zero());
+
+        if (k == 4)
+        {
+            struct ds_DistanceJointPrefab joint_prefab;
+            ds_DistanceJointPrefabRange(&joint_prefab, Intv(1.0f, 1000.0f), ds_BreakageOptionNone());
+            ds_DistanceJointAdd(&pipeline, &joint_prefab, body, &t_identity, wall_body[k], &beside, 500 + k);
+        }
+    }
+
+    struct sensor_TestLog *log = ArenaPushZero(&mem, sizeof(struct sensor_TestLog));
+    while (pipeline.frames_completed < SENSOR_STATIC_SWEEP_TEST_TICKS)
+    {
+        SensorEventTestTick(log, &pipeline);
+    }
+
+    const u32 bb = PHYSICS_EVENT_SENSOR_BODY_BEGIN;
+    const u32 be = PHYSICS_EVENT_SENSOR_BODY_END;
+    const u32 sb = PHYSICS_EVENT_SENSOR_SHAPE_BEGIN;
+    const u32 se = PHYSICS_EVENT_SENSOR_SHAPE_END;
+    const u64 ns_now = pipeline.frames_completed*pipeline.ns_tick;
+    for (u32 k = 0; k < SENSOR_STATIC_SWEEP_TEST_LANES; ++k)
+    {
+        struct sensor_TestExpect x = { .sensor = sensor[k].val, .sensor_external = 1100 + k };
+        if (continuous && (k == 0 || k == 3 || k == 4))
+        {
+            SensorEventTestExpect(&x, bb, 2, wall_body[k].val, 100 + k);
+            SensorEventTestExpect(&x, sb, 2, wall[k].val, 200 + k);
+            SensorEventTestExpect(&x, se, 2, wall[k].val, 200 + k);
+            SensorEventTestExpect(&x, be, 2, wall_body[k].val, 100 + k);
+        }
+
+        if (!SensorEventTestMatch(log, &x))
+        {
+            fprintf(stdout, "    continuous %u, lane %u: %u events expected, got\n", continuous, k, x.count);
+            SensorEventTestPrint(log, 1100 + k);
+            success = 0;
+        }
+
+        ArenaPushRecord(&mem);
+        const ds_Array(ds_SensorData) shapes = ds_SensorFetchShapeData(&mem, &pipeline, sensor[k], ns_now);
+        if (shapes.length != 0)
+        {
+            fprintf(stdout, "    continuous %u, lane %u: %u pairs kept, none expected\n", continuous, k, shapes.length);
+            success = 0;
+        }
+        ArenaPopRecord(&mem);
+    }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return success;
+}
+
+/* fast sensors swept against static shapes (SensorStaticSweepTestRun) */
+static struct test_Output DynamicsSensorStaticSweepTest(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+    TEST_TRUE(SensorStaticSweepTestRun(1));
+    TEST_TRUE(SensorStaticSweepTestRun(0));
+
+	return output;
+}
+
 #define SNAPSHOT_CACHE_TEST_BOXES       2       /* per side */
 #define SNAPSHOT_CACHE_TEST_SLEEP_TICKS 600     /* the boxes fall asleep well before */
 #define SNAPSHOT_CACHE_TEST_MAX         1       /* the lowered cache_count_max */
@@ -12442,6 +12634,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsSensorMeshTest,
     DynamicsMeshMotionTest,
     DynamicsSensorCCDTest,
+    DynamicsSensorStaticSweepTest,
     DynamicsSnapshotCacheMaxTest,
     DynamicsMeshArrayStatsTest,
     DynamicsShapeTest,
