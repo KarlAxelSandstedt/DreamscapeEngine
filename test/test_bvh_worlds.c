@@ -1113,7 +1113,7 @@ static const struct WorldRecording *WorldRecordingGet(const u32 scene, const u32
     const struct ds_ShapePrefab box_prefab = { .cshape = box_cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
     const struct ds_ShapePrefab heavy_prefab = { .cshape = heavy_cshape, .density = 40.0f, .restitution = 0.0f, .friction = 0.3f };
     const struct ds_BodyPrefab static_prefab = { .motion = DS_MOTION_STATIC };
-    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
     const ds_Transform t_local = ds_TransformIdentity();
 
     const ds_TransformWorld t_floor = { .rotation = QIdentity(), .position = V3Promote(V3(0.0f, -0.5f, 0.0f)) };

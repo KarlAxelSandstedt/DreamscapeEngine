@@ -286,7 +286,7 @@ static ds_BodyId DynamicsTestBoxAdd(struct arena *mem, struct ds_Dynamics *pipel
     const struct c_Shape src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(mem, box->hw) };
     const struct slot slot = c_ShapeDBAdd(cshape_db, id, &src);
 
-    const struct ds_BodyPrefab body_prefab = { .motion = (box->dynamic) ? DS_MOTION_DYNAMIC : DS_MOTION_STATIC };
+    const struct ds_BodyPrefab body_prefab = { .motion = (box->dynamic) ? DS_MOTION_DYNAMIC : DS_MOTION_STATIC, .gravity_scale = 1.0f };
     const ds_TransformWorld t_world = { .rotation = box->rotation, .position = V3F64Add(origin, V3Promote(box->position)) };
     const ds_BodyId body = ds_BodyAdd(pipeline, &body_prefab, &t_world, index);
 
@@ -1264,7 +1264,7 @@ static u32 DynamicsExternalTestRun(void)
     /* the row: each body and shape is added with its id */
     const struct c_Shape src = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.5f, 0.5f, 0.5f)) };
     const struct ds_ShapePrefab shape_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("external_box"), &src).index, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
-    const struct ds_BodyPrefab body_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const struct ds_BodyPrefab body_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
     const ds_Transform t_local = ds_TransformIdentity();
     ds_BodyId body[EXTERNAL_TEST_BOXES];
     u32 shape[EXTERNAL_TEST_BOXES];
@@ -1405,7 +1405,7 @@ static struct test_Output DynamicsExternalTest(struct test_Environment *env)
 /* Add a dynamic box with collision shape cshape as entity at dynamics_test_origin[0] + position */
 static ds_BodyId SnapshotReuseTestBoxAdd(struct ds_Dynamics *pipeline, const u32 cshape, const v3 position, const u32 entity)
 {
-    const struct ds_BodyPrefab body_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const struct ds_BodyPrefab body_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
     const ds_TransformWorld t_world = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(position)) };
     const ds_BodyId body = ds_BodyAdd(pipeline, &body_prefab, &t_world, entity);
     const struct ds_ShapePrefab shape_prefab = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f };
@@ -1617,7 +1617,7 @@ static u32 SensorTestRun(void)
 
     /* a static body and a dynamic body, each with a solid shape and a sensor shape */
     const struct ds_BodyPrefab static_prefab = { .motion = DS_MOTION_STATIC };
-    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
     const ds_TransformWorld t_static = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(V3(0.0f, 0.0f, 0.0f))) };
     const ds_TransformWorld t_dynamic = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(V3(5.0f, 3.0f, 0.0f))) };
     const struct ds_ShapePrefab sensor_prefab_static = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR | SENSOR_TEST_FLAG_A };
@@ -1714,7 +1714,7 @@ static struct test_Output DynamicsSensorTest(struct test_Environment *env)
 /* Add a body of the given motion at dynamics_test_origin[0] + position with one box shape per local offset */
 static ds_BodyId SensorPhaseTestBodyAdd(ds_ShapeId *shape, struct ds_Dynamics *pipeline, const u32 motion, const struct ds_ShapePrefab *prefab, const v3 position, const v3 *offset, const u32 offset_count, const u32 category)
 {
-    const struct ds_BodyPrefab body_prefab = { .motion = motion };
+    const struct ds_BodyPrefab body_prefab = { .motion = motion, .gravity_scale = 1.0f };
     const ds_TransformWorld t_world = { .rotation = QIdentity(), .position = V3F64Add(dynamics_test_origin[0], V3Promote(position)) };
     const ds_BodyId body = ds_BodyAdd(pipeline, &body_prefab, &t_world, DS_EXTERNAL_ID_NULL);
     for (u32 i = 0; i < offset_count; ++i)
@@ -2364,7 +2364,7 @@ static u32 SensorMassTestRun(void)
     const struct ds_ShapePrefab zone_prefab = { .cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("mass_zone"), &zone_src).index, .density = 0.0f, .restitution = 0.0f, .friction = 0.8f, .pool_flags = DS_SHAPE_SENSOR };
     const ds_Transform t_box = { .rotation = QIdentity(), .position = V3(0.2f, 0.1f, 0.0f) };
     const ds_Transform t_zone = { .rotation = QIdentity(), .position = V3(3.0f, 0.0f, 0.0f) };
-    const struct ds_BodyPrefab body_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const struct ds_BodyPrefab body_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
 
     ds_BodyId body[4];
     for (u32 i = 0; i < 4; ++i)
@@ -2778,7 +2778,7 @@ static u32 SensorFetchTestCompare(struct arena *mem, const struct sensor_TestFet
 /* a body of the given motion at dynamics_test_origin[0] + position */
 static ds_BodyId SensorFetchTestBody(struct ds_Dynamics *pipeline, const u32 motion, const v3 position, const u64 id)
 {
-    const struct ds_BodyPrefab prefab = { .motion = motion };
+    const struct ds_BodyPrefab prefab = { .motion = motion, .gravity_scale = 1.0f };
     const ds_TransformWorld t_world =
     {
         .rotation = QIdentity(),
@@ -5907,7 +5907,7 @@ static struct test_Output DynamicsShapeTest(struct test_Environment *env)
         cshape_index[i] = slot.index;
     }
 
-    const struct ds_BodyPrefab body_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const struct ds_BodyPrefab body_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
     const ds_TransformWorld t_body = { .rotation = QNormalize(Q(0.3f, -0.5f, 0.1f, 0.8f)), .position = V3F64(1e6, -1e6, 1e6) };
     const ds_BodyId body_id = ds_BodyAdd(&pipeline, &body_prefab, &t_body, 0);
     struct ds_Body *body = ds_BodyLookup(&pipeline, body_id).address;
@@ -6068,7 +6068,7 @@ static struct test_Output DynamicsBodyTest(struct test_Environment *env)
     const struct c_Shape *cshape = slot.address;
     const f32 volume = cshape->volume;
 
-    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
     const struct ds_BodyPrefab static_prefab = { .motion = DS_MOTION_STATIC };
     const ds_TransformWorld t_a = { .rotation = QIdentity(), .position = V3F64(10.0, 20.0, 30.0) };
     const ds_TransformWorld t_b = { .rotation = QNormalize(Q(0.1f, 0.2f, 0.3f, 0.9f)), .position = V3F64(-5.0, 0.0, 5.0) };
@@ -6192,7 +6192,7 @@ static struct test_Output DynamicsBodyExtentTest(struct test_Environment *env)
         { .rotation = QUnitAxisAngle(V3(0.0f, 1.0f, 0.0f), 0.5f*F32_PI), .position = V3(-1.0f, 0.5f, 0.5f) },
     };
 
-    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
     const struct ds_BodyPrefab static_prefab = { .motion = DS_MOTION_STATIC };
     const ds_TransformWorld t_world = { .rotation = QIdentity(), .position = V3F64(0.0, 0.0, 0.0) };
     const ds_BodyId a = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_world, 0);
@@ -6236,6 +6236,116 @@ static struct test_Output DynamicsBodyExtentTest(struct test_Environment *env)
         const struct ds_BodySim *sim = pipeline.solver_set_pool.buf[body->set].body_sim_pool.buf + body->sim;
         TEST_NOT_ZERO(sim->min_extent == F32_MAX_POSITIVE_NORMAL && sim->max_extent.x == 0.0f && sim->max_extent.y == 0.0f && sim->max_extent.z == 0.0f);
     }
+
+    ds_DynamicsConfigPop(&pipeline);
+    ds_DynamicsDealloc(&pipeline);
+    c_ShapeDBDealloc(&cshape_db);
+    ArenaFree(&mem);
+    return output;
+}
+
+#define GRAVITY_SCALE_TEST_TICKS    10
+
+/*
+The body prefab's gravity_scale, in free fall under the default gravity for GRAVITY_SCALE_TEST_TICKS ticks, 5 m
+apart: dynamic boxes (half width 0.25, centred on their origin) with scale 1, 2 and 0, and a dynamic body with only
+a sensor (no mass), scale 1, moving at 1 m/s along x. Checked: the scale-2 box's velocity is exactly twice the
+scale-1 box's (the scale and the step are powers of two apart); the scale-0 box and the massless body keep their
+height exactly, the massless body's vertical velocity stays 0; a snapshot restores every body's scale.
+*/
+static struct test_Output DynamicsGravityScaleTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    struct arena mem = ArenaAlloc(NULL, 64*1024*1024);
+    struct c_ShapeDB cshape_db = { 0 };
+    c_ShapeDBAlloc(NULL, &cshape_db, 32, GROWABLE);
+    const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db };
+    struct ds_Dynamics pipeline = ds_DynamicsAllocDefault(&external, NSEC_PER_SEC / 60);
+    ds_DynamicsConfigPush(&pipeline);
+
+    struct c_Shape box_src = { .type = C_SHAPE_CONVEX_HULL };
+    box_src.hull = DcelBox(&mem, V3(0.25f, 0.25f, 0.25f));
+    const u32 box_cshape = c_ShapeDBAdd(&cshape_db, Utf8Inline("gravity_scale_box"), &box_src).index;
+    const struct ds_ShapePrefab box_prefab =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .friction = 0.5f,
+    };
+    const struct ds_ShapePrefab sensor_prefab =
+    {
+        .cshape = box_cshape,
+        .density = 1.0f,
+        .friction = 0.5f,
+        .pool_flags = DS_SHAPE_SENSOR,
+    };
+
+    const f32 scale[4] = { 1.0f, 2.0f, 0.0f, 1.0f };
+    const ds_Transform t_identity = ds_TransformIdentity();
+    ds_BodyId body[4];
+    for (u32 k = 0; k < 4; ++k)
+    {
+        const struct ds_BodyPrefab prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = scale[k] };
+        const ds_TransformWorld t_world = { .rotation = QIdentity(), .position = V3F64(5.0*(f64) k, 0.0, 0.0) };
+        body[k] = ds_BodyAdd(&pipeline, &prefab, &t_world, k);
+        const struct ds_ShapePrefab *shape_prefab = (k == 3) ? &sensor_prefab : &box_prefab;
+        ds_ShapeAdd(&pipeline, shape_prefab, &t_identity, body[k], 0, 0, 0, DS_EXTERNAL_ID_NULL);
+    }
+    ds_BodyVelocitySet(&pipeline, body[3], V3(1.0f, 0.0f, 0.0f), V3Zero());
+
+    for (u32 tick = 0; tick < GRAVITY_SCALE_TEST_TICKS; ++tick)
+    {
+        SnapshotTestTick(&pipeline);
+    }
+
+    const struct ds_BodySim *sim[4];
+    for (u32 k = 0; k < 4; ++k)
+    {
+        const struct ds_Body *b = ds_BodyLookup(&pipeline, body[k]).address;
+        sim[k] = pipeline.solver_set_pool.buf[b->set].body_sim_pool.buf + b->sim;
+    }
+
+    const struct ds_Body *b0 = ds_BodyLookup(&pipeline, body[0]).address;
+    const struct ds_Body *b1 = ds_BodyLookup(&pipeline, body[1]).address;
+    const struct ds_Body *b3 = ds_BodyLookup(&pipeline, body[3]).address;
+    const v3 v0 = pipeline.solver_set_pool.buf[b0->set].body_compute_pool.buf[b0->sim].linear_velocity;
+    const v3 v1 = pipeline.solver_set_pool.buf[b1->set].body_compute_pool.buf[b1->sim].linear_velocity;
+    const v3 v_massless = pipeline.solver_set_pool.buf[b3->set].body_compute_pool.buf[b3->sim].linear_velocity;
+    const u32 doubled = v0.y < 0.0f && v1.x == 2.0f*v0.x && v1.y == 2.0f*v0.y && v1.z == 2.0f*v0.z;
+    if (!doubled)
+    {
+        fprintf(stdout, "    velocity (%g, %g, %g) at scale 1, (%g, %g, %g) at scale 2\n", v0.x, v0.y, v0.z, v1.x, v1.y, v1.z);
+    }
+    TEST_NOT_ZERO(doubled);
+
+    const u32 held = sim[2]->world.position.y == 0.0 && sim[3]->world.position.y == 0.0 && v_massless.y == 0.0f && v_massless.x > 0.0f;
+    if (!held)
+    {
+        fprintf(stdout, "    heights %g (scale 0), %g (no mass); the massless body's velocity (%g, %g, %g)\n",
+                sim[2]->world.position.y, sim[3]->world.position.y, v_massless.x, v_massless.y, v_massless.z);
+    }
+    TEST_NOT_ZERO(held);
+
+    ArenaPushRecord(&mem);
+    const u64 size = ds_DynamicsSerializeSize(&pipeline);
+    struct SS snap = SSAlloc(&mem, size);
+    ds_DynamicsSerialize(&snap, &pipeline);
+    snap.bit_index = 0;
+    struct ds_Dynamics copy;
+    const u32 restored = ds_DynamicsTryDeserialize(&mem, &snap, &copy, &external);
+    TEST_NOT_ZERO(restored);
+    if (restored)
+    {
+        for (u32 k = 0; k < 4; ++k)
+        {
+            const struct ds_Body *b = ds_BodyLookup(&copy, body[k]).address;
+            const struct ds_BodySim *copy_sim = copy.solver_set_pool.buf[b->set].body_sim_pool.buf + b->sim;
+            TEST_NOT_ZERO(copy_sim->gravity_scale == scale[k]);
+        }
+        ds_DynamicsDealloc(&copy);
+    }
+    ArenaPopRecord(&mem);
 
     ds_DynamicsConfigPop(&pipeline);
     ds_DynamicsDealloc(&pipeline);
@@ -8852,7 +8962,7 @@ static struct test_Output DynamicsVelocityCapTest(struct test_Environment *env)
 
     const struct c_Shape cube = { .type = C_SHAPE_CONVEX_HULL, .hull = DcelBox(&mem, V3(0.5f, 0.5f, 0.5f)) };
     const struct slot cube_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("cap_cube"), &cube);
-    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
     const ds_Transform t_local = ds_TransformIdentity();
     const ds_TransformWorld t_body = { .rotation = QIdentity(), .position = V3F64(0.0, 10.0, 0.0) };
     const ds_BodyId id = ds_BodyAdd(&pipeline, &dynamic_prefab, &t_body, 1);
@@ -8913,7 +9023,7 @@ static struct test_Output DynamicsSpeculativeSphereTest(struct test_Environment 
     const struct slot big_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("spec_big"), &big);
     const struct slot small_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("spec_small"), &small);
     const struct ds_BodyPrefab static_prefab = { .motion = DS_MOTION_STATIC };
-    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
     const ds_Transform t_local = ds_TransformIdentity();
     const f64 rest = 10.5;
     const f64 gap = 0.01;
@@ -8991,7 +9101,7 @@ static struct test_Output DynamicsSpeculativeHullTest(struct test_Environment *e
     const struct slot sphere_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("spec_sphere"), &sphere);
     const struct slot capsule_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("spec_capsule"), &capsule);
     const struct slot cube_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("spec_cube"), &cube);
-    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
     const ds_Transform t_local = ds_TransformIdentity();
     const q along_x = QUnitAxisAngle(V3(0.0f, 0.0f, 1.0f), -F32_PI/2.0f);
     const u32 cshape[3] = { sphere_slot.index, capsule_slot.index, cube_slot.index };
@@ -9269,7 +9379,7 @@ static ds_BodyId DynamicsWarmShapeAdd(struct arena *mem, struct ds_Dynamics *pip
     }
     const struct slot slot = c_ShapeDBAdd(cshape_db, id, &src);
 
-    const struct ds_BodyPrefab body_prefab = { .motion = (ws->dynamic) ? DS_MOTION_DYNAMIC : DS_MOTION_STATIC };
+    const struct ds_BodyPrefab body_prefab = { .motion = (ws->dynamic) ? DS_MOTION_DYNAMIC : DS_MOTION_STATIC, .gravity_scale = 1.0f };
     const ds_TransformWorld t_world = { .rotation = ws->rotation, .position = V3Promote(ws->position) };
     const ds_BodyId body = ds_BodyAdd(pipeline, &body_prefab, &t_world, index);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = ws->friction };
@@ -9475,7 +9585,7 @@ static ds_BodyId SlideWarmAdd(struct arena *mem, struct ds_Dynamics *pipeline, s
     }
     const struct slot slot = c_ShapeDBAdd(cshape_db, id, &src);
 
-    const struct ds_BodyPrefab body_prefab = { .motion = (dynamic) ? DS_MOTION_DYNAMIC : DS_MOTION_STATIC };
+    const struct ds_BodyPrefab body_prefab = { .motion = (dynamic) ? DS_MOTION_DYNAMIC : DS_MOTION_STATIC, .gravity_scale = 1.0f };
     const ds_TransformWorld t_world = { .rotation = rotation, .position = V3Promote(position) };
     const ds_BodyId body = ds_BodyAdd(pipeline, &body_prefab, &t_world, index);
     const struct ds_ShapePrefab shape_prefab = { .cshape = slot.index, .density = 1.0f, .restitution = 0.0f, .friction = friction };
@@ -9595,7 +9705,7 @@ static struct test_Output DynamicsMassRejectTest(struct test_Environment *env)
     const struct slot slot = c_ShapeDBAdd(&cshape_db, id, &src);
     const struct c_Shape *cshape = slot.address;
 
-    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
     const struct ds_BodyPrefab static_prefab = { .motion = DS_MOTION_STATIC };
     const ds_TransformWorld t_dynamic = { .rotation = QIdentity(), .position = V3F64(0.0, 0.0, 0.0) };
     const ds_TransformWorld t_static = { .rotation = QIdentity(), .position = V3F64(0.0, 3.0, 0.0) };
@@ -10064,7 +10174,7 @@ static struct test_Output DynamicsSpeculativeMeshTest(struct test_Environment *e
     const struct slot sphere_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("spec_sphere"), &sphere);
     const struct slot capsule_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("spec_capsule"), &capsule);
     const struct slot cube_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("spec_cube"), &cube);
-    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC };
+    const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
     const ds_Transform t_local = ds_TransformIdentity();
     const q along_x = QUnitAxisAngle(V3(0.0f, 0.0f, 1.0f), -F32_PI/2.0f);
     const u32 cshape[3] = { sphere_slot.index, capsule_slot.index, cube_slot.index };
@@ -12170,6 +12280,7 @@ static struct test_Output (*dynamics_tests[])(struct test_Environment *) =
     DynamicsShapeTest,
     DynamicsBodyTest,
     DynamicsBodyExtentTest,
+    DynamicsGravityScaleTest,
     DynamicsFastCheckTest,
     DynamicsContactTest,
     DynamicsIslandTest,

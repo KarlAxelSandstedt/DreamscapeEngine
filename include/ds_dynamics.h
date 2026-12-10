@@ -562,6 +562,7 @@ struct ds_BodyPrefab
 
     struct DLL   shape_list;         /* shape prefab instance list */
 	u32	            motion;	            /* DS_MOTION_STATIC, DS_MOTION_DYNAMIC or DS_MOTION_KINEMATIC */
+    f32             gravity_scale;
 
     //TODO pre-compute...?
 	//f32 	        mass;			    /* total body mass */
@@ -625,6 +626,7 @@ struct ds_BodySim
     u32             flags;
     f32             inv_mass;                   /* Inverse mass                                         */
 	f32 		    mass;			            /* total body mass                                      */
+    f32             gravity_scale;
 	ds_TransformWorld world;	                /* local body frame to world transform. Rotation is 
                                                    about the local origin (not center of mass!)         */
 	v3		        local_center_of_mass;	    /* local body frame center of mass                      */

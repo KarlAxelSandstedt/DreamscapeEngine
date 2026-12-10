@@ -181,8 +181,10 @@ void ds_BodyIntegrateExternalForcesRange(struct ds_Dynamics *pipeline, const u32
             continue;
         }
 
-        /* integrate new velocities using external forces */
-        const v3 linear_velocity = V3AddScaled(bcomp->linear_velocity, g_solver_config->gravity, pipeline->timestep);
+        /* integrate new velocities using external forces; a body without mass gets no gravity */
+        const struct ds_BodySim *sim = active->body_sim_pool.buf + i;
+        const f32 gravity_scale = (sim->inv_mass > 0.0f) ? sim->gravity_scale : 0.0f;
+        const v3 linear_velocity = V3AddScaled(bcomp->linear_velocity, g_solver_config->gravity, gravity_scale*pipeline->timestep);
 		bcomp->linear_velocity = V3Scale(linear_velocity, linear_damp);
 		bcomp->angular_velocity = V3Scale(bcomp->angular_velocity, angular_damp);
     }
@@ -382,9 +384,10 @@ f32 ds_BodyCCDStatic(struct arena *tmp, struct ds_BodyCompute *bcomp, const stru
 
     if (toi < 1.0f)
     {
+        const f32 gravity_scale = (sim->inv_mass > 0.0f) ? sim->gravity_scale : 0.0f;
         bcomp->delta_position = V3Scale(bcomp->delta_position, toi);
         bcomp->rotation = QNLerp(sim->world.rotation, bcomp->rotation, toi);
-        bcomp->linear_velocity = V3AddScaled(bcomp->linear_velocity, g_solver_config->gravity, -(1.0f - toi)*pipeline->timestep);
+        bcomp->linear_velocity = V3AddScaled(bcomp->linear_velocity, g_solver_config->gravity, -(1.0f - toi)*gravity_scale*pipeline->timestep);
     }
     ProfZoneEnd;
     return toi;

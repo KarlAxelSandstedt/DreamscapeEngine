@@ -917,7 +917,7 @@ u32 ds_ProxyQueryTryDeserialize(struct SS *ss, struct ds_ProxyQuery *query)
 	return 1;
 }
 
-#define DS_BODY_SIM_SERIALIZE_SIZE (2*sizeof(u32) + 3*sizeof(f32) + SNAPSHOT_TRANSFORM_WORLD_SIZE + 2*SNAPSHOT_V3_SIZE + SNAPSHOT_V3F64_SIZE + 2*SNAPSHOT_M3_SIZE)
+#define DS_BODY_SIM_SERIALIZE_SIZE (2*sizeof(u32) + 4*sizeof(f32) + SNAPSHOT_TRANSFORM_WORLD_SIZE + 2*SNAPSHOT_V3_SIZE + SNAPSHOT_V3F64_SIZE + 2*SNAPSHOT_M3_SIZE)
 
 u64 ds_BodySimSerializeSize(const struct ds_BodySim *bsim)
 {
@@ -930,6 +930,7 @@ void ds_BodySimSerialize(struct SS *ss, const struct ds_BodySim *bsim)
 	SSWriteU32Le(ss, bsim->flags);
 	SSWriteF32Le(ss, bsim->inv_mass);
 	SSWriteF32Le(ss, bsim->mass);
+	SSWriteF32Le(ss, bsim->gravity_scale);
 	ds_TransformWorldSerialize(ss, &bsim->world);
 	V3Serialize(ss, bsim->local_center_of_mass);
 	V3F64Serialize(ss, bsim->world_center_of_mass);
@@ -950,6 +951,7 @@ u32 ds_BodySimTryDeserialize(struct SS *ss, struct ds_BodySim *bsim)
 	bsim->flags = SSReadU32Le(ss);
 	bsim->inv_mass = SSReadF32Le(ss);
 	bsim->mass = SSReadF32Le(ss);
+	bsim->gravity_scale = SSReadF32Le(ss);
 	ds_TransformWorldDeserialize(ss, &bsim->world);
 	V3Deserialize(ss, &bsim->local_center_of_mass);
 	V3F64Deserialize(ss, &bsim->world_center_of_mass);

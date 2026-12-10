@@ -113,7 +113,7 @@ static void KinematicTestTick(struct kinematic_TestWorld *world, const u32 count
 /* a body with one shape (world->cube or world->slab) of the given motion (DS_MOTION_STATIC, DS_MOTION_DYNAMIC or DS_MOTION_KINEMATIC) */
 static ds_BodyId KinematicTestBodyAdd(struct kinematic_TestWorld *world, const u32 cshape, const u32 motion, const v3f64 position, const u32 entity)
 {
-    const struct ds_BodyPrefab body_prefab = { .motion = motion };
+    const struct ds_BodyPrefab body_prefab = { .motion = motion, .gravity_scale = 1.0f };
     const ds_TransformWorld t_world = { .rotation = QIdentity(), .position = position };
     const ds_BodyId id = ds_BodyAdd(&world->pipeline, &body_prefab, &t_world, entity);
     const struct ds_ShapePrefab shape_prefab = { .cshape = cshape, .density = 1.0f, .restitution = 0.0f, .friction = 0.5f };

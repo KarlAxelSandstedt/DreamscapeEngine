@@ -641,6 +641,7 @@ struct slot led_RigidBodyPrefabAdd(struct led *led, const utf8 id, const u32 mot
 			struct ds_BodyPrefab *prefab = ds_SDBAdd(&led->mem_persistent, led->body_prefab_db, copy).address;
             DLLFlush(prefab->shape_list);
 			prefab->motion = motion;
+            prefab->gravity_scale = 1.0f;
         }
 	}
 

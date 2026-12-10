@@ -946,7 +946,9 @@ static struct test_Output SimMoverTickTest(struct test_Environment *env)
     slab_prefab->cshape = slab_shape.index; slab_prefab->density = 1.0f; slab_prefab->friction = 0.5f; slab_prefab->restitution = 0.0f; slab_prefab->pool_flags = 0;
     ds_SDB(ds_BodyPrefab) prefab_db = { 0 };
     ds_SDBAlloc(NULL, prefab_db, 32, GROWABLE);
-    ((struct ds_BodyPrefab *) ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("static")).address)->motion = DS_MOTION_STATIC;
+    struct ds_BodyPrefab *static_prefab = ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("static")).address;
+    static_prefab->motion = DS_MOTION_STATIC;
+    static_prefab->gravity_scale = 1.0f;
     const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db, .body_prefab_db = &prefab_db, .shape_prefab_db = &shape_prefab_db };
 
     struct ds_SimConfig config = ds_SimConfigDefault();
@@ -1456,8 +1458,12 @@ static struct test_Output ServerSceneTest(struct test_Environment *env)
     ds_SDB(ds_BodyPrefab) prefab_db = { 0 };
     ds_SDBAlloc(NULL, prefab_db, 32, GROWABLE);
     const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db, .body_prefab_db = &prefab_db, .shape_prefab_db = &shape_prefab_db };
-    ((struct ds_BodyPrefab *) ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("static")).address)->motion = DS_MOTION_STATIC;
-    ((struct ds_BodyPrefab *) ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("dynamic")).address)->motion = DS_MOTION_DYNAMIC;
+    struct ds_BodyPrefab *static_prefab = ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("static")).address;
+    static_prefab->motion = DS_MOTION_STATIC;
+    static_prefab->gravity_scale = 1.0f;
+    struct ds_BodyPrefab *dynamic_prefab = ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("dynamic")).address;
+    dynamic_prefab->motion = DS_MOTION_DYNAMIC;
+    dynamic_prefab->gravity_scale = 1.0f;
 
     struct ds_SimConfig config = ds_SimConfigDefault();
     config.dynamics.initial_size = 32;
@@ -1560,8 +1566,12 @@ static struct test_Output ServerGrabTest(struct test_Environment *env)
     ds_SDB(ds_BodyPrefab) prefab_db = { 0 };
     ds_SDBAlloc(NULL, prefab_db, 32, GROWABLE);
     const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db, .body_prefab_db = &prefab_db, .shape_prefab_db = &shape_prefab_db };
-    ((struct ds_BodyPrefab *) ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("static")).address)->motion = DS_MOTION_STATIC;
-    ((struct ds_BodyPrefab *) ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("dynamic")).address)->motion = DS_MOTION_DYNAMIC;
+    struct ds_BodyPrefab *static_prefab = ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("static")).address;
+    static_prefab->motion = DS_MOTION_STATIC;
+    static_prefab->gravity_scale = 1.0f;
+    struct ds_BodyPrefab *dynamic_prefab = ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("dynamic")).address;
+    dynamic_prefab->motion = DS_MOTION_DYNAMIC;
+    dynamic_prefab->gravity_scale = 1.0f;
 
     struct ds_SimConfig config = ds_SimConfigDefault();
     config.dynamics.initial_size = 32;
@@ -1947,8 +1957,12 @@ static struct test_Output ServerBodyVelocityTest(struct test_Environment *env)
     ds_SDB(ds_BodyPrefab) prefab_db = { 0 };
     ds_SDBAlloc(NULL, prefab_db, 32, GROWABLE);
     const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db, .body_prefab_db = &prefab_db, .shape_prefab_db = &shape_prefab_db };
-    ((struct ds_BodyPrefab *) ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("static")).address)->motion = DS_MOTION_STATIC;
-    ((struct ds_BodyPrefab *) ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("dynamic")).address)->motion = DS_MOTION_DYNAMIC;
+    struct ds_BodyPrefab *static_prefab = ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("static")).address;
+    static_prefab->motion = DS_MOTION_STATIC;
+    static_prefab->gravity_scale = 1.0f;
+    struct ds_BodyPrefab *dynamic_prefab = ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("dynamic")).address;
+    dynamic_prefab->motion = DS_MOTION_DYNAMIC;
+    dynamic_prefab->gravity_scale = 1.0f;
 
     struct ds_SimConfig config = ds_SimConfigDefault();
     config.dynamics.initial_size = 32;
@@ -2022,9 +2036,15 @@ static struct test_Output ServerKinematicVelocityTest(struct test_Environment *e
     ds_SDB(ds_BodyPrefab) prefab_db = { 0 };
     ds_SDBAlloc(NULL, prefab_db, 32, GROWABLE);
     const struct ds_DynamicsExternal external = { .cshape_db = &cshape_db, .body_prefab_db = &prefab_db, .shape_prefab_db = &shape_prefab_db };
-    ((struct ds_BodyPrefab *) ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("static")).address)->motion = DS_MOTION_STATIC;
-    ((struct ds_BodyPrefab *) ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("dynamic")).address)->motion = DS_MOTION_DYNAMIC;
-    ((struct ds_BodyPrefab *) ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("kinematic")).address)->motion = DS_MOTION_KINEMATIC;
+    struct ds_BodyPrefab *static_prefab = ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("static")).address;
+    static_prefab->motion = DS_MOTION_STATIC;
+    static_prefab->gravity_scale = 1.0f;
+    struct ds_BodyPrefab *dynamic_prefab = ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("dynamic")).address;
+    dynamic_prefab->motion = DS_MOTION_DYNAMIC;
+    dynamic_prefab->gravity_scale = 1.0f;
+    struct ds_BodyPrefab *kinematic_prefab = ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("kinematic")).address;
+    kinematic_prefab->motion = DS_MOTION_KINEMATIC;
+    kinematic_prefab->gravity_scale = 1.0f;
 
     struct ds_SimConfig config = ds_SimConfigDefault();
     config.dynamics.initial_size = 32;
@@ -2290,8 +2310,10 @@ static struct test_Output ServerSensorLiftTest(struct test_Environment *env)
     };
     struct ds_BodyPrefab *dynamic = ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("dynamic")).address;
     dynamic->motion = DS_MOTION_DYNAMIC;
+    dynamic->gravity_scale = 1.0f;
     struct ds_BodyPrefab *kinematic = ds_SDBAdd(env->mem_1, prefab_db, Utf8Inline("kinematic")).address;
     kinematic->motion = DS_MOTION_KINEMATIC;
+    kinematic->gravity_scale = 1.0f;
 
     struct ds_SimConfig config = ds_SimConfigDefault();
     config.dynamics.initial_size = 32;

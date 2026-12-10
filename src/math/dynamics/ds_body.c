@@ -103,6 +103,8 @@ ds_BodyId ds_BodyAdd(struct ds_Dynamics *pipeline, const struct ds_BodyPrefab *p
     /* no shapes yet: no mass, and no inertia either (ds_BodyUpdateMassProperties sets both from the shapes) */
     sim->inv_mass = 0.0f;
     sim->mass = 0.0f;
+    ds_Assert(F32FiniteCheck(prefab->gravity_scale));
+    sim->gravity_scale = prefab->gravity_scale;
     sim->local_center_of_mass = V3Zero();
     sim->local_inv_inertia = M3Scale(M3Identity(), 0.0f);
     /* a static sim's world inverse inertia is read by the joint prepare and never updated per tick */
