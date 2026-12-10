@@ -271,10 +271,8 @@ static u32 ds_BodyFastCheck(const struct ds_Dynamics *pipeline, const struct ds_
     return max_motion > g_solver_config->ccd_safe_advancement_factor*sim->min_extent;
 }
 
-void ds_BodyCCDStatic(struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim)
+ds_Array(ds_ShapeSweep) ds_BodyShapeSweeps(struct arena *mem, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const struct ds_BodyCompute *bcomp)
 {
-    ProfZone;
-    struct arena *tmp = ArenaPushScratch();
     const v3f64 anchor = sim->world_center_of_mass;                     
     const v3f64 com1 = V3F64Add(anchor, V3Promote(bcomp->delta_position));
     const ds_TransformWorld t0 = sim->world;
@@ -288,10 +286,22 @@ void ds_BodyCCDStatic(struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pi
     const q deltaR = QMul(QConj(t0.rotation), t1.rotation);
     const f32 rotation_chord = 2.0f*V3Length(V3(deltaR.x, deltaR.y, deltaR.z));
 
-    f32 toi = 1.0f;
     const struct ds_Body *b = pipeline->body_pool.buf + sim->body;
+    struct ds_ShapeSweep *buf = ArenaPush(mem, b->shape_list.count*sizeof(struct ds_ShapeSweep));
+    if (!buf)
+    {
+        Log(T_SYSTEM, S_FATAL, "Out of memory in %s\n", __func__);
+        FatalCleanupAndExit();
+    }
+
+    ds_Array(ds_ShapeSweep) sweeps =
+    {
+        .buf = buf,
+        .length = 0,
+        .base = U32_MAX,
+    };
+
     const struct ds_Shape *s = NULL;
-    const struct c_Shape *cs = NULL;
     for (i32 i = b->shape_list.first; i != DLL_SENTINEL; i = s->body_shape.next)
     {
         s = pipeline->shape_pool.buf + i;
@@ -300,7 +310,7 @@ void ds_BodyCCDStatic(struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pi
             continue;
         }
 
-	    cs = c_ShapeDBShape(pipeline->external->cshape_db, s->cshape_handle);
+        const struct c_Shape *cs = c_ShapeDBShape(pipeline->external->cshape_db, s->cshape_handle);
 
         /* motion upper-bound of any shape particle: */
         const v3 com_s0 = V3Sub(V3Transform(cs->center_of_mass, &s->t_local), sim->local_center_of_mass);
@@ -313,8 +323,8 @@ void ds_BodyCCDStatic(struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pi
             continue;
         }
 
-        struct ds_TimeOfImpactArg arg_dynamic;
-        ds_TimeOfImpactArgShape(&arg_dynamic, cs, &s->t_local, &t0, &t1, sim->local_center_of_mass, anchor);
+        struct ds_ShapeSweep *sweep = sweeps.buf + sweeps.length;
+        ds_TimeOfImpactArgShape(&sweep->arg, cs, &s->t_local, &t0, &t1, sim->local_center_of_mass, anchor);
 
         const struct aabb box0 = ds_ShapeWorldBbox(pipeline, s);
         struct aabb box1;
@@ -324,9 +334,25 @@ void ds_BodyCCDStatic(struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pi
         const struct aabb local1 = c_ShapeBbox(cs, &rotation_only1);
         AabbTranslateOutward(&box1, &local1, t_shape1.position);
 
-        const struct aabb swept = BboxUnion(box0, box1);
+        sweep->bbox = BboxUnion(box0, box1);
+        sweep->shape = (u32) i;
+        sweeps.length += 1;
+    }
+    ArenaPopPacked(mem, sizeof(struct ds_ShapeSweep)*(b->shape_list.count - sweeps.length));
+
+    return sweeps;
+}
+
+f32 ds_BodyCCDStatic(struct arena *tmp, struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const ds_Array(ds_ShapeSweep) sweeps)
+{
+    ProfZone;
+    f32 toi = 1.0f;
+    for (u32 k = 0; k < sweeps.length; ++k)
+    {
+        const struct ds_ShapeSweep *sweep = sweeps.buf + k;
+        const struct ds_Shape *s = pipeline->shape_pool.buf + sweep->shape;
         const struct BVHLeaf *leaf = pipeline->bvh[DS_MOTION_DYNAMIC].leaf.buf + s->proxy;
-        const ds_Array(u32) query = BVHQuery(tmp, &pipeline->bvh[DS_MOTION_STATIC], &swept, leaf->category, leaf->filter, leaf->group);
+        const ds_Array(u32) query = BVHQuery(tmp, &pipeline->bvh[DS_MOTION_STATIC], &sweep->bbox, leaf->category, leaf->filter, leaf->group);
         for (u32 j = 0; j < query.length; ++j)
         {
             const struct ds_Shape *s_static = pipeline->shape_pool.buf + query.buf[j];
@@ -339,12 +365,13 @@ void ds_BodyCCDStatic(struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pi
             const struct ds_Body *b_static = pipeline->body_pool.buf + s_static->body;
             const struct ds_BodySim *sim_static = pipeline->solver_set_pool.buf[b_static->set].body_sim_pool.buf + b_static->sim;
 
+            //TODO: investigate Static time of impact sweeps? maybe such functions would perform better?
             struct ds_TimeOfImpactArg arg_static;
-            ds_TimeOfImpactArgShape(&arg_static, cs_static, &s_static->t_local, &sim_static->world, &sim_static->world, sim_static->local_center_of_mass, anchor);
+            ds_TimeOfImpactArgShape(&arg_static, cs_static, &s_static->t_local, &sim_static->world, &sim_static->world, sim_static->local_center_of_mass, sim->world_center_of_mass);
 
-            const f32 new_toi = (s_static->cshape_type == C_SHAPE_TRI_MESH) 
-                              ? ds_TimeOfImpactConcave(tmp, &arg_static, &arg_dynamic, toi) 
-                              : ds_TimeOfImpactConvex(&arg_static, &arg_dynamic, toi);
+            const f32 new_toi = (s_static->cshape_type == C_SHAPE_TRI_MESH)
+                              ? ds_TimeOfImpactConcave(tmp, &arg_static, &sweep->arg, toi)
+                              : ds_TimeOfImpactConvex(&arg_static, &sweep->arg, toi);
 
             if (0.0f < new_toi && new_toi < toi)
             {
@@ -356,11 +383,63 @@ void ds_BodyCCDStatic(struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pi
     if (toi < 1.0f)
     {
         bcomp->delta_position = V3Scale(bcomp->delta_position, toi);
-        bcomp->rotation = QNLerp(t0.rotation, t1.rotation, toi);
+        bcomp->rotation = QNLerp(sim->world.rotation, bcomp->rotation, toi);
         bcomp->linear_velocity = V3AddScaled(bcomp->linear_velocity, g_solver_config->gravity, -(1.0f - toi)*pipeline->timestep);
     }
-    ArenaPopScratch();
     ProfZoneEnd;
+    return toi;
+}
+
+ds_Array(ds_SensorHit) ds_BodyCCDStaticSensors(struct arena *mem, struct arena *tmp, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const ds_Array(ds_ShapeSweep) sweeps, const f32 toi)
+{
+    ProfZone;
+    struct memArray arr = ArenaPushAlignedAll(mem, sizeof(struct ds_SensorHit), sizeof(u32));
+    ds_Array(ds_SensorHit) sensors_hit =
+    {
+        .buf = arr.addr,
+        .length = 0,
+        .base = U32_MAX,
+    };
+
+    /* from t = 0 on; jointed bodies included */
+    for (u32 k = 0; k < sweeps.length; ++k)
+    {
+        const struct ds_ShapeSweep *sweep = sweeps.buf + k;
+        const struct ds_Shape *s = pipeline->shape_pool.buf + sweep->shape;
+        const struct BVHLeaf *leaf = pipeline->bvh[DS_MOTION_DYNAMIC].leaf.buf + s->proxy;
+        const ds_Array(u32) query = BVHQuery(tmp, &pipeline->static_sensor_bvh, &sweep->bbox, leaf->category, leaf->filter, leaf->group);
+        for (u32 j = 0; j < query.length; ++j)
+        {
+            const struct ds_Shape *s_sensor = pipeline->shape_pool.buf + query.buf[j];
+            const struct c_Shape *cs_sensor = c_ShapeDBShape(pipeline->external->cshape_db, s_sensor->cshape_handle);
+            const struct ds_Body *b_sensor = pipeline->body_pool.buf + s_sensor->body;
+            const struct ds_BodySim *sim_sensor = pipeline->solver_set_pool.buf[b_sensor->set].body_sim_pool.buf + b_sensor->sim;
+
+            //TODO: investigate Static time of impact sweeps? maybe such functions would perform better?
+            struct ds_TimeOfImpactArg arg_sensor;
+            ds_TimeOfImpactArgShape(&arg_sensor, cs_sensor, &s_sensor->t_local, &sim_sensor->world, &sim_sensor->world, sim_sensor->local_center_of_mass, sim->world_center_of_mass);
+
+            const f32 t = (s_sensor->cshape_type == C_SHAPE_TRI_MESH)
+                        ? ds_TimeOfImpactConcave(tmp, &arg_sensor, &sweep->arg, toi)
+                        : ds_TimeOfImpactConvex(&arg_sensor, &sweep->arg, toi);
+
+            if (t < toi)
+            {
+                if (sensors_hit.length == arr.len)
+                {
+                    Log(T_SYSTEM, S_FATAL, "Out of memory in %s\n", __func__);
+                    FatalCleanupAndExit();
+                }
+
+                sensors_hit.buf[sensors_hit.length] = (struct ds_SensorHit) { .sensor = s_sensor->sensor, .shape = sweep->shape };
+                sensors_hit.length += 1;
+            }
+        }
+    }
+    ArenaPopPacked(mem, sizeof(struct ds_SensorHit)*(arr.len - sensors_hit.length));
+
+    ProfZoneEnd;
+    return sensors_hit;
 }
 
 void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_ProxyRange *proxy_range, const u32 low, const u32 high)
@@ -375,6 +454,7 @@ void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_Proxy
     proxy_range->count = 0;
     proxy_range->proxy = arr.addr;
     struct ds_ProxyDirty *dirty = proxy_range->proxy + 0;
+    struct arena *hit_mem = ArenaPushScratch();
 
     for (u32 i = low; i < high; ++i)
     {
@@ -386,7 +466,11 @@ void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_Proxy
         if (g_solver_config->enable_continuous && ds_BodyDynamicCheck(body) && ds_BodyFastCheck(pipeline, sim, bcomp))
         {
             sim->flags |= BODY_FLAG_FAST;
-            ds_BodyCCDStatic(bcomp, pipeline, sim);
+            struct arena *tmp = ArenaPushScratch();
+            const ds_Array(ds_ShapeSweep) sweeps = ds_BodyShapeSweeps(tmp, pipeline, sim, bcomp);
+            const f32 toi = ds_BodyCCDStatic(tmp, bcomp, pipeline, sim, sweeps);
+            ds_BodyCCDStaticSensors(hit_mem, tmp, pipeline, sim, sweeps, toi);
+            ArenaPopScratch();
         }
 
         /* derive new world transform from updated angle and world center of mass */
@@ -425,6 +509,7 @@ void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_Proxy
     }
 
     ArenaPopPacked(frame, sizeof(struct ds_ProxyDirty)*(arr.len - proxy_range->count));
+    ArenaPopScratch();
 
     if (pipeline->runtime.draw_config.draw_body_axes)
     {

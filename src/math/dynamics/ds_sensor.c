@@ -309,10 +309,10 @@ void ds_SensorShapePairRemove(struct ds_Dynamics *pipeline, const u32 shape_pair
  * overlaps without a pair are pushed on mem, in sensor order, and returned with their count. Reads the pipeline
  * only.
  */
-static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *candidate_count, struct ds_BitSet *touched, const struct ds_Dynamics *pipeline, const u32 low, const u32 high)
+static struct ds_SensorHit *ds_SensorSearchRange(struct arena *mem, u32 *candidate_count, struct ds_BitSet *touched, const struct ds_Dynamics *pipeline, const u32 low, const u32 high)
 {
-    struct memArray arr = ArenaPushAlignedAll(mem, sizeof(struct ds_SensorCandidate), sizeof(u32));
-    struct ds_SensorCandidate *candidate = arr.addr;
+    struct memArray arr = ArenaPushAlignedAll(mem, sizeof(struct ds_SensorHit), sizeof(u32));
+    struct ds_SensorHit *candidate = arr.addr;
     u32 count = 0;
 
     struct arena *tmp = ArenaPushScratch();
@@ -358,7 +358,7 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
                             FatalCleanupAndExit();
                         }
 
-                        candidate[count] = (struct ds_SensorCandidate) { .sensor = si, .shape = vi };
+                        candidate[count] = (struct ds_SensorHit) { .sensor = si, .shape = vi };
                         count += 1;
                     }
                 }
@@ -368,7 +368,7 @@ static struct ds_SensorCandidate *ds_SensorSearchRange(struct arena *mem, u32 *c
     }
     ArenaPopScratch();
 
-    ArenaPopPacked(mem, sizeof(struct ds_SensorCandidate)*(arr.len - count));
+    ArenaPopPacked(mem, sizeof(struct ds_SensorHit)*(arr.len - count));
     *candidate_count = count;
     return candidate;
 }

@@ -691,8 +691,6 @@ void            ds_BodyIntegrateExternalForcesRange(struct ds_Dynamics *pipeline
 void            ds_BodyIntegrateVelocitiesRange(struct ds_Dynamics *pipeline, const u32 low, const u32 high);
 /* Internal: Update orientation of active bodies in range [low, high) */
 void            ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_ProxyRange *proxy_range, const u32 low, const u32 high);
-/* Internal: Sweep a fast body against the static shapes; cut its end pose (bcomp) short at the time of impact */
-void            ds_BodyCCDStatic(struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim);
 
 
 /*
@@ -1904,6 +1902,14 @@ struct ds_ProxyRange
     struct ds_ProxyDirty *  proxy;
 };
 
+struct ds_ShapeSweep
+{
+    struct ds_TimeOfImpactArg   arg;
+    struct aabb                 bbox;
+    u32                         shape;
+};
+DEFINE_ARRAY_STRUCT(ds_ShapeSweep);
+
 struct ds_SolverJobPhase
 {
     struct ds_JobPhase              phase;
@@ -1970,15 +1976,16 @@ enum ds_SensorJobType
     SENSOR_JOB_COUNT
 };
 
-struct ds_SensorCandidate
+struct ds_SensorHit
 {
     u32 sensor;
     u32 shape;
 };
+DEFINE_ARRAY_STRUCT(ds_SensorHit);
 
 struct ds_SensorRange
 {
-    struct ds_SensorCandidate * candidate;
+    struct ds_SensorHit * candidate;
     u32                         count;
 };
 
@@ -2357,6 +2364,16 @@ struct ds_GeometricMover
 void ds_DynamicsGeometricMover(struct ds_Dynamics *dynamics, struct ds_GeometricMover *mover, const v3 translation);
 
 /**************** PHYISCS PIPELINE INTERNAL API ****************/
+
+/*
+ * Internal: Return on mem a sweep of each fast shape of the body (sensors left out) from its pose to its end pose
+ * (bcomp). An entry must not be copied: its arg may point into itself.
+ */
+ds_Array(ds_ShapeSweep) ds_BodyShapeSweeps(struct arena *mem, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const struct ds_BodyCompute *bcomp);
+/* Internal: Sweep the body's shape sweeps against the static shapes; cut its end pose (bcomp) short at the time of impact and return it. */
+f32             ds_BodyCCDStatic(struct arena *tmp, struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const ds_Array(ds_ShapeSweep) sweeps);
+/* Internal: Return on mem the static sensors the body's shape sweeps reach in [0, toi), one (sensor, shape) per hit. */
+ds_Array(ds_SensorHit) ds_BodyCCDStaticSensors(struct arena *mem, struct arena *tmp, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const ds_Array(ds_ShapeSweep) sweeps, const f32 toi);
 
 
 /**************** ds_snapshot.c: serialization (platform-independent: little-endian field by field) ****************/
