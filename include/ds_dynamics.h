@@ -520,7 +520,8 @@ DEFINE_ARRAY_STRUCT(ds_SensorData);
  * overlapped sensor at the last ds_SensorPhase and still exist, pushed on mem in the order their overlaps
  * began. ns_sim is the current simulation time (frames_completed * ns_tick, or a time between two ticks),
  * never earlier than the last ds_SensorPhase: ns_overlap is ns_sim - ns_overlap_start. Empty if sensor is no
- * live sensor shape or mem is full.
+ * live sensor shape or mem is full. A pass-through (begun and ended in one tick) is never listed: only its events
+ * show it.
  */
 ds_Array(ds_SensorData) ds_SensorFetchBodyData(struct arena *mem, const struct ds_Dynamics *pipeline, const ds_ShapeId sensor, const u64 ns_sim);
 ds_Array(ds_SensorData) ds_SensorFetchShapeData(struct arena *mem, const struct ds_Dynamics *pipeline, const ds_ShapeId sensor, const u64 ns_sim);
@@ -542,6 +543,13 @@ struct ds_SensorPairKey ds_SensorPairKeyInit(const u32 sensor, const u64 visitor
 /* Return a 32-bit hash of the key */
 u32                     ds_SensorPairKeyHash(const struct ds_SensorPairKey key);
 
+/*
+ * Update the sensor pairs and push their events. First the tick's continuous hits become pairs (enable_continuous:
+ * fast shapes of dynamic and kinematic bodies passing static sensors, fast sensors of such bodies passing static
+ * shapes; dynamic over the step up to its time of impact, kinematic over the whole step); then the overlaps at the
+ * end poses are searched, and pairs not found again end. A hit that overlaps nothing at its end pose begins and
+ * ends in the same tick. Not swept: moving shapes against moving sensors, meshes of kinematic bodies.
+ */
 void                    ds_SensorPhase(struct ds_Dynamics *pipeline);
 struct slot             ds_SensorShapePairLookup(const struct ds_Dynamics *pipeline, const struct ds_SensorPairKey key);
 struct slot             ds_SensorShapePairAdd(struct ds_Dynamics *pipeline, const u32 sensor_index, const u32 shape_index);
@@ -1494,7 +1502,7 @@ struct ds_SolverConfig
 	f32 	sleep_linear_velocity_sq_limit; /* > 0 : maximum linear velocity squared of a body falling asleep */
 	f32 	sleep_angular_velocity_sq_limit; /* > 0 : maximum angular velocity squared of a body falling asleep */
 
-	u32 	enable_continuous;	/* bool : continuous collision of fast bodies against static shapes */
+	u32 	enable_continuous;	/* bool : continuous collision of fast bodies against static shapes; their sensor hits too (ds_SensorPhase) */
 	f32 	ccd_safe_advancement_factor; /* [0, 1] : a body is fast if a point may move further than this times its min_extent in a step */
 };
 extern struct ds_SolverConfig *g_solver_config;

@@ -660,6 +660,30 @@ static void led_Ui(struct led *led, const struct ui_Visual *visual)
 						ui_NodeAllocF(text | box, label[li], count);
 					}
 
+					/* TODO(Remove/Refactor) sensor scene: the gate's and the arm's begin counts, under the bowl's */
+					const u32 begun[2] = { led->gate_entity, led->arm_entity };
+					const u32 begin_count[2] = { led->gate_begin_count, led->arm_begin_count };
+					const char *begin_label[2] =
+					{
+						"gate: %u begins###gate_count",
+						"arm: %u begins###arm_count",
+					};
+					for (u32 li = 0; li < 2; ++li)
+					{
+						if (!begun[li])
+						{
+							continue;
+						}
+
+						const u64 text = UI_DRAW_TEXT | UI_TEXT_ALLOW_OVERFLOW | UI_SKIP_HOVER_SEARCH;
+						const u64 box = UI_DRAW_BORDER | UI_DRAW_BACKGROUND;
+						ui_FixedX(node->pixel_position.x + 8.0f)
+						ui_FixedY(node->pixel_position.y + node->pixel_size.y - 32.0f - 28.0f * (f32) (2 + li))
+						ui_Width(ui_SizeText(128.0f, 1.0f))
+						ui_Height(ui_SizePixel(24.0f, 1.0f))
+						ui_NodeAllocF(text | box, begin_label[li], begin_count[li]);
+					}
+
 					const struct rayWorld ray = led_ViewportPickRay(led, node, pointer);
 					if (node->inter & UI_INTER_HOVER)
 					{

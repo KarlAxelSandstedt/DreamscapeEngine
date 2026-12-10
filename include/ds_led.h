@@ -214,6 +214,10 @@ struct led
     u32                     elevator_moving;        /* TODO(Remove/Refactor) the lift is between its ends */
     u32                     crate_entity;           /* TODO(Remove/Refactor) sensor scene: the crate (0: none) */
     u32                     bowl_entity;            /* TODO(Remove/Refactor) sensor scene: the bowl (0: none) */
+    u32                     gate_entity;            /* TODO(Remove/Refactor) sensor scene: the gate (0: none) */
+    u32                     gate_begin_count;       /* TODO(Remove/Refactor) the gate's BODY_BEGIN events */
+    u32                     arm_entity;             /* TODO(Remove/Refactor) sensor scene: the spinning arm (0: none) */
+    u32                     arm_begin_count;        /* TODO(Remove/Refactor) the arm sensor's SHAPE_BEGIN events */
 
 	/* TODO move stuff into led project/led_Core or something */
 	struct arena 		    frame;

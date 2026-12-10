@@ -1626,7 +1626,8 @@ static struct mesh TriMeshHeightfield(struct arena *mem, const u32 n, const f32 
 
 /*
  * Sensor showcase over a floor (top at y = 0), drawn under DRAW_COLOR_SENSOR, 16 m in front of the camera's
- * start (10, 1, 5), which looks along +z. The cubes and the field's back wall are detectable, nothing else.
+ * start (10, 1, 5), which looks along +z. The cubes, the field's back wall, the waves, the gate's balls and the
+ * arm's posts are detectable, nothing else.
  * The lift (x = 3): a kinematic deck with a sensor over it (DS_SENSOR_EMIT_BODY_OVERLAP); a body entering
  * while it is parked sends it to its other end, 4 m up or down (led_EngineRun starts it, led_Core stops it).
  * The crate (x = 10): four static walls around a sensor without event flags; the viewport shows its body
@@ -1638,6 +1639,12 @@ static struct mesh TriMeshHeightfield(struct arena *mem, const u32 n, const f32 
  * lit while the ball's sensor sphere touches it. The bowl (x = -4): a mesh patch as the sensor, 0.38 m over
  * the floor at its centre; of the five cubes under it the three that cut its skin are lit; three more fall
  * through its rim. The viewport shows its body count under the crate's.
+ * Continuous hits, behind the floor at y = 1.5: the gate (x = 10, z = 36), a thin static sensor
+ * (DS_SENSOR_EMIT_BODY_OVERLAP) that eight balls without gravity cross at 120 m/s, 2 m per tick, each in its own
+ * lane, to a static catcher; no pose of a ball overlaps the gate, so only continuous collision sees them. The arm
+ * (x = 10, z = 44): a kinematic hub spinning at 15 rad/s with a sensor box (DS_SENSOR_EMIT_SHAPE_OVERLAP) 4 m
+ * out, 1 m per tick, through a ring of twelve thin static posts. The viewport counts the gate's BODY_BEGIN
+ * events (8) and the arm's SHAPE_BEGIN events (twelve per turn) under the bowl's count.
  */
 void led_SensorSetup(struct led *led)
 {
@@ -1653,6 +1660,8 @@ void led_SensorSetup(struct led *led)
     const v3 waves_center = V3(24.0f, 0.6f, 21.0f);
     const v3 bowl_center = V3(-4.0f, 0.38f, 21.0f);
     const v3 ghost_center = V3(7.0f, 0.75f, 18.0f);
+    const v3 gate_center = V3(10.0f, 1.5f, 36.0f);
+    const v3 arm_center = V3(10.0f, 1.5f, 44.0f);
     const v4 color = V4(0.8f, 0.6f, 0.6f, 0.6f);
 
     led_CollisionBoxAdd(led, Utf8Inline("c_floor"), V3(20.0f, 0.5f, 10.0f));
@@ -1666,6 +1675,13 @@ void led_SensorSetup(struct led *led)
     led_CollisionBoxAdd(led, Utf8Inline("c_field_wall"), V3(4.0f, 0.5f, 0.25f));
     led_CollisionSphereAdd(led, Utf8Inline("c_ball"), 0.5f);
     led_CollisionSphereAdd(led, Utf8Inline("c_reach"), 2.0f);
+    led_CollisionBoxAdd(led, Utf8Inline("c_gate"), V3(0.05f, 1.0f, 3.0f));
+    led_CollisionBoxAdd(led, Utf8Inline("c_catcher"), V3(0.25f, 1.0f, 3.0f));
+    led_CollisionSphereAdd(led, Utf8Inline("c_bullet"), 0.25f);
+    led_CollisionBoxAdd(led, Utf8Inline("c_hub"), V3(0.3f, 0.3f, 0.3f));
+    led_CollisionBoxAdd(led, Utf8Inline("c_rod"), V3(1.7f, 0.05f, 0.05f));
+    led_CollisionBoxAdd(led, Utf8Inline("c_tip"), V3(0.2f, 0.2f, 0.2f));
+    led_CollisionBoxAdd(led, Utf8Inline("c_post"), V3(0.05f, 0.75f, 0.05f));
 
     /* the mesh patches: 13 x 13 vertices over 6 m */
     const char *patch[2] = { "c_waves", "c_bowl" };
@@ -1679,7 +1695,7 @@ void led_SensorSetup(struct led *led)
     }
 
     /* shape prefab s_<name> on c_<name> with its render mesh and its sensor flags */
-    const char *shape[13] =
+    const char *shape[20] =
     {
         "floor",
         "cube",
@@ -1694,9 +1710,20 @@ void led_SensorSetup(struct led *led)
         "reach",
         "waves",
         "bowl",
+        "gate",
+        "catcher",
+        "bullet",
+        "hub",
+        "rod",
+        "tip",
+        "post",
     };
-    const f32 density[13] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 20.0f, 1.0f, 1.0f, 1.0f };
-    const u32 flags[13] =
+    const f32 density[20] =
+    {
+        1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 20.0f,
+        1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
+    };
+    const u32 flags[20] =
     {
         0,
         0,
@@ -1711,8 +1738,15 @@ void led_SensorSetup(struct led *led)
         DS_SHAPE_SENSOR,
         0,
         DS_SHAPE_SENSOR,
+        DS_SHAPE_SENSOR | DS_SENSOR_EMIT_BODY_OVERLAP,
+        0,
+        0,
+        0,
+        0,
+        DS_SHAPE_SENSOR | DS_SENSOR_EMIT_SHAPE_OVERLAP,
+        0,
     };
-    for (u32 i = 0; i < 13; ++i)
+    for (u32 i = 0; i < 20; ++i)
     {
         const utf8 c = Utf8Format(sys_win->ui->mem_frame, "c_%s", shape[i]);
         const utf8 rm = Utf8Format(sys_win->ui->mem_frame, "rm_%s", shape[i]);
@@ -1727,8 +1761,8 @@ void led_SensorSetup(struct led *led)
     const u32 hidden = DS_CATEGORY_SENSOR_UNDETECTABLE;
     const u32 red = (u32) 1 << 8;
     ds_Transform t = ds_TransformIdentity();
-    const char *single[6] = { "floor", "cube", "hidden_cube", "field_wall", "waves", "bowl" };
-    const u32 single_motion[6] =
+    const char *single[9] = { "floor", "cube", "hidden_cube", "field_wall", "waves", "bowl", "gate", "catcher", "post" };
+    const u32 single_motion[9] =
     {
         DS_MOTION_STATIC,
         DS_MOTION_DYNAMIC,
@@ -1736,9 +1770,12 @@ void led_SensorSetup(struct led *led)
         DS_MOTION_STATIC,
         DS_MOTION_STATIC,
         DS_MOTION_STATIC,
+        DS_MOTION_STATIC,
+        DS_MOTION_STATIC,
+        DS_MOTION_STATIC,
     };
-    const u32 single_category[6] = { hidden, 0, hidden, 0, 0, 0 };
-    for (u32 i = 0; i < 6; ++i)
+    const u32 single_category[9] = { hidden, 0, hidden, 0, 0, 0, 0, hidden, 0 };
+    for (u32 i = 0; i < 9; ++i)
     {
         const utf8 sp = Utf8Format(sys_win->ui->mem_frame, "s_%s", single[i]);
         const utf8 rb = Utf8Format(sys_win->ui->mem_frame, "rb_%s", single[i]);
@@ -1773,6 +1810,23 @@ void led_SensorSetup(struct led *led)
     led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_z"), Utf8Inline("l_s_wall2"), &t, hidden, 0, 0);
     t.position = V3(0.0f, 0.75f, 1.55f);
     led_RigidBodyPrefabAttachShape(led, rb_crate, Utf8Inline("s_crate_wall_z"), Utf8Inline("l_s_wall3"), &t, hidden, 0, 0);
+
+    /* the gate's ball, without gravity */
+    const utf8 rb_bullet = Utf8Inline("rb_bullet");
+    led_RigidBodyPrefabAdd(led, rb_bullet, DS_MOTION_DYNAMIC);
+    struct ds_BodyPrefab *bullet_prefab = ds_SDBLookup(led->body_prefab_db, rb_bullet).address;
+    bullet_prefab->gravity_scale = 0.0f;
+    t.position = V3Zero();
+    led_RigidBodyPrefabAttachShape(led, rb_bullet, Utf8Inline("s_bullet"), Utf8Inline("l_s_bullet"), &t, 0, 0, 0);
+
+    /* the arm: hub, rod and the sensor box at its tip, 4 m out along x */
+    const utf8 rb_arm = Utf8Inline("rb_arm");
+    led_RigidBodyPrefabAdd(led, rb_arm, DS_MOTION_KINEMATIC);
+    led_RigidBodyPrefabAttachShape(led, rb_arm, Utf8Inline("s_hub"), Utf8Inline("l_s_hub"), &t, hidden, 0, 0);
+    t.position = V3(2.0f, 0.0f, 0.0f);
+    led_RigidBodyPrefabAttachShape(led, rb_arm, Utf8Inline("s_rod"), Utf8Inline("l_s_rod"), &t, hidden, 0, 0);
+    t.position = V3(4.0f, 0.0f, 0.0f);
+    led_RigidBodyPrefabAttachShape(led, rb_arm, Utf8Inline("s_tip"), Utf8Inline("l_s_tip"), &t, 0, 0, 0);
 
     /* the red cube, of a category the crate's sensor filters out, and the ghost cube, of group -1 */
     const utf8 rb_red_cube = Utf8Inline("rb_red_cube");
@@ -1864,6 +1918,32 @@ void led_SensorSetup(struct led *led)
     {
         const v3 position = V3(bowl_center.x - 1.2f + 1.2f * (f32) i, 1.5f, bowl_center.z + 2.4f);
         led_JointSceneNodeAdd(led, "bowl_cube", 5 + i, position, Utf8Inline("rb_cube"), color);
+    }
+
+    /* --- the gate: eight balls 4 m apart in x, 0.6 m apart in z, an odd number of metres short of it --- */
+    const ds_Id gate = led_JointSceneNodeAdd(led, "gate", 0, gate_center, Utf8Inline("rb_gate"), color);
+    led->gate_entity = led_NodeLookup(led, gate).index;
+    led->gate_begin_count = 0;
+    for (u32 i = 0; i < 8; ++i)
+    {
+        const v3 position = V3(gate_center.x - 21.0f - 4.0f * (f32) i, gate_center.y, gate_center.z - 2.1f + 0.6f * (f32) i);
+        const ds_Id bullet = led_JointSceneNodeAdd(led, "gate_ball", i, position, rb_bullet, color);
+        led_NodeSetVelocity(led, bullet, V3(120.0f, 0.0f, 0.0f), V3Zero());
+    }
+
+    const v3 catcher_position = V3(gate_center.x + 14.0f, gate_center.y, gate_center.z);
+    led_JointSceneNodeAdd(led, "gate_catcher", 0, catcher_position, Utf8Inline("rb_catcher"), color);
+
+    /* --- the arm and its ring of posts, 4 m from its axis --- */
+    const ds_Id arm = led_JointSceneNodeAdd(led, "arm", 0, arm_center, rb_arm, color);
+    led->arm_entity = led_NodeLookup(led, arm).index;
+    led->arm_begin_count = 0;
+    led_NodeSetVelocity(led, arm, V3Zero(), V3(0.0f, 15.0f, 0.0f));
+    for (u32 i = 0; i < 12; ++i)
+    {
+        const f32 angle = 2.0f * F32_PI * (f32) i / 12.0f;
+        const v3 position = V3(arm_center.x + 4.0f * F32Cos(angle), arm_center.y, arm_center.z + 4.0f * F32Sin(angle));
+        led_JointSceneNodeAdd(led, "arm_post", i, position, Utf8Inline("rb_post"), color);
     }
 
     led->physics->runtime.draw_config.shape_color_mode = DRAW_COLOR_SENSOR;
@@ -3349,6 +3429,12 @@ static void led_EngineRun(struct led *led, const u32 physics_ticked)
 			case PHYSICS_EVENT_SENSOR_BODY_BEGIN:
 			{
 				const struct ds_Shape *sensor = ds_ShapeLookup(led->physics, event->sensor_shape).address;
+				/* TODO(Remove/Refactor) sensor scene: the gate counts the bodies entering it */
+				if (sensor && (u32) led->physics->body_external_pool.buf[sensor->body].id == led->gate_entity)
+				{
+					led->gate_begin_count += 1;
+				}
+
 				const struct ds_SimHost *host = ds_SimHostLookup(&led->srv, led->sim).address;
 				if (!sensor || led->elevator_moving || host->record_mode == SIM_MODE_REPLAY)
 				{
@@ -3372,6 +3458,16 @@ static void led_EngineRun(struct led *led, const u32 physics_ticked)
 						},
 					};
 					ds_CPoolPushValue(led->cmds, velocity_set);
+				}
+			} break;
+
+			/* TODO(Remove/Refactor) sensor scene: the arm's sensor counts the posts it passes */
+			case PHYSICS_EVENT_SENSOR_SHAPE_BEGIN:
+			{
+				const struct ds_Shape *sensor = ds_ShapeLookup(led->physics, event->sensor_shape).address;
+				if (sensor && (u32) led->physics->body_external_pool.buf[sensor->body].id == led->arm_entity)
+				{
+					led->arm_begin_count += 1;
 				}
 			} break;
 		}
