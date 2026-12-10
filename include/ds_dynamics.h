@@ -2373,7 +2373,7 @@ void ds_DynamicsGeometricMover(struct ds_Dynamics *dynamics, struct ds_Geometric
 ds_Array(ds_ShapeSweep) ds_BodyShapeSweeps(struct arena *mem, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const struct ds_BodyCompute *bcomp);
 /* Internal: Sweep the body's shape sweeps against the static shapes; cut its end pose (bcomp) short at the time of impact and return it. */
 f32             ds_BodyCCDStatic(struct arena *tmp, struct ds_BodyCompute *bcomp, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const ds_Array(ds_ShapeSweep) sweeps);
-/* Internal: Return on mem the static sensors the body's shape sweeps reach in [0, toi), one (sensor, shape) per hit. */
+/* Internal: Return on mem the static sensors the body's shape sweeps reach in [0, toi) and have no pair with the shape yet, one (sensor, shape) per hit. */
 ds_Array(ds_SensorHit) ds_BodyCCDStaticSensors(struct arena *mem, struct arena *tmp, const struct ds_Dynamics *pipeline, const struct ds_BodySim *sim, const ds_Array(ds_ShapeSweep) sweeps, const f32 toi);
 
 

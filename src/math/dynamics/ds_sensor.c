@@ -413,6 +413,20 @@ void ds_SensorPhase(struct ds_Dynamics *pipeline)
         struct arena *mem = pipeline->runtime.mem_tick;
         ArenaPushRecord(mem);
 
+        /* the CCD's new pairs first, in range order */
+        const struct ds_SolverJobPhase *solver_phase = pipeline->runtime.solver_phase;
+        const struct ds_ParallelFor *pfo = solver_phase->pf_orientation.parallel_for + 0;
+        for (u32 ri = 0; ri < pfo->range_count; ++ri)
+        {
+            const ds_Array(ds_SensorHit) sensors_hit = solver_phase->proxy_range[ri].sensors_hit;
+            for (u32 i = 0; i < sensors_hit.length; ++i)
+            {
+                const struct ds_SensorHit *hit = sensors_hit.buf + i;
+                ds_Assert(ds_SensorShapePairLookup(pipeline, ds_SensorPairKeyInit(hit->sensor, pipeline->shape_pool.buf[hit->shape].id.val)).index == U32_MAX);
+                ds_SensorShapePairAdd(pipeline, hit->sensor, hit->shape);
+            }
+        }
+
         ds_JobPhaseBegin(&phase->phase);
 
         phase->pipeline = pipeline;

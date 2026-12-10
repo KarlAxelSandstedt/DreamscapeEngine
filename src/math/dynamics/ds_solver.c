@@ -411,6 +411,12 @@ ds_Array(ds_SensorHit) ds_BodyCCDStaticSensors(struct arena *mem, struct arena *
         for (u32 j = 0; j < query.length; ++j)
         {
             const struct ds_Shape *s_sensor = pipeline->shape_pool.buf + query.buf[j];
+            const struct ds_SensorPairKey key = ds_SensorPairKeyInit(s_sensor->sensor, s->id.val);
+            if (ds_SensorShapePairLookup(pipeline, key).index != U32_MAX)
+            {
+                continue;
+            }
+
             const struct c_Shape *cs_sensor = c_ShapeDBShape(pipeline->external->cshape_db, s_sensor->cshape_handle);
             const struct ds_Body *b_sensor = pipeline->body_pool.buf + s_sensor->body;
             const struct ds_BodySim *sim_sensor = pipeline->solver_set_pool.buf[b_sensor->set].body_sim_pool.buf + b_sensor->sim;
