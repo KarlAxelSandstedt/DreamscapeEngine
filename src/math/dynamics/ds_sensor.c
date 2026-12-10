@@ -309,10 +309,10 @@ void ds_SensorShapePairRemove(struct ds_Dynamics *pipeline, const u32 shape_pair
  * overlaps without a pair are pushed on mem, in sensor order, and returned with their count. Reads the pipeline
  * only.
  */
-static struct ds_SensorHit *ds_SensorSearchRange(struct arena *mem, u32 *candidate_count, struct ds_BitSet *touched, const struct ds_Dynamics *pipeline, const u32 low, const u32 high)
+static struct ds_SensorHit *ds_SensorSearchRange(struct arena *mem, u32 *hit_count, struct ds_BitSet *touched, const struct ds_Dynamics *pipeline, const u32 low, const u32 high)
 {
     struct memArray arr = ArenaPushAlignedAll(mem, sizeof(struct ds_SensorHit), sizeof(u32));
-    struct ds_SensorHit *candidate = arr.addr;
+    struct ds_SensorHit *hit = arr.addr;
     u32 count = 0;
 
     struct arena *tmp = ArenaPushScratch();
@@ -358,7 +358,7 @@ static struct ds_SensorHit *ds_SensorSearchRange(struct arena *mem, u32 *candida
                             FatalCleanupAndExit();
                         }
 
-                        candidate[count] = (struct ds_SensorHit) { .sensor = si, .shape = vi };
+                        hit[count] = (struct ds_SensorHit) { .sensor = si, .shape = vi };
                         count += 1;
                     }
                 }
@@ -369,8 +369,8 @@ static struct ds_SensorHit *ds_SensorSearchRange(struct arena *mem, u32 *candida
     ArenaPopScratch();
 
     ArenaPopPacked(mem, sizeof(struct ds_SensorHit)*(arr.len - count));
-    *candidate_count = count;
-    return candidate;
+    *hit_count = count;
+    return hit;
 }
 
 u32 ds_SensorJobPhaseDispatch(const ds_JobId job_id)
@@ -393,7 +393,7 @@ u32 ds_SensorJobPhaseDispatch(const ds_JobId job_id)
 
         ds_ParallelForRange(&low, &high, pf, range_index);
         struct ds_SensorRange *range = phase->range + range_index;
-        range->candidate = ds_SensorSearchRange(frame, &range->count, &job->touched, pipeline, low, high);
+        range->hit = ds_SensorSearchRange(frame, &range->count, &job->touched, pipeline, low, high);
 
         ProfZoneEnd;
     }
@@ -462,7 +462,7 @@ void ds_SensorPhase(struct ds_Dynamics *pipeline)
             const struct ds_SensorRange *range = phase->range + r;
             for (u32 i = 0; i < range->count; ++i)
             {
-                ds_SensorShapePairAdd(pipeline, range->candidate[i].sensor, range->candidate[i].shape);
+                ds_SensorShapePairAdd(pipeline, range->hit[i].sensor, range->hit[i].shape);
             }
         }
 

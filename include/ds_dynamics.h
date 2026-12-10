@@ -1896,10 +1896,18 @@ struct ds_ProxyQuery
 };
 DEFINE_CPOOL_STRUCT(ds_ProxyQuery);
 
+struct ds_SensorHit
+{
+    u32 sensor;
+    u32 shape;
+};
+DEFINE_ARRAY_STRUCT(ds_SensorHit);
+
 struct ds_ProxyRange
 {
     u32                     count;
     struct ds_ProxyDirty *  proxy;
+    ds_Array(ds_SensorHit)  sensors_hit;
 };
 
 struct ds_ShapeSweep
@@ -1976,17 +1984,10 @@ enum ds_SensorJobType
     SENSOR_JOB_COUNT
 };
 
-struct ds_SensorHit
-{
-    u32 sensor;
-    u32 shape;
-};
-DEFINE_ARRAY_STRUCT(ds_SensorHit);
-
 struct ds_SensorRange
 {
-    struct ds_SensorHit * candidate;
-    u32                         count;
+    struct ds_SensorHit *   hit;
+    u32                     count;
 };
 
 struct ds_Align(DS_CACHE_LINE) ds_SensorJob

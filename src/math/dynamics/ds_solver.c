@@ -455,6 +455,12 @@ void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_Proxy
     proxy_range->proxy = arr.addr;
     struct ds_ProxyDirty *dirty = proxy_range->proxy + 0;
     struct arena *hit_mem = ArenaPushScratch();
+    ds_Array(ds_SensorHit) sensors_hit =
+    {
+        .buf = NULL,
+        .length = 0,
+        .base = U32_MAX,
+    };
 
     for (u32 i = low; i < high; ++i)
     {
@@ -469,7 +475,13 @@ void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_Proxy
             struct arena *tmp = ArenaPushScratch();
             const ds_Array(ds_ShapeSweep) sweeps = ds_BodyShapeSweeps(tmp, pipeline, sim, bcomp);
             const f32 toi = ds_BodyCCDStatic(tmp, bcomp, pipeline, sim, sweeps);
-            ds_BodyCCDStaticSensors(hit_mem, tmp, pipeline, sim, sweeps, toi);
+            const ds_Array(ds_SensorHit) body_sensors_hit = ds_BodyCCDStaticSensors(hit_mem, tmp, pipeline, sim, sweeps, toi);
+            ds_Assert(sensors_hit.buf == NULL || body_sensors_hit.buf == sensors_hit.buf + sensors_hit.length);
+            if (sensors_hit.buf == NULL)
+            {
+                sensors_hit.buf = body_sensors_hit.buf;
+            }
+            sensors_hit.length += body_sensors_hit.length;
             ArenaPopScratch();
         }
 
@@ -509,6 +521,7 @@ void ds_BodyUpdateOrientationRange(struct ds_Dynamics *pipeline, struct ds_Proxy
     }
 
     ArenaPopPacked(frame, sizeof(struct ds_ProxyDirty)*(arr.len - proxy_range->count));
+    proxy_range->sensors_hit = ds_ArrayCopy(frame, sensors_hit);
     ArenaPopScratch();
 
     if (pipeline->runtime.draw_config.draw_body_axes)
