@@ -25,7 +25,7 @@ static u32 BVHNodeAdd(struct BVH *bvh)
     const struct slot slot = ds_TPoolAdd(bvh->node);
     if (slot.index == DS_TSLAB_NULL)
     {
-        LogString(T_PHYSICS, S_FATAL, "out-of-memory in the proxy tree's node slab");
+        LogString(T_PHYSICS, S_FATAL, "out-of-memory in the BVH's node slab");
         FatalCleanupAndExit();
     }
 
@@ -50,7 +50,7 @@ struct BVH BVHAlloc(struct arena *mem, const u32 initial_length, const u32 node_
     ds_PoolAlloc(mem, bvh.leaf, initial_length, growable);
     if (!ds_TPoolAlloc(mem, bvh.node, node_length, thread_count))
     {
-        LogString(T_PHYSICS, S_FATAL, "out-of-memory in the proxy tree's node slab");
+        LogString(T_PHYSICS, S_FATAL, "out-of-memory in the BVH's node slab");
         FatalCleanupAndExit();
     }
 
@@ -98,10 +98,10 @@ static ds_ForceInline u32 LeafSlotInParent(const struct BVHLeaf *leaf)
 }
 
 /*
-The leaf, its box set, is placed below node start; returns leaf. Every box above start holds the leaf's box and
+The leaf, its box set, is placed below node start. Every box above start holds the leaf's box and
 every count above start counts the leaf already.
 */
-static ds_ForceInline u32 BVHInsertAt(struct BVH *bvh, const u32 leaf, const u32 start)
+static ds_ForceInline void BVHInsertAt(struct BVH *bvh, const u32 leaf, const u32 start)
 {
     const struct aabb *bbox = &bvh->leaf.buf[leaf].bbox;
     struct BVHNode *nodes = bvh->node.buf;
@@ -122,7 +122,7 @@ static ds_ForceInline u32 BVHInsertAt(struct BVH *bvh, const u32 leaf, const u32
             AABBWideSet(&node->box, slot, bbox);
             bvh->leaf.buf[leaf].parent = at;
             bvh->leaf.buf[leaf].pool_flags = slot << BVH_PARENT_SLOT_SHIFT;
-            return leaf;
+            return;
         }
 
         f32 growth[4];
@@ -163,8 +163,6 @@ static ds_ForceInline u32 BVHInsertAt(struct BVH *bvh, const u32 leaf, const u32
     bvh->leaf.buf[path & ~BVH_LEAF].pool_flags = 0 << BVH_PARENT_SLOT_SHIFT;
     bvh->leaf.buf[leaf].parent = parent;
     bvh->leaf.buf[leaf].pool_flags = 1 << BVH_PARENT_SLOT_SHIFT;
-
-    return leaf;
 }
 
 u32 BVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const struct aabb *bbox, const u32 category, const u32 filter, const i32 group)
@@ -182,14 +180,15 @@ u32 BVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const struct aab
     };
 
     /* Root is always allocated and never flagged as a leaf, first iteration safe. */
-    return BVHInsertAt(bvh, leaf.index, BVH_ROOT);
+    BVHInsertAt(bvh, leaf.index, BVH_ROOT);
+    return leaf.index;
 }
 
 /*
 Node at, not the root, holds a single child after losing a leaf: the child takes at's slot in at's parent, the
 parent holds one leaf less, and at is freed. Returns the parent's index.
 */
-static ds_ForceInline u32 DBVHNodeCollapseAndDecrement(struct BVH *bvh, const u32 at)
+static ds_ForceInline u32 BVHNodeCollapseAndDecrement(struct BVH *bvh, const u32 at)
 {
     struct BVHNode *nodes = bvh->node.buf;
     struct BVHNode *node = nodes + at;
@@ -218,30 +217,6 @@ static ds_ForceInline u32 DBVHNodeCollapseAndDecrement(struct BVH *bvh, const u3
     ds_TPoolRemove(bvh->node, at);
 
     return grandparent;
-}
-
-/*
-The box of node at, not the root, goes into its slot in its parent, and the parent holds one leaf less. *above is
-the parent; *refit is 0 if the box holds safe. With safe holding the box of the leaf taken out below, the slot
-then held that box already and no box above changes.
-
-TODO: Only one caller, consider removing again when api/internals is finished
-*/
-static ds_ForceInline void DBVHNodeRefitAndDecrement(struct BVH *bvh, u32 *above, u32 *refit, const u32 at, const struct aabb *safe)
-{
-    struct BVHNode *nodes = bvh->node.buf;
-    struct BVHNode *node = nodes + at;
-    struct BVHNode *parent = nodes + node->parent;
-
-    const u32 slot_in_parent = NodeSlotInParent(node);
-    ds_Assert(parent->child[slot_in_parent] == at);
-
-    const struct aabb box = AABBWideUnion(&node->box);
-    AABBWideSet(&parent->box, slot_in_parent, &box);
-    parent->count -= 1;
-
-    *refit = !AabbContains(&box, safe);
-    *above = node->parent;
 }
 
 void BVHRemove(struct BVH *bvh, const u32 leaf)
@@ -273,14 +248,26 @@ void BVHRemove(struct BVH *bvh, const u32 leaf)
     const u32 used = node->flags & BVH_SLOTS_ALLOCATED_MASK;
     if ((used & (used - 1)) == 0)
     {
-        at = DBVHNodeCollapseAndDecrement(bvh, at);
+        at = BVHNodeCollapseAndDecrement(bvh, at);
     }
 
     u32 refit = 1;
-    /* every node above holds one leaf less; the boxes are recomputed only until one holds the leaf's box */
+    /*
+     * every node above holds one leaf less; a node's box goes into its slot in the parent until
+     * one holds the removed leaf's box (safe): that slot held it already, no box above changes.
+     */
     while (at != BVH_ROOT && refit)
     {
-        DBVHNodeRefitAndDecrement(bvh, &at, &refit, at, &safe);
+        node = nodes + at;
+        struct BVHNode *parent = nodes + node->parent;
+        const u32 slot_in_parent = NodeSlotInParent(node);
+        ds_Assert(parent->child[slot_in_parent] == at);
+
+        const struct aabb box = AABBWideUnion(&node->box);
+        AABBWideSet(&parent->box, slot_in_parent, &box);
+        parent->count -= 1;
+        refit = !AabbContains(&box, &safe);
+        at = node->parent;
     }
 
     while (at != BVH_ROOT)
@@ -319,7 +306,7 @@ void BVHReinsertGreedy(struct BVH *bvh, const u32 leaf, const struct aabb *bbox)
     const u32 used = node->flags & BVH_SLOTS_ALLOCATED_MASK;
     if ((used & (used - 1)) == 0)
     {
-        at = DBVHNodeCollapseAndDecrement(bvh, at);
+        at = BVHNodeCollapseAndDecrement(bvh, at);
     }
 
     /*
@@ -575,9 +562,9 @@ ds_Array(u32) BVHSubtreesOnWalk(struct arena *mem, struct BVHWalk *walk, const s
     return subtrees;
 }
 
-#define DBVH_REBUILD_BINS  8
+#define BVH_REBUILD_BINS  8
 
-struct DBVHRebuildItem
+struct BVHRebuildItem
 {
     v3  min;
     u32 child;
@@ -586,7 +573,7 @@ struct DBVHRebuildItem
     u32 count;
 };
 
-struct DBVHBin
+struct BVHBin
 {
     f32 min[4];
     f32 max[4];
@@ -600,12 +587,12 @@ struct DBVHBin
 /*
  * Map bin[8] to optimal subtree bins 0,1,2,3
  */
-static void DBVHSplitBins(u32 split[8], const struct DBVHBin *bin)
+static void BVHSplitBins(u32 split[8], const struct BVHBin *bin)
 {
     /* rank[b]: bins with leaves before bin b */
-    u32 rank[DBVH_REBUILD_BINS];
+    u32 rank[BVH_REBUILD_BINS];
     u32 item_count = 0;
-    for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+    for (u32 b = 0; b < BVH_REBUILD_BINS; ++b)
     {
         rank[b] = item_count;
         split[b] = U32Min(item_count, 3);
@@ -620,10 +607,10 @@ static void DBVHSplitBins(u32 split[8], const struct DBVHBin *bin)
     /* item: a bin with leaves; lane 3 of its box is 0 */
     const f32 lane_3[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
     const f32w128 xyz = F32W128LessEqual(F32W128Load(lane_3), F32W128Broadcast(0.0f));
-    f32w128 item_min[DBVH_REBUILD_BINS];
-    f32w128 item_max[DBVH_REBUILD_BINS];
-    f32 item_leaves[DBVH_REBUILD_BINS];
-    for (u32 b = 0, i = 0; b < DBVH_REBUILD_BINS; ++b)
+    f32w128 item_min[BVH_REBUILD_BINS];
+    f32w128 item_max[BVH_REBUILD_BINS];
+    f32 item_leaves[BVH_REBUILD_BINS];
+    for (u32 b = 0, i = 0; b < BVH_REBUILD_BINS; ++b)
     {
         item_min[i] = F32W128And(F32W128Load(bin[b].min), xyz);
         item_max[i] = F32W128And(F32W128Load(bin[b].max), xyz);
@@ -633,7 +620,7 @@ static void DBVHSplitBins(u32 split[8], const struct DBVHBin *bin)
 
     /* run_cost[i][j]: area x leaves of items i to j - 1 as one segment, of at most run_max items */
     const u32 run_max = item_count - 3;
-    f32 run_cost[DBVH_REBUILD_BINS][DBVH_REBUILD_BINS + 1];
+    f32 run_cost[BVH_REBUILD_BINS][BVH_REBUILD_BINS + 1];
     for (u32 i = 0; i < item_count; ++i)
     {
         f32w128 min = F32W128Broadcast(F32_INFINITY);
@@ -653,8 +640,8 @@ static void DBVHSplitBins(u32 split[8], const struct DBVHBin *bin)
     }
 
     /* cost_2[j], cut_2[j]: items 0 to j - 1 as two segments at least cost, the second from item cut_2[j] */
-    f32 cost_2[DBVH_REBUILD_BINS];
-    u32 cut_2[DBVH_REBUILD_BINS];
+    f32 cost_2[BVH_REBUILD_BINS];
+    u32 cut_2[BVH_REBUILD_BINS];
     for (u32 j = 2; j < item_count - 1; ++j)
     {
         f32 cost_best = F32_INFINITY;
@@ -673,8 +660,8 @@ static void DBVHSplitBins(u32 split[8], const struct DBVHBin *bin)
     }
 
     /* cost_3[j], cut_3[j]: items 0 to j - 1 as three segments at least cost, the third from item cut_3[j] */
-    f32 cost_3[DBVH_REBUILD_BINS];
-    u32 cut_3[DBVH_REBUILD_BINS];
+    f32 cost_3[BVH_REBUILD_BINS];
+    u32 cut_3[BVH_REBUILD_BINS];
     for (u32 j = 3; j < item_count; ++j)
     {
         f32 cost_best = F32_INFINITY;
@@ -706,14 +693,14 @@ static void DBVHSplitBins(u32 split[8], const struct DBVHBin *bin)
     const u32 b2_best = cut_3[b3_best];
     const u32 b1_best = cut_2[b2_best];
 
-    for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+    for (u32 b = 0; b < BVH_REBUILD_BINS; ++b)
     {
         split[b] = (u32) (rank[b] >= b1_best) + (u32) (rank[b] >= b2_best) + (u32) (rank[b] >= b3_best);
     }
 }
 
 /* node index's slot holds item's child, a leaf or a node; the slot's box is the caller's to set */
-static void DBVHNodeSetItem(struct BVH *bvh, const u32 index, const u32 slot, const struct DBVHRebuildItem *item)
+static void BVHNodeSetItem(struct BVH *bvh, const u32 index, const u32 slot, const struct BVHRebuildItem *item)
 {
     struct BVHNode *nodes = bvh->node.buf;
     nodes[index].child[slot] = item->child;
@@ -732,7 +719,7 @@ static void DBVHNodeSetItem(struct BVH *bvh, const u32 index, const u32 slot, co
 }
 
 /* node index's slots: item[0 .. count) in slots 0 .. count - 1, the others empty; count <= 4 */
-static void DBVHNodeSetItems(struct BVH *bvh, const u32 index, const struct DBVHRebuildItem *item, const u32 count)
+static void BVHNodeSetItems(struct BVH *bvh, const u32 index, const struct BVHRebuildItem *item, const u32 count)
 {
     struct BVHNode *node = bvh->node.buf + index;
     for (u32 s = 0; s < 4; ++s)
@@ -745,7 +732,7 @@ static void DBVHNodeSetItems(struct BVH *bvh, const u32 index, const struct DBVH
     {
         const struct aabb box = { .min = item[s].min, .max = item[s].max };
         AABBWideSet(&node->box, s, &box);
-        DBVHNodeSetItem(bvh, index, s, item + s);
+        BVHNodeSetItem(bvh, index, s, item + s);
     }
 
     node->flags = (node->flags & BVH_PARENT_SLOT_MASK) | (((u32) 1 << count) - 1);
@@ -756,12 +743,12 @@ The nodes below root rebuilt over the items buffer[0][0 .. line_length); nodes[r
 slot boxes must be those of the items. buffer[1] (line_length items) and bin_stack (line_length + 1 bins) are
 scratch. Nodes come from free, then from the pool; the rest of free is removed from the pool.
 */
-static void DBVHRebuildFromLine(struct BVH *bvh, struct DBVHRebuildItem *buffer[2], struct DBVHBin *bin_stack, ds_Array(u32) free, const u32 root, const u32 line_length)
+static void BVHRebuildFromLine(struct BVH *bvh, struct BVHRebuildItem *buffer[2], struct BVHBin *bin_stack, ds_Array(u32) free, const u32 root, const u32 line_length)
 {
     struct BVHNode *nodes = bvh->node.buf;
 
     const struct aabb box = AABBWideUnion(&nodes[root].box);
-    bin_stack[0] = (struct DBVHBin)
+    bin_stack[0] = (struct BVHBin)
     {
         .min = { box.min.x, box.min.y, box.min.z, 0.0f },
         .max = { box.max.x, box.max.y, box.max.z, 0.0f },
@@ -775,15 +762,15 @@ static void DBVHRebuildFromLine(struct BVH *bvh, struct DBVHRebuildItem *buffer[
     u32 bin_sc = 1;
     if (line_length <= 4)
     {
-        DBVHNodeSetItems(bvh, root, buffer[0], line_length);
+        BVHNodeSetItems(bvh, root, buffer[0], line_length);
         bin_sc = 0;
     }
 
     while (bin_sc--)
     {
-        const struct DBVHBin bin = bin_stack[bin_sc];
-        struct DBVHRebuildItem *src = buffer[bin.buffer];
-        struct DBVHRebuildItem *dst = buffer[bin.buffer ^ 1];
+        const struct BVHBin bin = bin_stack[bin_sc];
+        struct BVHRebuildItem *src = buffer[bin.buffer];
+        struct BVHRebuildItem *dst = buffer[bin.buffer ^ 1];
 
         u32 axis = 0;
         for (u32 a = 1; a < 3; ++a)
@@ -797,12 +784,12 @@ static void DBVHRebuildFromLine(struct BVH *bvh, struct DBVHRebuildItem *buffer[
         f32 scale = 0.0f;
         if (bin.max[axis] - bin.min[axis] > 0.0f)
         {
-            scale = (f32) DBVH_REBUILD_BINS / (bin.max[axis] - bin.min[axis]);
+            scale = (f32) BVH_REBUILD_BINS / (bin.max[axis] - bin.min[axis]);
         }
 
-        struct DBVHBin sub_bin[DBVH_REBUILD_BINS];
-        u32 sub_items[DBVH_REBUILD_BINS];
-        for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+        struct BVHBin sub_bin[BVH_REBUILD_BINS];
+        u32 sub_items[BVH_REBUILD_BINS];
+        for (u32 b = 0; b < BVH_REBUILD_BINS; ++b)
         {
             F32W128Store(sub_bin[b].min, F32W128Broadcast(F32_INFINITY));
             F32W128Store(sub_bin[b].max, F32W128Broadcast(-F32_INFINITY));
@@ -814,7 +801,7 @@ static void DBVHRebuildFromLine(struct BVH *bvh, struct DBVHRebuildItem *buffer[
         {
             const f32 center = 0.5f*(src[i].min.buf[axis] + src[i].max.buf[axis]);
             const f32 bf = ((center - bin.min[axis])*scale);
-            const u32 b = U32Min((u32) bf, DBVH_REBUILD_BINS - 1);
+            const u32 b = U32Min((u32) bf, BVH_REBUILD_BINS - 1);
             ds_Assert(bf >= 0.0f);
 
             sub_bin[b].count += src[i].count;
@@ -827,14 +814,14 @@ static void DBVHRebuildFromLine(struct BVH *bvh, struct DBVHRebuildItem *buffer[
 
         const u32 item_count = bin.high - bin.low;
         u32 force_split = 0;
-        for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+        for (u32 b = 0; b < BVH_REBUILD_BINS; ++b)
         {
             force_split |= (sub_items[b] == item_count);
         }
 
         if (force_split)
         {
-            for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+            for (u32 b = 0; b < BVH_REBUILD_BINS; ++b)
             {
                 F32W128Store(sub_bin[b].min, F32W128Broadcast(F32_INFINITY));
                 F32W128Store(sub_bin[b].max, F32W128Broadcast(-F32_INFINITY));
@@ -861,7 +848,7 @@ static void DBVHRebuildFromLine(struct BVH *bvh, struct DBVHRebuildItem *buffer[
 
         /* i -> { 0, 1, 2, 3 } */
         u32 split[8];
-        DBVHSplitBins(split, sub_bin);
+        BVHSplitBins(split, sub_bin);
 
         u32 low[4] = { bin.low, bin.low, bin.low, bin.low };
         for (u32 b = 0; b < 8; ++b)
@@ -872,7 +859,7 @@ static void DBVHRebuildFromLine(struct BVH *bvh, struct DBVHRebuildItem *buffer[
         }
         u32 high[4] = { low[1], low[2], low[3], bin.high };
 
-        struct DBVHBin child[4];
+        struct BVHBin child[4];
         for (u32 n = 0; n < 4; ++n)
         {
             F32W128Store(child[n].min, F32W128Broadcast(F32_INFINITY));
@@ -910,7 +897,7 @@ static void DBVHRebuildFromLine(struct BVH *bvh, struct DBVHRebuildItem *buffer[
 
             if (part == 1)
             {
-                DBVHNodeSetItem(bvh, bin.node, n, dst + low[n]);
+                BVHNodeSetItem(bvh, bin.node, n, dst + low[n]);
                 used |= (u32) 1 << n;
             }
             else if (part > 1)
@@ -926,7 +913,7 @@ static void DBVHRebuildFromLine(struct BVH *bvh, struct DBVHRebuildItem *buffer[
                     index = ds_TPoolAdd(bvh->node).index;
                     if (index == DS_TSLAB_NULL)
                     {
-                        LogString(T_PHYSICS, S_FATAL, "out-of-memory in the proxy tree's node slab");
+                        LogString(T_PHYSICS, S_FATAL, "out-of-memory in the BVH's node slab");
                         FatalCleanupAndExit();
                     }
                 }
@@ -948,7 +935,7 @@ static void DBVHRebuildFromLine(struct BVH *bvh, struct DBVHRebuildItem *buffer[
                 }
                 else
                 {
-                    DBVHNodeSetItems(bvh, index, dst + low[n], part);
+                    BVHNodeSetItems(bvh, index, dst + low[n], part);
                 }
             }
         }
@@ -974,13 +961,13 @@ void BVHSubtreeRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree)
     ProfZone;
 
     ArenaPushRecord(tmp);
-    struct DBVHRebuildItem *buffer[2];
-    buffer[0] = ArenaPush(tmp, count*sizeof(struct DBVHRebuildItem));
-    buffer[1] = ArenaPush(tmp, count*sizeof(struct DBVHRebuildItem));
+    struct BVHRebuildItem *buffer[2];
+    buffer[0] = ArenaPush(tmp, count*sizeof(struct BVHRebuildItem));
+    buffer[1] = ArenaPush(tmp, count*sizeof(struct BVHRebuildItem));
 
     u32 *stack = ArenaPush(tmp, count*sizeof(u32));
     u32 *reuse = ArenaPush(tmp, count*sizeof(u32));
-    struct DBVHBin *bin_stack = ArenaPush(tmp, (count + 1)*sizeof(struct DBVHBin));
+    struct BVHBin *bin_stack = ArenaPush(tmp, (count + 1)*sizeof(struct BVHBin));
     if (!buffer[0] || !buffer[1] || !stack || !reuse || !bin_stack)
     {
         LogString(T_PHYSICS, S_FATAL, "out-of-memory in subtree rebuild, increase arena size!");
@@ -1008,7 +995,7 @@ void BVHSubtreeRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree)
             }
 
             const u32 index = child & ~BVH_LEAF;
-            buffer[0][leaf_count] = (struct DBVHRebuildItem)
+            buffer[0][leaf_count] = (struct BVHRebuildItem)
             {
                 .min = leaves[index].bbox.min,
                 .child = child,
@@ -1030,7 +1017,7 @@ void BVHSubtreeRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree)
     ds_Assert(leaf_count == count);
 
     const ds_Array(u32) free = { .buf = reuse, .length = reuse_count, .base = U32_MAX };
-    DBVHRebuildFromLine(bvh, buffer, bin_stack, free, subtree, count);
+    BVHRebuildFromLine(bvh, buffer, bin_stack, free, subtree, count);
 
     ArenaPopRecord(tmp);
 
@@ -1050,8 +1037,8 @@ u32 BVHTopRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree_limit)
     ProfZone;
 
     ArenaPushRecord(tmp);
-    struct memArray item_arr = ArenaPushAlignedAll(tmp, sizeof(struct DBVHRebuildItem), DEFAULT_MEMORY_ALIGNMENT);
-    struct DBVHRebuildItem *buffer[2];
+    struct memArray item_arr = ArenaPushAlignedAll(tmp, sizeof(struct BVHRebuildItem), DEFAULT_MEMORY_ALIGNMENT);
+    struct BVHRebuildItem *buffer[2];
     buffer[0] = item_arr.addr;
     u32 line_length = 0;
 
@@ -1111,7 +1098,7 @@ u32 BVHTopRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree_limit)
         }
 
         const struct aabb box = AABBWideGet(&nodes[at].box, move);
-        buffer[0][line_length] = (struct DBVHRebuildItem)
+        buffer[0][line_length] = (struct BVHRebuildItem)
         {
             .min = box.min,
             .child = child,
@@ -1123,16 +1110,16 @@ u32 BVHTopRebuild(struct arena *tmp, struct BVH *bvh, const u32 subtree_limit)
         move += 1;
     }
 
-    ArenaPopPacked(tmp, (item_arr.len - line_length)*sizeof(struct DBVHRebuildItem));
-    buffer[1] = ArenaPush(tmp, line_length*sizeof(struct DBVHRebuildItem));
-    struct DBVHBin *bin_stack = ArenaPush(tmp, (line_length + 1)*sizeof(struct DBVHBin));
+    ArenaPopPacked(tmp, (item_arr.len - line_length)*sizeof(struct BVHRebuildItem));
+    buffer[1] = ArenaPush(tmp, line_length*sizeof(struct BVHRebuildItem));
+    struct BVHBin *bin_stack = ArenaPush(tmp, (line_length + 1)*sizeof(struct BVHBin));
     if (!buffer[1] || !bin_stack)
     {
         LogString(T_PHYSICS, S_FATAL, "out-of-memory in top rebuild, increase arena size!");
         FatalCleanupAndExit();
     }
 
-    DBVHRebuildFromLine(bvh, buffer, bin_stack, free, BVH_ROOT, line_length);
+    BVHRebuildFromLine(bvh, buffer, bin_stack, free, BVH_ROOT, line_length);
 
     ArenaPopScratch();
     ArenaPopRecord(tmp);
@@ -1147,15 +1134,15 @@ slot boxes must be those of the items; buffer[1] (item_count items) and bin_stac
 Nodes come from the pool.
 
 A node's items are sub-binned by box centre on all three axes. Every axis that separates them (not all in one
-sub-bin) is cut into up to four runs by DBVHSplitBins, and the axis whose runs sum to the least area x leaves is
+sub-bin) is cut into up to four runs by BVHSplitBins, and the axis whose runs sum to the least area x leaves is
 kept. Items no axis separates are cut in four by count, in buffer order.
 */
-static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2], struct DBVHBin *bin_stack, const u32 item_count)
+static void SBVHBuildFromItems(struct BVH *bvh, struct BVHRebuildItem *buffer[2], struct BVHBin *bin_stack, const u32 item_count)
 {
     struct BVHNode *nodes = bvh->node.buf;
 
     const struct aabb box = AABBWideUnion(&nodes[BVH_ROOT].box);
-    bin_stack[0] = (struct DBVHBin)
+    bin_stack[0] = (struct BVHBin)
     {
         .min = { box.min.x, box.min.y, box.min.z, 0.0f },
         .max = { box.max.x, box.max.y, box.max.z, 0.0f },
@@ -1169,29 +1156,29 @@ static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2
     u32 bin_sc = 1;
     if (item_count <= 4)
     {
-        DBVHNodeSetItems(bvh, BVH_ROOT, buffer[0], item_count);
+        BVHNodeSetItems(bvh, BVH_ROOT, buffer[0], item_count);
         bin_sc = 0;
     }
 
     while (bin_sc--)
     {
-        const struct DBVHBin bin = bin_stack[bin_sc];
-        struct DBVHRebuildItem *src = buffer[bin.buffer];
-        struct DBVHRebuildItem *dst = buffer[bin.buffer ^ 1];
+        const struct BVHBin bin = bin_stack[bin_sc];
+        struct BVHRebuildItem *src = buffer[bin.buffer];
+        struct BVHRebuildItem *dst = buffer[bin.buffer ^ 1];
         const u32 bin_items = bin.high - bin.low;
 
         f32 scale[3];
-        struct DBVHBin sub_bin[3][DBVH_REBUILD_BINS];
-        u32 sub_items[3][DBVH_REBUILD_BINS];
+        struct BVHBin sub_bin[3][BVH_REBUILD_BINS];
+        u32 sub_items[3][BVH_REBUILD_BINS];
         for (u32 a = 0; a < 3; ++a)
         {
             scale[a] = 0.0f;
             if (bin.max[a] - bin.min[a] > 0.0f)
             {
-                scale[a] = (f32) DBVH_REBUILD_BINS / (bin.max[a] - bin.min[a]);
+                scale[a] = (f32) BVH_REBUILD_BINS / (bin.max[a] - bin.min[a]);
             }
 
-            for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+            for (u32 b = 0; b < BVH_REBUILD_BINS; ++b)
             {
                 F32W128Store(sub_bin[a][b].min, F32W128Broadcast(F32_INFINITY));
                 F32W128Store(sub_bin[a][b].max, F32W128Broadcast(-F32_INFINITY));
@@ -1210,7 +1197,7 @@ static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2
             {
                 const f32 center = 0.5f*(src[i].min.buf[a] + src[i].max.buf[a]);
                 const f32 bf = ((center - bin.min[a])*scale[a]);
-                const u32 b = U32Min((u32) bf, DBVH_REBUILD_BINS - 1);
+                const u32 b = U32Min((u32) bf, BVH_REBUILD_BINS - 1);
                 ds_Assert(bf >= 0.0f);
 
                 sub_bin[a][b].count += src[i].count;
@@ -1224,12 +1211,12 @@ static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2
 
         /* axis 3: no axis separates the items */
         u32 axis = 3;
-        u32 split[DBVH_REBUILD_BINS];
+        u32 split[BVH_REBUILD_BINS];
         f32 cost_best = F32_INFINITY;
         for (u32 a = 0; a < 3; ++a)
         {
             u32 separated = 1;
-            for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+            for (u32 b = 0; b < BVH_REBUILD_BINS; ++b)
             {
                 separated &= (u32) (sub_items[a][b] != bin_items);
             }
@@ -1239,8 +1226,8 @@ static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2
                 continue;
             }
 
-            u32 axis_split[DBVH_REBUILD_BINS];
-            DBVHSplitBins(axis_split, sub_bin[a]);
+            u32 axis_split[BVH_REBUILD_BINS];
+            BVHSplitBins(axis_split, sub_bin[a]);
 
             f32w128 run_min[4];
             f32w128 run_max[4];
@@ -1252,7 +1239,7 @@ static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2
                 run_leaves[n] = 0.0f;
             }
 
-            for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+            for (u32 b = 0; b < BVH_REBUILD_BINS; ++b)
             {
                 const u32 n = axis_split[b];
                 run_min[n] = F32W128Min(run_min[n], F32W128Load(sub_bin[a][b].min));
@@ -1276,7 +1263,7 @@ static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2
             {
                 cost_best = cost;
                 axis = a;
-                for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+                for (u32 b = 0; b < BVH_REBUILD_BINS; ++b)
                 {
                     split[b] = axis_split[b];
                 }
@@ -1287,7 +1274,7 @@ static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2
         {
             /* four parts by count, as sub-bins 0 to 3 of axis 0 */
             axis = 0;
-            for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+            for (u32 b = 0; b < BVH_REBUILD_BINS; ++b)
             {
                 F32W128Store(sub_bin[0][b].min, F32W128Broadcast(F32_INFINITY));
                 F32W128Store(sub_bin[0][b].max, F32W128Broadcast(-F32_INFINITY));
@@ -1299,7 +1286,7 @@ static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2
             for (u32 b = 0; b < 4; ++b)
             {
                 const u32 part = bin_items/4 + (b < bin_items % 4);
-                struct DBVHBin *quarter = sub_bin[0] + b;
+                struct BVHBin *quarter = sub_bin[0] + b;
                 for (u32 i = at; i < at + part; ++i)
                 {
                     const f32w128 item_min = F32W128Load(src[i].min.buf);
@@ -1314,11 +1301,11 @@ static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2
                 at += part;
             }
 
-            DBVHSplitBins(split, sub_bin[0]);
+            BVHSplitBins(split, sub_bin[0]);
         }
 
         u32 low[4] = { bin.low, bin.low, bin.low, bin.low };
-        for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+        for (u32 b = 0; b < BVH_REBUILD_BINS; ++b)
         {
             low[1] += sub_items[axis][b] & ((u32) 0 - (u32) (split[b] < 1));
             low[2] += sub_items[axis][b] & ((u32) 0 - (u32) (split[b] < 2));
@@ -1326,7 +1313,7 @@ static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2
         }
         u32 high[4] = { low[1], low[2], low[3], bin.high };
 
-        struct DBVHBin child[4];
+        struct BVHBin child[4];
         for (u32 n = 0; n < 4; ++n)
         {
             F32W128Store(child[n].min, F32W128Broadcast(F32_INFINITY));
@@ -1334,10 +1321,10 @@ static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2
             child[n].count = 0;
         }
 
-        for (u32 b = 0; b < DBVH_REBUILD_BINS; ++b)
+        for (u32 b = 0; b < BVH_REBUILD_BINS; ++b)
         {
             const u32 n = split[b];
-            const struct DBVHBin *from = sub_bin[axis] + b;
+            const struct BVHBin *from = sub_bin[axis] + b;
             F32W128Store(child[n].min, F32W128Min(F32W128Load(child[n].min), F32W128Load(from->min)));
             F32W128Store(child[n].max, F32W128Max(F32W128Load(child[n].max), F32W128Load(from->max)));
             child[n].count += from->count;
@@ -1367,7 +1354,7 @@ static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2
 
             if (part == 1)
             {
-                DBVHNodeSetItem(bvh, bin.node, n, dst + low[n]);
+                BVHNodeSetItem(bvh, bin.node, n, dst + low[n]);
                 used |= (u32) 1 << n;
             }
             else if (part > 1)
@@ -1390,7 +1377,7 @@ static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2
                 }
                 else
                 {
-                    DBVHNodeSetItems(bvh, index, dst + low[n], part);
+                    BVHNodeSetItems(bvh, index, dst + low[n], part);
                 }
             }
         }
@@ -1406,8 +1393,8 @@ void MeshConstruct(struct arena *mem, struct mesh *mesh)
     const u32 leaf_length = U32Max(count, 1);
     /* a node other than the root holds two children or more: at most count - 1 nodes */
     const u32 node_length = U32Max(count, 2) - 1;
-    const u64 item_size = (u64) count*sizeof(struct DBVHRebuildItem);
-    const u64 bin_size = ((u64) count + 1)*sizeof(struct DBVHBin);
+    const u64 item_size = (u64) count*sizeof(struct BVHRebuildItem);
+    const u64 bin_size = ((u64) count + 1)*sizeof(struct BVHBin);
 
     /* built on the heap: the slab of mesh->bvh takes the built tree's node count */
     const u64 built_size = BVHAllocMemoryRequirement(leaf_length, node_length, 1);
@@ -1421,10 +1408,10 @@ void MeshConstruct(struct arena *mem, struct mesh *mesh)
     struct BVH built = BVHAlloc(&heap, leaf_length, node_length, 1, NOT_GROWABLE);
     if (count)
     {
-        struct DBVHRebuildItem *buffer[2];
+        struct BVHRebuildItem *buffer[2];
         buffer[0] = ArenaPush(&heap, item_size);
         buffer[1] = ArenaPush(&heap, item_size);
-        struct DBVHBin *bin_stack = ArenaPush(&heap, bin_size);
+        struct BVHBin *bin_stack = ArenaPush(&heap, bin_size);
 
         const u32 *first = mesh->tri[0].buf;
         struct aabb box = BboxTriangle(mesh->v[first[0]], mesh->v[first[1]], mesh->v[first[2]]);
@@ -1448,7 +1435,7 @@ void MeshConstruct(struct arena *mem, struct mesh *mesh)
                 .body = U32_MAX,
             };
 
-            buffer[0][i] = (struct DBVHRebuildItem)
+            buffer[0][i] = (struct BVHRebuildItem)
             {
                 .min = tri_box.min,
                 .child = BVH_LEAF | i,

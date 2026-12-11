@@ -23,7 +23,7 @@ ds_random.h
 Pseudo-random numbers from xoshiro256** (not cryptographic): a generator per thread, seeded by ds_Init, and
 local generators (struct rng) seeded by their user. Integer arithmetic only, so a seed gives the same u64
 numbers on every platform and compiler. The simulation never draws from either; the engine's users are the
-job scheduler (steal victims), TPool (free-list choice), snapshot restores (a local generator) and the editor.
+job scheduler (steal victims), snapshot restores (a local generator) and the editor.
 The thread state cannot be saved and restored: code that must not disturb it uses a local generator.
 
 Sections: thread generator, local generator, initialization; inline definitions at the bottom.
