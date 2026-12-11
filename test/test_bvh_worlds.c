@@ -36,12 +36,12 @@ A world is a set of leaf slots, each with a motion program (enum WorldMotion) or
 optional step hook that adds and removes leaves. A leaf is inserted with its tight box +- WORLD_SPECULATIVE +- its
 margin, as the pipeline inserts a dynamic shape. A tick is the pipeline's, on one thread:
     1. every mover whose box (tight +- WORLD_SPECULATIVE) left its leaf box gets a new leaf box (+- its margin)
-       and DBVHReinsertGreedy;
-    2. the walk stands at the root, moving up: DBVHTopRebuild, and the walk starts again; otherwise
-       DBVHSubtreesOnWalk and DBVHSubtreeRebuild on each subtree, one after the other.
+       and BVHReinsertGreedy;
+    2. the walk stands at the root, moving up: BVHTopRebuild, and the walk starts again; otherwise
+       BVHSubtreesOnWalk and BVHSubtreeRebuild on each subtree, one after the other.
 The tree starts from the inserts alone. A sampled tick compares it with a reference: a second tree that gets the
 same inserts and removals in the same order (so both hold a leaf in the same pool slot), takes the tree's leaf
-boxes and is rebuilt whole at its root (DBVHSubtreeRebuild on BVH_ROOT) before it is used: the tree a
+boxes and is rebuilt whole at its root (BVHSubtreeRebuild on BVH_ROOT) before it is used: the tree a
 whole rebuild would have left. Three query sets run on both: the movers' own leaf boxes (the broadphase's pair
 queries), the leaf boxes of a seeded sample of the leaves, and probes of 1, 4 and 16 m on that sample's centres.
 Leaves a world marks WORLD_OFFENDER ask no queries. Visits are counted by WorldQueryCount; BVHQuery is what
@@ -452,7 +452,7 @@ static void WorldAddBatch(struct World *w, const u32 *slot, const u32 slot_count
     WorldTimeBegin(w, WORLD_TIMER_INSERT);
     for (u32 j = 0; j < slot_count; ++j)
     {
-        w->leaf[w->dirty[j].slot] = DBVHInsert(&w->tree, w->dirty[j].slot, w->dirty[j].slot, &w->dirty[j].box, 0, 0, 0);
+        w->leaf[w->dirty[j].slot] = BVHInsert(&w->tree, w->dirty[j].slot, w->dirty[j].slot, &w->dirty[j].box, 0, 0, 0);
     }
     WorldTimeEnd(w, WORLD_TIMER_INSERT);
     w->items[WORLD_TIMER_INSERT] += slot_count;
@@ -460,7 +460,7 @@ static void WorldAddBatch(struct World *w, const u32 *slot, const u32 slot_count
     for (u32 j = 0; j < slot_count; ++j)
     {
         const struct WorldDirty *d = w->dirty + j;
-        w->reference_leaf[d->slot] = DBVHInsert(&w->reference, d->slot, d->slot, &d->box, 0, 0, 0);
+        w->reference_leaf[d->slot] = BVHInsert(&w->reference, d->slot, d->slot, &d->box, 0, 0, 0);
         w->failures += (w->reference_leaf[d->slot] != w->leaf[d->slot]);
         w->rebuilt[d->slot] = tick;
     }
@@ -472,14 +472,14 @@ static void WorldRemoveBatch(struct World *w, const u32 *slot, const u32 slot_co
     WorldTimeBegin(w, WORLD_TIMER_REMOVE);
     for (u32 j = 0; j < slot_count; ++j)
     {
-        DBVHRemove(&w->tree, w->leaf[slot[j]]);
+        BVHRemove(&w->tree, w->leaf[slot[j]]);
     }
     WorldTimeEnd(w, WORLD_TIMER_REMOVE);
     w->items[WORLD_TIMER_REMOVE] += slot_count;
 
     for (u32 j = 0; j < slot_count; ++j)
     {
-        DBVHRemove(&w->reference, w->reference_leaf[slot[j]]);
+        BVHRemove(&w->reference, w->reference_leaf[slot[j]]);
         w->leaf[slot[j]] = U32_MAX;
         w->reference_leaf[slot[j]] = U32_MAX;
     }
@@ -523,7 +523,7 @@ static void WorldBuild(struct World *w, const u32 tick)
 {
     ArenaPushRecord(&w->mem);
     WorldTimeBegin(w, WORLD_TIMER_BUILD);
-    DBVHSubtreeRebuild(&w->mem, &w->tree, BVH_ROOT);
+    BVHSubtreeRebuild(&w->mem, &w->tree, BVH_ROOT);
     WorldTimeEnd(w, WORLD_TIMER_BUILD);
     ArenaPopRecord(&w->mem);
     w->items[WORLD_TIMER_BUILD] += w->present;
@@ -565,7 +565,7 @@ static void WorldTick(struct World *w, const u32 tick)
     WorldTimeBegin(w, WORLD_TIMER_REINSERT);
     for (u32 j = 0; j < dirty_count; ++j)
     {
-        DBVHReinsertGreedy(&w->tree, w->leaf[w->dirty[j].slot], &w->dirty[j].box);
+        BVHReinsertGreedy(&w->tree, w->leaf[w->dirty[j].slot], &w->dirty[j].box);
     }
     WorldTimeEnd(w, WORLD_TIMER_REINSERT);
     w->items[WORLD_TIMER_REINSERT] += dirty_count;
@@ -575,7 +575,7 @@ static void WorldTick(struct World *w, const u32 tick)
     if (w->walk.depth == 0 && w->walk.next == BVH_UP)
     {
         WorldTimeBegin(w, WORLD_TIMER_TOP);
-        const u64 entries = DBVHTopRebuild(&w->mem, &w->tree, w->top_limit);
+        const u64 entries = BVHTopRebuild(&w->mem, &w->tree, w->top_limit);
         WorldTimeEnd(w, WORLD_TIMER_TOP);
         w->items[WORLD_TIMER_TOP] += entries;
         w->walk = (struct BVHWalk) { 0 };
@@ -583,7 +583,7 @@ static void WorldTick(struct World *w, const u32 tick)
     else
     {
         WorldTimeBegin(w, WORLD_TIMER_WALK);
-        const ds_Array(u32) subtrees = DBVHSubtreesOnWalk(&w->mem, &w->walk, &w->tree, w->subtree_limit, w->leaf_budget);
+        const ds_Array(u32) subtrees = BVHSubtreesOnWalk(&w->mem, &w->walk, &w->tree, w->subtree_limit, w->leaf_budget);
         WorldTimeEnd(w, WORLD_TIMER_WALK);
         w->items[WORLD_TIMER_WALK] += subtrees.length;
         for (u32 s = 0; s < subtrees.length; ++s)
@@ -595,7 +595,7 @@ static void WorldTick(struct World *w, const u32 tick)
         WorldTimeBegin(w, WORLD_TIMER_UNITS);
         for (u32 s = 0; s < subtrees.length; ++s)
         {
-            DBVHSubtreeRebuild(&w->mem, &w->tree, subtrees.buf[s]);
+            BVHSubtreeRebuild(&w->mem, &w->tree, subtrees.buf[s]);
         }
         WorldTimeEnd(w, WORLD_TIMER_UNITS);
     }
@@ -800,13 +800,13 @@ static void WorldSample(struct World *w, const u32 tick, const u32 print)
             && box->max.x == old->max.x && box->max.y == old->max.y && box->max.z == old->max.z;
         if (!equal)
         {
-            DBVHReinsertGreedy(&w->reference, w->reference_leaf[i], box);
+            BVHReinsertGreedy(&w->reference, w->reference_leaf[i], box);
         }
     }
 
     ArenaPushRecord(&w->mem);
     WorldTimeBegin(w, WORLD_TIMER_WHOLE);
-    DBVHSubtreeRebuild(&w->mem, &w->reference, BVH_ROOT);
+    BVHSubtreeRebuild(&w->mem, &w->reference, BVH_ROOT);
     WorldTimeEnd(w, WORLD_TIMER_WHOLE);
     ArenaPopRecord(&w->mem);
     w->items[WORLD_TIMER_WHOLE] += w->present;
@@ -2390,8 +2390,8 @@ static const struct WorldRun world_smoke_run[] =
 
 static void WorldReset(struct World *w)
 {
-    DBVHFlush(&w->tree);
-    DBVHFlush(&w->reference);
+    BVHFlush(&w->tree);
+    BVHFlush(&w->reference);
     w->walk = (struct BVHWalk) { .next = BVH_UP };
     memset(w->leaf, 0xff, w->capacity*sizeof(u32));
     memset(w->reference_leaf, 0xff, w->capacity*sizeof(u32));
@@ -2459,8 +2459,8 @@ static u32 WorldRunExecute(const struct WorldRun *run, const u32 *limits, const 
     w->stack = ds_Alloc(2*(n + 64)*sizeof(u32), DS_CACHE_LINE);
     w->dirty = ds_Alloc(n*sizeof(struct WorldDirty), DS_CACHE_LINE);
     w->mem = ArenaAlloc(NULL, 200*n + 8*1024*1024);
-    w->tree = DBVHAlloc(NULL, run->capacity, run->capacity + 4096, g_config->thread_count, GROWABLE);
-    w->reference = DBVHAlloc(NULL, run->capacity, run->capacity + 4096, g_config->thread_count, GROWABLE);
+    w->tree = BVHAlloc(NULL, run->capacity, run->capacity + 4096, g_config->thread_count, GROWABLE);
+    w->reference = BVHAlloc(NULL, run->capacity, run->capacity + 4096, g_config->thread_count, GROWABLE);
 
 #ifdef DS_PERFORMANCE_MEASUREMENT_API
     u32 timer_used[WORLD_TIMER_COUNT] = { 0 };

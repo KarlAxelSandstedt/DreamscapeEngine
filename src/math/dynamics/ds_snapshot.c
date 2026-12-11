@@ -1762,9 +1762,9 @@ u32 ds_CGraphTryDeserialize(struct SS *ss, struct ds_Dynamics *pipeline)
 
 /*************************** pipeline ***************************/
 
-/* Header: ns_tick, frames_completed, the applied config, island_to_split, the tri cache slots the original carved */
+/* Header: ns_tick, frames_completed, the applied config, island_to_split, the tri cache and manifold slab slots the contacts hold */
 #define DS_SNAPSHOT_HEADER_FIXED_SIZE (3*sizeof(u64) + 2*sizeof(u32))
-/* a copy restored onto mem holds its tri cache slab there: twice what the original carved, at least this */
+/* a copy restored onto mem holds its slabs there: twice the slots the contacts hold, at least this */
 #define DS_SNAPSHOT_TRI_CACHE_LENGTH_MIN 256
 #define DS_SNAPSHOT_MANIFOLD_LENGTH_MIN 256
 /* the dynamic tree's walk, after the three trees and the two sensor trees: path, depth, next */
@@ -1882,8 +1882,25 @@ void ds_DynamicsSerialize(struct SS *ss, const struct ds_Dynamics *pipeline)
 	SSWriteU64Le(ss, pipeline->frames_completed);
 	ds_DynamicsConfigSerializeBitPacked(ss, &pipeline->config);
 	SSWriteU64Le(ss, pipeline->island_to_split.val);
-	SSWriteU32Le(ss, pipeline->tri_cache_slab.shared.a_count_max);
-	SSWriteU32Le(ss, pipeline->manifold_slab.shared.a_count_max);
+
+	u32 tri_cache_count = 0;
+	u32 manifold_count = 0;
+	for (u32 i = 0; i < pipeline->contact_pool.count_max; ++i)
+	{
+		const struct ds_Contact *c = pipeline->contact_pool.buf + i;
+		const struct ds_ContactNarrow *buffer = pipeline->contact_narrow_pool.buf + i;
+		if (ds_PoolSlotAllocated(c) && ds_ContactConcaveCheck(c))
+		{
+			tri_cache_count += buffer->cache.concave.tri_count;
+		}
+
+		if (ds_PoolSlotAllocated(c) && buffer->count > 1)
+		{
+			manifold_count += buffer->count;
+		}
+	}
+	SSWriteU32Le(ss, tri_cache_count);
+	SSWriteU32Le(ss, manifold_count);
 
 	ds_BodyPoolSerialize(ss, &pipeline->body_pool);
 	ds_BodyPoolFreeSerialize(ss, &pipeline->body_pool);
@@ -1991,13 +2008,13 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 
 	pipeline->config_pending = pipeline->config;
 	pipeline->island_to_split = (ds_IslandId) { .val = SSReadU64Le(ss) };
-	const u32 tri_cache_carved = SSReadU32Le(ss);
-	const u32 manifold_carved = SSReadU32Le(ss);
+	const u32 tri_cache_count = SSReadU32Le(ss);
+	const u32 manifold_count = SSReadU32Le(ss);
 
 	u32 tri_cache_length;
 	if (mem)
 	{
-		tri_cache_length = (tri_cache_carved < DS_SNAPSHOT_TRI_CACHE_LENGTH_MIN) ? DS_SNAPSHOT_TRI_CACHE_LENGTH_MIN : 2*tri_cache_carved;
+		tri_cache_length = (tri_cache_count < DS_SNAPSHOT_TRI_CACHE_LENGTH_MIN) ? DS_SNAPSHOT_TRI_CACHE_LENGTH_MIN : 2*tri_cache_count;
 	}
 	else
 	{
@@ -2012,7 +2029,7 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 	u32 manifold_length;
 	if (mem)
 	{
-		manifold_length = (manifold_carved < DS_SNAPSHOT_MANIFOLD_LENGTH_MIN) ? DS_SNAPSHOT_MANIFOLD_LENGTH_MIN : 2*manifold_carved;
+		manifold_length = (manifold_count < DS_SNAPSHOT_MANIFOLD_LENGTH_MIN) ? DS_SNAPSHOT_MANIFOLD_LENGTH_MIN : 2*manifold_count;
 	}
 	else
 	{
@@ -2104,7 +2121,7 @@ u32 ds_DynamicsTryDeserialize(struct arena *mem, struct SS *ss, struct ds_Dynami
 	}
 
 	/* the contact pool precedes its owners, which check their contact indices against it */
-	if (pipeline->dbvh_walk.depth > 32
+	if (pipeline->dbvh_walk.depth > 31
 		|| pipeline->dbvh_walk.next > BVH_UP
 		|| pipeline->static_bvh_dirty > 1
 		|| pipeline->kinematic_bvh_dirty > 1

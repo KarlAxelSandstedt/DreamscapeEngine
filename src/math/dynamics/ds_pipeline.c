@@ -254,11 +254,11 @@ struct ds_Dynamics ds_DynamicsAlloc(const struct ds_DynamicsConfig *config, cons
         bvh_node_slots = BVH_LEAF;
     }
 
-    pipeline.bvh[DS_MOTION_DYNAMIC] = DBVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
-    pipeline.bvh[DS_MOTION_STATIC] = DBVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
-    pipeline.bvh[DS_MOTION_KINEMATIC] = DBVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
-    pipeline.static_sensor_bvh = DBVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
-    pipeline.moving_sensor_bvh = DBVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
+    pipeline.bvh[DS_MOTION_DYNAMIC] = BVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
+    pipeline.bvh[DS_MOTION_STATIC] = BVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
+    pipeline.bvh[DS_MOTION_KINEMATIC] = BVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
+    pipeline.static_sensor_bvh = BVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
+    pipeline.moving_sensor_bvh = BVHAlloc(NULL, initial_size, (u32) bvh_node_slots, g_config->thread_count, GROWABLE);
     pipeline.dbvh_walk = (struct BVHWalk) { .next = BVH_UP };
     pipeline.dbvh_top_rebuild_job = U32_MAX;
     pipeline.static_bvh_dirty = 0;
@@ -413,11 +413,11 @@ void ds_DynamicsFlush(struct ds_Dynamics *pipeline)
 
     ds_BitSetClear(&pipeline->shape_dirty_set, 0);
     ds_CPoolFlush(pipeline->dirty_shape_query);
-    DBVHFlush(&pipeline->bvh[DS_MOTION_DYNAMIC]);
-    DBVHFlush(&pipeline->bvh[DS_MOTION_STATIC]);
-    DBVHFlush(&pipeline->bvh[DS_MOTION_KINEMATIC]);
-    DBVHFlush(&pipeline->static_sensor_bvh);
-    DBVHFlush(&pipeline->moving_sensor_bvh);
+    BVHFlush(&pipeline->bvh[DS_MOTION_DYNAMIC]);
+    BVHFlush(&pipeline->bvh[DS_MOTION_STATIC]);
+    BVHFlush(&pipeline->bvh[DS_MOTION_KINEMATIC]);
+    BVHFlush(&pipeline->static_sensor_bvh);
+    BVHFlush(&pipeline->moving_sensor_bvh);
     pipeline->dbvh_walk = (struct BVHWalk) { .next = BVH_UP };
     pipeline->dbvh_top_rebuild_job = U32_MAX;
     pipeline->static_bvh_dirty = 0;
@@ -722,7 +722,7 @@ void ds_TopRebuildJob(void *void_args)
 {
     struct ds_TopRebuildArgs *args = void_args;
     struct ds_DynamicsWorker *worker = g_dynamics_worker + ds_ThreadSelfIndex();
-    DBVHTopRebuild(worker->frame, args->bvh, args->subtree_limit);
+    BVHTopRebuild(worker->frame, args->bvh, args->subtree_limit);
 }
 
 static void CollisionDetection(struct ds_Dynamics *pipeline)
@@ -1247,7 +1247,7 @@ u32 ds_RebuildJobPhaseDispatch(const ds_JobId job_id)
         ds_ParallelForRange(&low, &high, pf, range_index);
         for (u32 si = low; si < high; ++si)
         {
-            DBVHSubtreeRebuild(frame, bvh, phase->subtrees.buf[si]);
+            BVHSubtreeRebuild(frame, bvh, phase->subtrees.buf[si]);
         }
     }
 
@@ -1267,7 +1267,7 @@ static void RebuildSubtrees(struct ds_Dynamics *pipeline, struct BVH *bvh, struc
         ds_JobPhaseBegin(&rebuild_phase->phase);
 
         rebuild_phase->bvh = bvh;
-        rebuild_phase->subtrees = DBVHSubtreesOnWalk(pipeline->runtime.mem_tick, walk, bvh, subtree_limit, leaf_rebuild_budget);
+        rebuild_phase->subtrees = BVHSubtreesOnWalk(pipeline->runtime.mem_tick, walk, bvh, subtree_limit, leaf_rebuild_budget);
         rebuild_phase->pf = ds_ParallelForChainAlloc(pipeline->runtime.mem_tick, 1);
         ds_ParallelForInit(rebuild_phase->pf.parallel_for, (u32) rebuild_phase->subtrees.length, 1);
 
@@ -1441,14 +1441,14 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
                     const struct ds_Shape *shape = pipeline->shape_pool.buf + dirty->shape;
                     if (ds_ShapeSensorCheck(shape))
                     {
-                        DBVHReinsertGreedy(&pipeline->moving_sensor_bvh, shape->proxy, &dirty->bbox);
+                        BVHReinsertGreedy(&pipeline->moving_sensor_bvh, shape->proxy, &dirty->bbox);
                         pipeline->moving_sensor_bvh_dirty = 1;
                         continue;
                     }
 
                     ds_BitSetSet(&pipeline->shape_dirty_set, dirty->shape, 1);
                     shape_dirty_count += 1;
-                    DBVHReinsertGreedy(pipeline->bvh + ds_ShapeMotion(shape), shape->proxy, &dirty->bbox);
+                    BVHReinsertGreedy(pipeline->bvh + ds_ShapeMotion(shape), shape->proxy, &dirty->bbox);
                     if (ds_ShapeKinematicCheck(shape))
                     {
                         pipeline->kinematic_bvh_dirty = 1;
@@ -1691,25 +1691,25 @@ void ds_DynamicsSimulateFrame(struct ds_Dynamics *pipeline)
 
     if (pipeline->static_bvh_dirty)
     {
-        DBVHSubtreeRebuild(pipeline->runtime.mem_tick, pipeline->bvh + DS_MOTION_STATIC, BVH_ROOT);
+        BVHSubtreeRebuild(pipeline->runtime.mem_tick, pipeline->bvh + DS_MOTION_STATIC, BVH_ROOT);
         pipeline->static_bvh_dirty = 0;
     }
 
     if (pipeline->kinematic_bvh_dirty)
     {
-        DBVHSubtreeRebuild(pipeline->runtime.mem_tick, pipeline->bvh + DS_MOTION_KINEMATIC, BVH_ROOT);
+        BVHSubtreeRebuild(pipeline->runtime.mem_tick, pipeline->bvh + DS_MOTION_KINEMATIC, BVH_ROOT);
         pipeline->kinematic_bvh_dirty = 0;
     }
 
     if (pipeline->static_sensor_bvh_dirty)
     {
-        DBVHSubtreeRebuild(pipeline->runtime.mem_tick, &pipeline->static_sensor_bvh, BVH_ROOT);
+        BVHSubtreeRebuild(pipeline->runtime.mem_tick, &pipeline->static_sensor_bvh, BVH_ROOT);
         pipeline->static_sensor_bvh_dirty = 0;
     }
 
     if (pipeline->moving_sensor_bvh_dirty)
     {
-        DBVHSubtreeRebuild(pipeline->runtime.mem_tick, &pipeline->moving_sensor_bvh, BVH_ROOT);
+        BVHSubtreeRebuild(pipeline->runtime.mem_tick, &pipeline->moving_sensor_bvh, BVH_ROOT);
         pipeline->moving_sensor_bvh_dirty = 0;
     }
 

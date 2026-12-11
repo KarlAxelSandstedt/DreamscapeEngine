@@ -121,7 +121,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
         const u32 sensor_filter = DS_CATEGORY_SENSOR_UNDETECTABLE | (shape->pool_flags & DS_CONCAVE) | filter;
         if (ds_BodyStaticCheck(body))
         {
-            shape->proxy = DBVHInsert(&pipeline->static_sensor_bvh, shape->body, shape_slot.index, &bbox_proxy, 0, sensor_filter, 0);
+            shape->proxy = BVHInsert(&pipeline->static_sensor_bvh, shape->body, shape_slot.index, &bbox_proxy, 0, sensor_filter, 0);
             pipeline->static_sensor_bvh_dirty = 1;
         }
         else
@@ -129,7 +129,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
             //TODO: Overlap is first checked against margin bounding box, we could further use compact bounding box before test?...
             bbox_proxy.min = V3AddConstant(bbox_proxy.min, -shape->margin);
             bbox_proxy.max = V3AddConstant(bbox_proxy.max, shape->margin);
-            shape->proxy = DBVHInsert(&pipeline->moving_sensor_bvh, shape->body, shape_slot.index, &bbox_proxy, 0, sensor_filter, 0);
+            shape->proxy = BVHInsert(&pipeline->moving_sensor_bvh, shape->body, shape_slot.index, &bbox_proxy, 0, sensor_filter, 0);
             pipeline->moving_sensor_bvh_dirty = 1;
             ds_BodyUpdateMassProperties(pipeline, body_id);
         }
@@ -145,7 +145,7 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 		bbox_proxy.min = V3AddConstant(bbox_proxy.min, -shape->margin);
 		bbox_proxy.max = V3AddConstant(bbox_proxy.max, shape->margin);
         ds_BitSetSet(&pipeline->shape_dirty_set, shape_slot.index, 1);
-        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_DYNAMIC], shape->body, shape_slot.index, &bbox_proxy, leaf_category, filter, group);
+        shape->proxy = BVHInsert(&pipeline->bvh[DS_MOTION_DYNAMIC], shape->body, shape_slot.index, &bbox_proxy, leaf_category, filter, group);
     }
     else if (ds_BodyKinematicCheck(body))
     {
@@ -153,12 +153,12 @@ ds_ShapeId ds_ShapeAdd(struct ds_Dynamics *pipeline, const struct ds_ShapePrefab
 		bbox_proxy.min = V3AddConstant(bbox_proxy.min, -shape->margin);
 		bbox_proxy.max = V3AddConstant(bbox_proxy.max, shape->margin);
         ds_BitSetSet(&pipeline->shape_dirty_set, shape_slot.index, 1);
-        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_KINEMATIC], shape->body, shape_slot.index, &bbox_proxy, leaf_category, filter, group);
+        shape->proxy = BVHInsert(&pipeline->bvh[DS_MOTION_KINEMATIC], shape->body, shape_slot.index, &bbox_proxy, leaf_category, filter, group);
         pipeline->kinematic_bvh_dirty = 1;
     }
     else
     {
-        shape->proxy = DBVHInsert(&pipeline->bvh[DS_MOTION_STATIC], shape->body, shape_slot.index, &bbox_proxy, leaf_category, filter, group);
+        shape->proxy = BVHInsert(&pipeline->bvh[DS_MOTION_STATIC], shape->body, shape_slot.index, &bbox_proxy, leaf_category, filter, group);
         pipeline->static_bvh_dirty = 1;
 
         /* static shapes never query the broadphase: pair the overlapping dynamic shapes here */
@@ -204,18 +204,18 @@ void ds_ShapeRemove(struct ds_Dynamics *pipeline, struct ds_Body *body, const u3
 
         if (ds_ShapeStaticCheck(shape))
         {
-            DBVHRemove(&pipeline->static_sensor_bvh, shape->proxy);
+            BVHRemove(&pipeline->static_sensor_bvh, shape->proxy);
             pipeline->static_sensor_bvh_dirty = 1;
         }
         else
         {
-            DBVHRemove(&pipeline->moving_sensor_bvh, shape->proxy);
+            BVHRemove(&pipeline->moving_sensor_bvh, shape->proxy);
             pipeline->moving_sensor_bvh_dirty = 1;
         }
     }
     else
     {
-        DBVHRemove(pipeline->bvh + ds_ShapeMotion(shape), shape->proxy);
+        BVHRemove(pipeline->bvh + ds_ShapeMotion(shape), shape->proxy);
         if (ds_ShapeStaticCheck(shape))
         {
             pipeline->static_bvh_dirty = 1;

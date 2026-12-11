@@ -36,7 +36,7 @@ struct BVHTestLeaf
 {
     struct aabb box;
     u32 body;
-    u32 node;       /* DBVHInsert's index, U32_MAX when not in the tree */
+    u32 node;       /* BVHInsert's index, U32_MAX when not in the tree */
 };
 
 /* x, y, z drawn in that order: calls inside one argument list have no order the compilers agree on */
@@ -95,7 +95,7 @@ static u32 DBVHTestRootEmpty(const struct BVH *bvh)
 }
 
 /*
-DBVHAlloc, DBVHFlush, BVHFree, on the heap (the leaf pool grows) and on an arena: a new tree holds an
+BVHAlloc, BVHFlush, BVHFree, on the heap (the leaf pool grows) and on an arena: a new tree holds an
 empty root, a flush leaves one empty root again, a free leaves no buffer behind.
 */
 struct test_Output DBVHAllocTest(struct test_Environment *env)
@@ -110,11 +110,11 @@ struct test_Output DBVHAllocTest(struct test_Environment *env)
         struct BVH bvh;
         if (pass == 0)
         {
-            bvh = DBVHAlloc(NULL, 16, 64, g_config->thread_count, GROWABLE);
+            bvh = BVHAlloc(NULL, 16, 64, g_config->thread_count, GROWABLE);
         }
         else
         {
-            bvh = DBVHAlloc(env->mem_1, 16, 16, g_config->thread_count, NOT_GROWABLE);
+            bvh = BVHAlloc(env->mem_1, 16, 16, g_config->thread_count, NOT_GROWABLE);
         }
         ok = ok && bvh.leaf.count == 0 && bvh.node.shared.a_count_max == 1 && DBVHTestRootEmpty(&bvh);
 
@@ -124,10 +124,10 @@ struct test_Output DBVHAllocTest(struct test_Environment *env)
             ds_TPoolAdd(bvh.node);
         }
         bvh.node.buf[BVH_ROOT].count = fill[pass];
-        bvh.node.buf[BVH_ROOT].flags = BVH_SLOTS_ALLOCATED;
+        bvh.node.buf[BVH_ROOT].flags = BVH_SLOTS_ALLOCATED_MASK;
         ok = ok && bvh.leaf.count == fill[pass] && bvh.node.shared.a_count_max == fill[pass] + 1;
 
-        DBVHFlush(&bvh);
+        BVHFlush(&bvh);
         ok = ok && DBVHTestRootEmpty(&bvh);
         ok = ok && bvh.leaf.count == 0 && bvh.leaf.count_max == 0 && bvh.node.shared.a_count_max == 1;
 
@@ -141,7 +141,7 @@ struct test_Output DBVHAllocTest(struct test_Environment *env)
 }
 
 /*
-leaf[i].node, i < count, is DBVHInsert's index for shape i of body leaf[i].body, or U32_MAX while the shape is
+leaf[i].node, i < count, is BVHInsert's index for shape i of body leaf[i].body, or U32_MAX while the shape is
 not in the tree. 1 if the pool holds as many leaves as are in the tree, every leaf holds what it was inserted
 with, and from a leaf's node up to the root every node holds the leaf's box inside the slot the walk came
 through. An empty tree is one empty root. The structure itself is BVHValidate's to check.
@@ -228,7 +228,7 @@ static u32 DBVHTestTreeHolds(const struct BVH *bvh, const struct BVHTestLeaf *le
 }
 
 /*
-DBVHInsert of BVH_TEST_LEAF_MAX leaves, BVHValidate and DBVHTestTreeHolds after every insert: boxes
+BVHInsert of BVH_TEST_LEAF_MAX leaves, BVHValidate and DBVHTestTreeHolds after every insert: boxes
 scattered, crowded, and all the same box (every growth ties: a deep chain); on the heap (the pools grow from 4
 slots) and on an arena. The first four leaves take the root's slots in order.
 */
@@ -247,11 +247,11 @@ struct test_Output DBVHInsertTest(struct test_Environment *env)
         struct BVH bvh;
         if ((pass / 3) % 2 == 0)
         {
-            bvh = DBVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
+            bvh = BVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
         }
         else
         {
-            bvh = DBVHAlloc(env->mem_1, count, count, g_config->thread_count, NOT_GROWABLE);
+            bvh = BVHAlloc(env->mem_1, count, count, g_config->thread_count, NOT_GROWABLE);
         }
 
         for (u32 i = 0; i < count; ++i)
@@ -275,7 +275,7 @@ struct test_Output DBVHInsertTest(struct test_Environment *env)
             }
 
             leaf[i].body = (u32) RngU64Range(0, 63);
-            leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
+            leaf[i].node = BVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
             BVHValidate(&bvh);
             ok = ok && DBVHTestTreeHolds(&bvh, leaf, count);
             if (i < 4)
@@ -293,7 +293,7 @@ struct test_Output DBVHInsertTest(struct test_Environment *env)
 }
 
 /*
-DBVHInsert and DBVHRemove, BVHValidate and DBVHTestTreeHolds after every call:
+BVHInsert and BVHRemove, BVHValidate and DBVHTestTreeHolds after every call:
     1. every leaf goes in;
     2. every third leaf goes out and comes back with a new box;
     3. 2000 random steps: a leaf in the tree goes out, a leaf outside comes back with a new box;
@@ -314,11 +314,11 @@ struct test_Output DBVHInsertRemoveTest(struct test_Environment *env)
         struct BVH bvh;
         if ((pass / 3) % 2 == 0)
         {
-            bvh = DBVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
+            bvh = BVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
         }
         else
         {
-            bvh = DBVHAlloc(env->mem_1, count, count, g_config->thread_count, NOT_GROWABLE);
+            bvh = BVHAlloc(env->mem_1, count, count, g_config->thread_count, NOT_GROWABLE);
         }
 
         const struct aabb same = BVHTestRandomBox(10.0f, 1.0f);
@@ -372,11 +372,11 @@ struct test_Output DBVHInsertRemoveTest(struct test_Environment *env)
                     leaf[i].box = BVHTestRandomBox(2.0f, 2.0f);
                 }
 
-                leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
+                leaf[i].node = BVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
             }
             else
             {
-                DBVHRemove(&bvh, leaf[i].node);
+                BVHRemove(&bvh, leaf[i].node);
                 leaf[i].node = U32_MAX;
                 out += 1;
             }
@@ -395,7 +395,7 @@ struct test_Output DBVHInsertRemoveTest(struct test_Environment *env)
 }
 
 /*
-DBVHReinsertGreedy, BVHValidate and DBVHTestTreeHolds after every call; the leaf keeps its index.
+BVHReinsertGreedy, BVHValidate and DBVHTestTreeHolds after every call; the leaf keeps its index.
     1. one to four leaves: every leaf is held by the root and keeps its slot;
     2. BVH_TEST_LEAF_MAX leaves, 6000 steps: a leaf nudged (a short step), a leaf thrown (a new box anywhere), a
        leaf taken out, or one put back. Boxes scattered, crowded, or all the same box.
@@ -408,12 +408,12 @@ struct test_Output DBVHReinsertGreedyTest(struct test_Environment *env)
     u32 ok = 1;
     for (u32 count = 1; count <= 4; ++count)
     {
-        struct BVH bvh = DBVHAlloc(NULL, 4, 4, g_config->thread_count, GROWABLE);
+        struct BVH bvh = BVHAlloc(NULL, 4, 4, g_config->thread_count, GROWABLE);
         for (u32 i = 0; i < count; ++i)
         {
             leaf[i].box = BVHTestRandomBox(50.0f, 1.0f);
             leaf[i].body = (u32) RngU64Range(0, 63);
-            leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
+            leaf[i].node = BVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
         }
 
         for (u32 step = 0; step < 200 && ok; ++step)
@@ -427,7 +427,7 @@ struct test_Output DBVHReinsertGreedyTest(struct test_Environment *env)
             }
 
             leaf[i].box = BVHTestRandomBox(50.0f, 1.0f);
-            DBVHReinsertGreedy(&bvh, leaf[i].node, &leaf[i].box);
+            BVHReinsertGreedy(&bvh, leaf[i].node, &leaf[i].box);
             BVHValidate(&bvh);
             ok = ok && DBVHTestTreeHolds(&bvh, leaf, count);
             ok = ok && slot < 4 && bvh.node.buf[BVH_ROOT].child[slot] == word && bvh.node.shared.a_count_max == 1;
@@ -442,7 +442,7 @@ struct test_Output DBVHReinsertGreedyTest(struct test_Environment *env)
     for (u32 pass = 0; pass < 3*2; ++pass)
     {
         const u32 boxes = pass % 3;
-        struct BVH bvh = DBVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
+        struct BVH bvh = BVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
         const struct aabb same = BVHTestRandomBox(10.0f, 1.0f);
         for (u32 i = 0; i < count; ++i)
         {
@@ -457,7 +457,7 @@ struct test_Output DBVHReinsertGreedyTest(struct test_Environment *env)
             }
 
             leaf[i].body = (u32) RngU64Range(0, 63);
-            leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
+            leaf[i].node = BVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
         }
         BVHValidate(&bvh);
 
@@ -468,11 +468,11 @@ struct test_Output DBVHReinsertGreedyTest(struct test_Environment *env)
             if (leaf[i].node == U32_MAX)
             {
                 leaf[i].box = BVHTestRandomBox(50.0f, 1.0f);
-                leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
+                leaf[i].node = BVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
             }
             else if (kind == 0)
             {
-                DBVHRemove(&bvh, leaf[i].node);
+                BVHRemove(&bvh, leaf[i].node);
                 leaf[i].node = U32_MAX;
             }
             else
@@ -485,7 +485,7 @@ struct test_Output DBVHReinsertGreedyTest(struct test_Environment *env)
                     box.max = V3Add(leaf[i].box.max, nudge);
                 }
 
-                DBVHReinsertGreedy(&bvh, leaf[i].node, &box);
+                BVHReinsertGreedy(&bvh, leaf[i].node, &box);
                 leaf[i].box = box;
                 moves += 1;
             }
@@ -585,7 +585,7 @@ static u32 DBVHTestQueryPass(struct arena *mem, const struct BVH *bvh, const str
 BVHQuery against brute force: random leaves of no category, A, B or both, of no filter, A, B or both (independent
 of the category) and of groups -2 to 2.
     1. the empty tree returns nothing;
-    2. DBVHTestQueryPass holds after the inserts, after every leaf got a new box by DBVHReinsertGreedy,
+    2. DBVHTestQueryPass holds after the inserts, after every leaf got a new box by BVHReinsertGreedy,
        after every other leaf is removed, and after those are inserted again, moved;
     3. a box that only touches a leaf's box on one face returns that leaf.
 */
@@ -594,7 +594,7 @@ struct test_Output DBVHQueryTest(struct test_Environment *env)
     struct test_Output output = { .success = 1, .id = __func__ };
 
     const u32 category_set[4] = { 0, BVH_TEST_CATEGORY_A, BVH_TEST_CATEGORY_B, BVH_TEST_CATEGORY_A | BVH_TEST_CATEGORY_B };
-    struct BVH bvh = DBVHAlloc(NULL, 16, BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
+    struct BVH bvh = BVHAlloc(NULL, 16, BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
     struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
     u32 category[BVH_TEST_LEAF_MAX];
     u32 leaf_filter[BVH_TEST_LEAF_MAX];
@@ -619,7 +619,7 @@ struct test_Output DBVHQueryTest(struct test_Environment *env)
         leaf[i].body = (u32) RngU64Range(0, 63);
         category[i] = category_set[i % 4];
         leaf_filter[i] = category_set[(i / 4) % 4];
-        leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, category[i], leaf_filter[i], BVHTestGroup(i));
+        leaf[i].node = BVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, category[i], leaf_filter[i], BVHTestGroup(i));
     }
     BVHValidate(&bvh);
     ok = ok && DBVHTestQueryPass(env->mem_1, &bvh, leaf, category, leaf_filter, count);
@@ -645,7 +645,7 @@ struct test_Output DBVHQueryTest(struct test_Environment *env)
     {
         const u32 i = (k * 37) % count;
         leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
-        DBVHReinsertGreedy(&bvh, leaf[i].node, &leaf[i].box);
+        BVHReinsertGreedy(&bvh, leaf[i].node, &leaf[i].box);
     }
     BVHValidate(&bvh);
     ok = ok && DBVHTestQueryPass(env->mem_1, &bvh, leaf, category, leaf_filter, count);
@@ -653,7 +653,7 @@ struct test_Output DBVHQueryTest(struct test_Environment *env)
     for (u32 k = 0; k < count; k += 2)
     {
         const u32 i = (k * 37) % count;
-        DBVHRemove(&bvh, leaf[i].node);
+        BVHRemove(&bvh, leaf[i].node);
         leaf[i].node = U32_MAX;
     }
     BVHValidate(&bvh);
@@ -664,7 +664,7 @@ struct test_Output DBVHQueryTest(struct test_Environment *env)
         if (leaf[i].node == U32_MAX)
         {
             leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
-            leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, category[i], leaf_filter[i], BVHTestGroup(i));
+            leaf[i].node = BVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, category[i], leaf_filter[i], BVHTestGroup(i));
         }
     }
     BVHValidate(&bvh);
@@ -755,7 +755,7 @@ static u32 DBVHTestGreaterBodyPass(struct arena *mem, const struct BVH *bvh, con
 /*
 DBVHQueryOnGreaterBody against brute force: random leaves of 64 bodies, of no
 category, A, B or both, of no filter, A, B or both and of groups -2 to 2, about half the shapes dirty. DBVHTestGreaterBodyPass holds
-after the inserts, after every leaf got a new box by DBVHReinsertGreedy, after every other leaf is removed,
+after the inserts, after every leaf got a new box by BVHReinsertGreedy, after every other leaf is removed,
 after those are inserted again, moved, and then with every shape dirty and with none.
 */
 struct test_Output DBVHQueryOnGreaterBodyTest(struct test_Environment *env)
@@ -763,7 +763,7 @@ struct test_Output DBVHQueryOnGreaterBodyTest(struct test_Environment *env)
     struct test_Output output = { .success = 1, .id = __func__ };
 
     const u32 category_set[4] = { 0, BVH_TEST_CATEGORY_A, BVH_TEST_CATEGORY_B, BVH_TEST_CATEGORY_A | BVH_TEST_CATEGORY_B };
-    struct BVH bvh = DBVHAlloc(NULL, 16, BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
+    struct BVH bvh = BVHAlloc(NULL, 16, BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
     struct BVHTestLeaf leaf[BVH_TEST_LEAF_MAX];
     u32 category[BVH_TEST_LEAF_MAX];
     u32 leaf_filter[BVH_TEST_LEAF_MAX];
@@ -781,7 +781,7 @@ struct test_Output DBVHQueryOnGreaterBodyTest(struct test_Environment *env)
         leaf[i].body = (u32) RngU64Range(0, 63);
         category[i] = category_set[i % 4];
         leaf_filter[i] = category_set[(i / 4) % 4];
-        leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, category[i], leaf_filter[i], BVHTestGroup(i));
+        leaf[i].node = BVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, category[i], leaf_filter[i], BVHTestGroup(i));
         const u32 bit = (u32) RngU64Range(0, 1);
         ds_BitSetSet(&dirty, i, bit);
     }
@@ -792,7 +792,7 @@ struct test_Output DBVHQueryOnGreaterBodyTest(struct test_Environment *env)
     {
         const u32 i = (k * 37) % count;
         leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
-        DBVHReinsertGreedy(&bvh, leaf[i].node, &leaf[i].box);
+        BVHReinsertGreedy(&bvh, leaf[i].node, &leaf[i].box);
     }
     BVHValidate(&bvh);
     ok = ok && DBVHTestGreaterBodyPass(env->mem_1, &bvh, leaf, category, leaf_filter, count, &dirty);
@@ -800,7 +800,7 @@ struct test_Output DBVHQueryOnGreaterBodyTest(struct test_Environment *env)
     for (u32 k = 0; k < count; k += 2)
     {
         const u32 i = (k * 37) % count;
-        DBVHRemove(&bvh, leaf[i].node);
+        BVHRemove(&bvh, leaf[i].node);
         leaf[i].node = U32_MAX;
     }
     BVHValidate(&bvh);
@@ -811,7 +811,7 @@ struct test_Output DBVHQueryOnGreaterBodyTest(struct test_Environment *env)
         if (leaf[i].node == U32_MAX)
         {
             leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
-            leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, category[i], leaf_filter[i], BVHTestGroup(i));
+            leaf[i].node = BVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, category[i], leaf_filter[i], BVHTestGroup(i));
         }
     }
     BVHValidate(&bvh);
@@ -858,7 +858,7 @@ static u32 DBVHTestSubtrees(u32 *subtree, u32 *deepest, const struct BVH *bvh, c
 }
 
 /*
-DBVHSubtreesOnWalk with a leaf budget of 1, calls times: a call returns one subtree, the one after the subtree
+BVHSubtreesOnWalk with a leaf budget of 1, calls times: a call returns one subtree, the one after the subtree
 of the call before, in DBVHTestSubtrees's order; the first call's may be any of them. The call that returns
 the last subtree leaves the walk at the root moving up; the next call returns none and so does one more; the walk
 is then started again ({ 0 }) and the next call returns the first subtree.
@@ -873,10 +873,10 @@ static u32 DBVHTestWalk(struct arena *mem, struct BVHWalk *walk, const struct BV
     for (u32 call = 0; ok && call < calls; ++call)
     {
         ArenaPushRecord(mem);
-        const ds_Array(u32) set = DBVHSubtreesOnWalk(mem, walk, bvh, subtree_limit, 1);
+        const ds_Array(u32) set = BVHSubtreesOnWalk(mem, walk, bvh, subtree_limit, 1);
         if (set.length == 0)
         {
-            const ds_Array(u32) again = DBVHSubtreesOnWalk(mem, walk, bvh, subtree_limit, 1);
+            const ds_Array(u32) again = BVHSubtreesOnWalk(mem, walk, bvh, subtree_limit, 1);
             if ((expected != U32_MAX && expected != subtree_count) || again.length != 0 || walk->depth != 0 || walk->next != BVH_UP)
             {
                 fprintf(stderr, "walk call %u: no subtree before subtree number %u of %u, then %u; the walk at depth %u, next %u\n",
@@ -936,7 +936,7 @@ static u32 DBVHTestWalkSetIs(const ds_Array(u32) set, const u32 *subtree, const 
 }
 
 /*
-DBVHSubtreesOnWalk:
+BVHSubtreesOnWalk:
     1. a subtree_limit under 4 returns nothing; the empty tree and a tree at or under the limit return the
        root alone and leave the walk as it is;
     2. random leaves, subtree_limit 8: two rounds of calls with a budget of 1 return every subtree twice, one
@@ -962,12 +962,12 @@ struct test_Output DBVHSubtreesOnWalkTest(struct test_Environment *env)
     struct BVHWalk walk = { 0 };
     u32 ok = 1;
 
-    struct BVH bvh = DBVHAlloc(NULL, 16, BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
+    struct BVH bvh = BVHAlloc(NULL, 16, BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
     for (u32 i = 0; i < 4; ++i)
     {
         ArenaPushRecord(env->mem_1);
-        const ds_Array(u32) none = DBVHSubtreesOnWalk(env->mem_1, &walk, &bvh, 3, 100);
-        const ds_Array(u32) root = DBVHSubtreesOnWalk(env->mem_1, &walk, &bvh, 8, 100);
+        const ds_Array(u32) none = BVHSubtreesOnWalk(env->mem_1, &walk, &bvh, 3, 100);
+        const ds_Array(u32) root = BVHSubtreesOnWalk(env->mem_1, &walk, &bvh, 8, 100);
         if (none.length != 0 || root.length != 1 || root.buf[0] != BVH_ROOT || walk.path != 0 || walk.depth != 0 || walk.next != BVH_DOWN_0)
         {
             fprintf(stderr, "walk on a tree of %u leaves: %u subtrees under a limit of 3, %u under a limit of 8, expected 0 and the root\n", i, (u32) none.length, (u32) root.length);
@@ -976,13 +976,13 @@ struct test_Output DBVHSubtreesOnWalkTest(struct test_Environment *env)
         ArenaPopRecord(env->mem_1);
 
         leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
-        leaf[i].node = DBVHInsert(&bvh, i, i, &leaf[i].box, 0, 0, 0);
+        leaf[i].node = BVHInsert(&bvh, i, i, &leaf[i].box, 0, 0, 0);
     }
 
     for (u32 i = 4; i < count; ++i)
     {
         leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
-        leaf[i].node = DBVHInsert(&bvh, i, i, &leaf[i].box, 0, 0, 0);
+        leaf[i].node = BVHInsert(&bvh, i, i, &leaf[i].box, 0, 0, 0);
     }
     BVHValidate(&bvh);
     const u32 subtree_count = DBVHTestSubtrees(subtree, &deepest, &bvh, 8, BVH_ROOT, 0, 0);
@@ -998,7 +998,7 @@ struct test_Output DBVHSubtreesOnWalkTest(struct test_Environment *env)
 
     ArenaPushRecord(env->mem_1);
     struct BVHWalk fresh = { 0 };
-    const ds_Array(u32) hundred = DBVHSubtreesOnWalk(env->mem_1, &fresh, &bvh, 8, 100);
+    const ds_Array(u32) hundred = BVHSubtreesOnWalk(env->mem_1, &fresh, &bvh, 8, 100);
     if (!DBVHTestWalkSetIs(hundred, subtree, subtree_count, 0, reached))
     {
         fprintf(stderr, "walk with a budget of 100 leaves: %u subtrees returned, expected the first %u (%u leaves)\n", (u32) hundred.length, reached, leaves);
@@ -1010,10 +1010,10 @@ struct test_Output DBVHSubtreesOnWalkTest(struct test_Environment *env)
     {
         ArenaPushRecord(env->mem_1);
         fresh = (struct BVHWalk) { 0 };
-        const ds_Array(u32) all = DBVHSubtreesOnWalk(env->mem_1, &fresh, &bvh, 8, U32_MAX);
+        const ds_Array(u32) all = BVHSubtreesOnWalk(env->mem_1, &fresh, &bvh, 8, U32_MAX);
         const u32 every_one = DBVHTestWalkSetIs(all, subtree, subtree_count, 0, subtree_count);
         const u32 at_root = (fresh.depth == 0 && fresh.next == BVH_UP);
-        const ds_Array(u32) none = DBVHSubtreesOnWalk(env->mem_1, &fresh, &bvh, 8, U32_MAX);
+        const ds_Array(u32) none = BVHSubtreesOnWalk(env->mem_1, &fresh, &bvh, 8, U32_MAX);
         if (!every_one || !at_root || none.length != 0 || fresh.depth != 0 || fresh.next != BVH_UP)
         {
             fprintf(stderr, "walk with a budget above every leaf, round %u: %u subtrees, then %u, expected every one of %u once, then none\n",
@@ -1026,17 +1026,17 @@ struct test_Output DBVHSubtreesOnWalkTest(struct test_Environment *env)
     for (u32 round = 0; round < 8; ++round)
     {
         ArenaPushRecord(env->mem_1);
-        DBVHSubtreesOnWalk(env->mem_1, &walk, &bvh, 8, 5 + 9*round);
+        BVHSubtreesOnWalk(env->mem_1, &walk, &bvh, 8, 5 + 9*round);
         ArenaPopRecord(env->mem_1);
         for (u32 k = round % 2; k < count; k += 2)
         {
-            DBVHRemove(&bvh, leaf[k].node);
+            BVHRemove(&bvh, leaf[k].node);
         }
 
         for (u32 k = round % 2; k < count; k += 2)
         {
             leaf[k].box = BVHTestRandomBox(10.0f, 1.0f);
-            leaf[k].node = DBVHInsert(&bvh, k, k, &leaf[k].box, 0, 0, 0);
+            leaf[k].node = BVHInsert(&bvh, k, k, &leaf[k].box, 0, 0, 0);
         }
         BVHValidate(&bvh);
         ok = ok && DBVHTestWalk(env->mem_1, &walk, &bvh, 8, 2*count);
@@ -1047,19 +1047,19 @@ struct test_Output DBVHSubtreesOnWalkTest(struct test_Environment *env)
     Box 0 and three small far boxes fill the root; 250 boxes, each inside the one before, then go down slot 0,
     three to a node; a second box beside two of the far ones makes two nodes of two leaves under the root.
     */
-    struct BVH deep = DBVHAlloc(NULL, 16, 2*BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
+    struct BVH deep = BVHAlloc(NULL, 16, 2*BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
     const v3 far_center[3] = { V3(1000.0f, 0.0f, 0.0f), V3(0.0f, 1000.0f, 0.0f), V3(0.0f, 0.0f, 1000.0f) };
     u32 shape = 0;
     for (u32 i = 0; i < 251; ++i)
     {
         const f32 half = 100.0f - 0.25f * (f32) i;
         const struct aabb box = { .min = V3(-half, -half, -half), .max = V3(half, half, half) };
-        DBVHInsert(&deep, shape, shape, &box, 0, 0, 0);
+        BVHInsert(&deep, shape, shape, &box, 0, 0, 0);
         shape += 1;
         for (u32 k = 0; i == 0 && k < 3; ++k)
         {
             const struct aabb small = { .min = V3Sub(far_center[k], V3(0.1f, 0.1f, 0.1f)), .max = V3Add(far_center[k], V3(0.1f, 0.1f, 0.1f)) };
-            DBVHInsert(&deep, shape, shape, &small, 0, 0, 0);
+            BVHInsert(&deep, shape, shape, &small, 0, 0, 0);
             shape += 1;
         }
     }
@@ -1067,7 +1067,7 @@ struct test_Output DBVHSubtreesOnWalkTest(struct test_Environment *env)
     for (u32 k = 0; k < 2; ++k)
     {
         const struct aabb beside = { .min = V3Add(far_center[k], V3(0.4f, 0.4f, 0.4f)), .max = V3Add(far_center[k], V3(0.6f, 0.6f, 0.6f)) };
-        DBVHInsert(&deep, shape, shape, &beside, 0, 0, 0);
+        BVHInsert(&deep, shape, shape, &beside, 0, 0, 0);
         shape += 1;
     }
     BVHValidate(&deep);
@@ -1090,7 +1090,7 @@ struct test_Output DBVHSubtreesOnWalkTest(struct test_Environment *env)
 }
 
 /*
-DBVHSubtreeRebuild on the subtrees DBVHSubtreesOnWalk returns, BVHValidate and DBVHTestTreeHolds
+BVHSubtreeRebuild on the subtrees BVHSubtreesOnWalk returns, BVHValidate and DBVHTestTreeHolds
 after every rebuild: boxes scattered, crowded, and all the same box (every bin's leaves fall in one sub-bin);
 subtree limits of 4, 16, 64 and every leaf (the root alone is rebuilt); two rounds, the second over the tree the
 first one made. Then every leaf but three is removed and the root is rebuilt: its three leaves take slots 0 to 2.
@@ -1107,7 +1107,7 @@ struct test_Output DBVHSubtreeRebuildTest(struct test_Environment *env)
     for (u32 pass = 0; pass < 3*4; ++pass)
     {
         const u32 boxes = pass % 3;
-        struct BVH bvh = DBVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
+        struct BVH bvh = BVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
         const struct aabb same = BVHTestRandomBox(10.0f, 1.0f);
         for (u32 i = 0; i < count; ++i)
         {
@@ -1122,14 +1122,14 @@ struct test_Output DBVHSubtreeRebuildTest(struct test_Environment *env)
             }
 
             leaf[i].body = (u32) RngU64Range(0, 63);
-            leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
+            leaf[i].node = BVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
         }
 
         for (u32 round = 0; round < 2; ++round)
         {
             ArenaPushRecord(env->mem_1);
             struct BVHWalk walk = { 0 };
-            const ds_Array(u32) subtrees = DBVHSubtreesOnWalk(env->mem_1, &walk, &bvh, limit[pass / 3], count);
+            const ds_Array(u32) subtrees = BVHSubtreesOnWalk(env->mem_1, &walk, &bvh, limit[pass / 3], count);
             if (subtrees.length == 0)
             {
                 fprintf(stderr, "rebuild: pass %u, round %u: the walk returned no subtree\n", pass, round);
@@ -1138,7 +1138,7 @@ struct test_Output DBVHSubtreeRebuildTest(struct test_Environment *env)
 
             for (u32 s = 0; s < subtrees.length; ++s)
             {
-                DBVHSubtreeRebuild(env->mem_1, &bvh, subtrees.buf[s]);
+                BVHSubtreeRebuild(env->mem_1, &bvh, subtrees.buf[s]);
                 BVHValidate(&bvh);
                 ok = ok && DBVHTestTreeHolds(&bvh, leaf, count);
             }
@@ -1147,33 +1147,33 @@ struct test_Output DBVHSubtreeRebuildTest(struct test_Environment *env)
 
         for (u32 i = 3; i < count; ++i)
         {
-            DBVHRemove(&bvh, leaf[i].node);
+            BVHRemove(&bvh, leaf[i].node);
             leaf[i].node = U32_MAX;
         }
 
-        DBVHSubtreeRebuild(env->mem_1, &bvh, BVH_ROOT);
+        BVHSubtreeRebuild(env->mem_1, &bvh, BVH_ROOT);
         BVHValidate(&bvh);
         ok = ok && DBVHTestTreeHolds(&bvh, leaf, count);
         const struct BVHNode *root = bvh.node.buf + BVH_ROOT;
-        if (root->count != 3 || (root->flags & BVH_SLOTS_ALLOCATED) != 0x7)
+        if (root->count != 3 || (root->flags & BVH_SLOTS_ALLOCATED_MASK) != 0x7)
         {
-            const u32 slots = root->flags & BVH_SLOTS_ALLOCATED;
+            const u32 slots = root->flags & BVH_SLOTS_ALLOCATED_MASK;
             fprintf(stderr, "rebuild: pass %u: a root of three leaves holds %u leaves in slots %x\n", pass, root->count, slots);
             ok = 0;
         }
 
         for (u32 i = 0; i < 3; ++i)
         {
-            DBVHRemove(&bvh, leaf[i].node);
+            BVHRemove(&bvh, leaf[i].node);
             leaf[i].node = U32_MAX;
         }
 
-        DBVHSubtreeRebuild(env->mem_1, &bvh, BVH_ROOT);
+        BVHSubtreeRebuild(env->mem_1, &bvh, BVH_ROOT);
         BVHValidate(&bvh);
         const struct BVHNode *empty = bvh.node.buf + BVH_ROOT;
-        if (empty->count != 0 || (empty->flags & BVH_SLOTS_ALLOCATED) != 0)
+        if (empty->count != 0 || (empty->flags & BVH_SLOTS_ALLOCATED_MASK) != 0)
         {
-            const u32 slots = empty->flags & BVH_SLOTS_ALLOCATED;
+            const u32 slots = empty->flags & BVH_SLOTS_ALLOCATED_MASK;
             fprintf(stderr, "rebuild: pass %u: an empty root holds %u leaves in slots %x\n", pass, empty->count, slots);
             ok = 0;
         }
@@ -1288,7 +1288,7 @@ static struct aabb DBVHTestSlotBox(const struct BVH *bvh, const u32 word)
 }
 
 /*
-DBVHTopRebuild at subtree_limit (a limit under 4 is 4). 1 if it returns the length of DBVHTestLine's line (0
+BVHTopRebuild at subtree_limit (a limit under 4 is 4). 1 if it returns the length of DBVHTestLine's line (0
 for a root of at most that many leaves), the tree is valid and holds its leaves (BVHValidate,
 DBVHTestTreeHolds), every entry of that line has kept its slot's box, and every node below the line is as it
 was (an entry node but for its parent and its slot in it).
@@ -1342,7 +1342,7 @@ static u32 DBVHTestTopRebuild(struct arena *mem, struct BVH *bvh, const struct B
         entry_box[i] = DBVHTestSlotBox(bvh, line[i]);
     }
 
-    const u32 entries = DBVHTopRebuild(mem, bvh, subtree_limit);
+    const u32 entries = BVHTopRebuild(mem, bvh, subtree_limit);
     BVHValidate(bvh);
     u32 ok = DBVHTestTreeHolds(bvh, leaf, count);
     if (entries != line_count)
@@ -1375,7 +1375,7 @@ static u32 DBVHTestTopRebuild(struct arena *mem, struct BVH *bvh, const struct B
             const u32 at = stack[sc];
             const struct BVHNode *now = nodes + at;
             const struct BVHNode *was = before + at;
-            u32 same = now->count == was->count && (now->flags & BVH_SLOTS_ALLOCATED) == (was->flags & BVH_SLOTS_ALLOCATED);
+            u32 same = now->count == was->count && (now->flags & BVH_SLOTS_ALLOCATED_MASK) == (was->flags & BVH_SLOTS_ALLOCATED_MASK);
             if (at != entry)
             {
                 same = same && now->parent == was->parent && now->flags == was->flags;
@@ -1406,7 +1406,7 @@ static u32 DBVHTestTopRebuild(struct arena *mem, struct BVH *bvh, const struct B
 }
 
 /*
-DBVHTopRebuild (DBVHTestTopRebuild):
+BVHTopRebuild (DBVHTestTopRebuild):
     1. trees of 0 to 16 leaves, limit 4: nothing to rebuild up to four leaves, then lines of at most four entries
        (placed in the root) and of a few more; the 16 leaves again under a limit of 0, which is 4;
     2. boxes scattered, crowded, and all the same box (every item falls in one sub-bin), limits of 4, 16 and 64:
@@ -1429,13 +1429,13 @@ struct test_Output DBVHTopRebuildTest(struct test_Environment *env)
         leaf[i].node = U32_MAX;
     }
 
-    struct BVH few = DBVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
+    struct BVH few = BVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
     for (u32 i = 0; i < 16; ++i)
     {
         ok = ok && DBVHTestTopRebuild(env->mem_1, &few, leaf, count, 4);
         leaf[i].box = BVHTestRandomBox(10.0f, 1.0f);
         leaf[i].body = (u32) RngU64Range(0, 63);
-        leaf[i].node = DBVHInsert(&few, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
+        leaf[i].node = BVHInsert(&few, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
     }
     ok = ok && DBVHTestTopRebuild(env->mem_1, &few, leaf, count, 4);
     ok = ok && DBVHTestTopRebuild(env->mem_1, &few, leaf, count, 0);
@@ -1444,7 +1444,7 @@ struct test_Output DBVHTopRebuildTest(struct test_Environment *env)
     for (u32 pass = 0; pass < 3*3; ++pass)
     {
         const u32 boxes = pass % 3;
-        struct BVH bvh = DBVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
+        struct BVH bvh = BVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
         const struct aabb same = BVHTestRandomBox(10.0f, 1.0f);
         for (u32 i = 0; i < count; ++i)
         {
@@ -1459,7 +1459,7 @@ struct test_Output DBVHTopRebuildTest(struct test_Environment *env)
             }
 
             leaf[i].body = (u32) RngU64Range(0, 63);
-            leaf[i].node = DBVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
+            leaf[i].node = BVHInsert(&bvh, leaf[i].body, i, &leaf[i].box, BVHTestCategory(i), BVHTestFilter(i), BVHTestGroup(i));
         }
 
         for (u32 round = 0; round < 3; ++round)
@@ -1469,7 +1469,7 @@ struct test_Output DBVHTopRebuildTest(struct test_Environment *env)
 
         for (u32 k = pass % 2; k < count; k += 2)
         {
-            DBVHRemove(&bvh, leaf[k].node);
+            BVHRemove(&bvh, leaf[k].node);
             leaf[k].node = U32_MAX;
         }
         BVHValidate(&bvh);
@@ -1478,7 +1478,7 @@ struct test_Output DBVHTopRebuildTest(struct test_Environment *env)
     }
 
     /* Box 0 and three small far boxes fill the root; 250 boxes, each inside the one before, go down slot 0, three to a node. */
-    struct BVH deep = DBVHAlloc(NULL, 16, 2*BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
+    struct BVH deep = BVHAlloc(NULL, 16, 2*BVH_TEST_LEAF_MAX, g_config->thread_count, GROWABLE);
     const v3 far_center[3] = { V3(1000.0f, 0.0f, 0.0f), V3(0.0f, 1000.0f, 0.0f), V3(0.0f, 0.0f, 1000.0f) };
     for (u32 i = 0; i < count; ++i)
     {
@@ -1491,7 +1491,7 @@ struct test_Output DBVHTopRebuildTest(struct test_Environment *env)
         const f32 half = 100.0f - 0.25f * (f32) i;
         leaf[shape].box = (struct aabb) { .min = V3(-half, -half, -half), .max = V3(half, half, half) };
         leaf[shape].body = shape;
-        leaf[shape].node = DBVHInsert(&deep, shape, shape, &leaf[shape].box, BVHTestCategory(shape), BVHTestFilter(shape), BVHTestGroup(shape));
+        leaf[shape].node = BVHInsert(&deep, shape, shape, &leaf[shape].box, BVHTestCategory(shape), BVHTestFilter(shape), BVHTestGroup(shape));
         shape += 1;
         for (u32 k = 0; i == 0 && k < 3; ++k)
         {
@@ -1501,7 +1501,7 @@ struct test_Output DBVHTopRebuildTest(struct test_Environment *env)
                 .max = V3Add(far_center[k], V3(0.1f, 0.1f, 0.1f)),
             };
             leaf[shape].body = shape;
-            leaf[shape].node = DBVHInsert(&deep, shape, shape, &leaf[shape].box, BVHTestCategory(shape), BVHTestFilter(shape), BVHTestGroup(shape));
+            leaf[shape].node = BVHInsert(&deep, shape, shape, &leaf[shape].box, BVHTestCategory(shape), BVHTestFilter(shape), BVHTestGroup(shape));
             shape += 1;
         }
     }
@@ -1548,7 +1548,7 @@ BVHCost, BVHCostRelativeBaseline; every box is on a grid of quarters, so every a
     2. four unit cubes in a row, 10 apart, cost the root's area, 126; a fifth beside the second turns that slot
        into a node of area 10: 136. A whole rebuild of the five makes the same tree: relative 1;
     3. a 6x6x6 lattice of boxes inserted in a scattered order, every fifth removed again: the cost is the
-       recursion's, the relative cost is the cost over the cost after DBVHSubtreeRebuild from the root, and 1 after
+       recursion's, the relative cost is the cost over the cost after BVHSubtreeRebuild from the root, and 1 after
        that rebuild. (Lattice boxes of one node never fall in a single sub-bin, so the rebuilt tree's nodes do not
        depend on the order its leaves are gathered in.)
 */
@@ -1557,25 +1557,25 @@ struct test_Output BVHCostTest(struct test_Environment *env)
     struct test_Output output = { .success = 1, .id = __func__ };
     u32 ok = 1;
 
-    struct BVH point = DBVHAlloc(NULL, 4, 8, g_config->thread_count, GROWABLE);
+    struct BVH point = BVHAlloc(NULL, 4, 8, g_config->thread_count, GROWABLE);
     ok = ok && BVHCost(&point) == 0.0f && BVHCostRelativeBaseline(env->mem_1, &point) == 1.0f;
     const struct aabb point_box = { .min = V3(1.0f, 2.0f, 3.0f), .max = V3(1.0f, 2.0f, 3.0f) };
-    DBVHInsert(&point, 0, 0, &point_box, 0, 0, 0);
+    BVHInsert(&point, 0, 0, &point_box, 0, 0, 0);
     ok = ok && BVHCost(&point) == 0.0f && BVHCostRelativeBaseline(env->mem_1, &point) == 1.0f;
     BVHFree(&point);
 
-    struct BVH row = DBVHAlloc(NULL, 4, 8, g_config->thread_count, GROWABLE);
+    struct BVH row = BVHAlloc(NULL, 4, 8, g_config->thread_count, GROWABLE);
     for (u32 i = 0; i < 4; ++i)
     {
         const f32 x = 10.0f*(f32) i;
         const struct aabb box = { .min = V3(x - 0.5f, -0.5f, -0.5f), .max = V3(x + 0.5f, 0.5f, 0.5f) };
-        DBVHInsert(&row, i, i, &box, 0, 0, 0);
+        BVHInsert(&row, i, i, &box, 0, 0, 0);
         ok = ok && (i != 0 || BVHCost(&row) == 6.0f);
     }
     ok = ok && BVHCost(&row) == 126.0f;
 
     const struct aabb fifth = { .min = V3(10.5f, -0.5f, -0.5f), .max = V3(11.5f, 0.5f, 0.5f) };
-    DBVHInsert(&row, 4, 4, &fifth, 0, 0, 0);
+    BVHInsert(&row, 4, 4, &fifth, 0, 0, 0);
     BVHValidate(&row);
     ok = ok && BVHCost(&row) == 136.0f && BVHCostRelativeBaseline(env->mem_1, &row) == 1.0f;
     BVHFree(&row);
@@ -1585,18 +1585,18 @@ struct test_Output BVHCostTest(struct test_Environment *env)
     const u32 side = 6;
     const u32 count = sizeof(node) / sizeof(node[0]);
     const v3 hw = V3(0.25f, 0.25f, 0.25f);
-    struct BVH bvh = DBVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
+    struct BVH bvh = BVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
     for (u32 i = 0; i < count; ++i)
     {
         const u32 at = (77*i) % count;
         const v3 c = V3((f32) (at % side), (f32) ((at / side) % side), (f32) (at / (side*side)));
         const struct aabb box = { .min = V3Sub(c, hw), .max = V3Add(c, hw) };
-        node[i] = DBVHInsert(&bvh, i, i, &box, 0, 0, 0);
+        node[i] = BVHInsert(&bvh, i, i, &box, 0, 0, 0);
     }
 
     for (u32 i = 0; i < count; i += 5)
     {
-        DBVHRemove(&bvh, node[i]);
+        BVHRemove(&bvh, node[i]);
     }
     BVHValidate(&bvh);
 
@@ -1605,7 +1605,7 @@ struct test_Output BVHCostTest(struct test_Environment *env)
     const f32 relative = BVHCostRelativeBaseline(env->mem_1, &bvh);
     ok = ok && maintained == (f32) BVHTestCostBelow(&bvh, BVH_ROOT, &maintained_box);
 
-    DBVHSubtreeRebuild(env->mem_1, &bvh, BVH_ROOT);
+    BVHSubtreeRebuild(env->mem_1, &bvh, BVH_ROOT);
     BVHValidate(&bvh);
     const struct aabb rebuilt_box = AABBWideUnion(&bvh.node.buf[BVH_ROOT].box);
     const f32 rebuilt = BVHCost(&bvh);
@@ -1763,7 +1763,7 @@ static u32 BVHTestCastChildrenAreScalar(struct arena *mem, const struct BVH *bvh
 BVHRayCastInit, BVHAabbCastInit, BVHCastTestAndPushChildren against brute force over the leaf boxes
 (BVHTestCastIsNearest), and every node's queued children against the scalar test (BVHTestCastChildrenAreScalar):
     1. an empty tree: no hit;
-    2. 256 random boxes, the tree as inserted and again after DBVHSubtreeRebuild from the root: 256 rays, by turns
+    2. 256 random boxes, the tree as inserted and again after BVHSubtreeRebuild from the root: 256 rays, by turns
        a random one, one along an axis from a point on a box's slab plane (0*inf on that axis), one from a box's
        centre (t = 0) and one outside pointing away (no hit);
        after each ray a box swept from its origin along its direction, every 16th with a zero translation.
@@ -1776,7 +1776,7 @@ struct test_Output BVHCastTest(struct test_Environment *env)
     struct aabb box[BVH_TEST_LEAF_MAX];
     u32 ok = 1;
 
-    struct BVH bvh = DBVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
+    struct BVH bvh = BVHAlloc(NULL, 4, count, g_config->thread_count, GROWABLE);
     const struct ray along_x = { .origin = V3Zero(), .dir = V3(1.0f, 0.0f, 0.0f) };
     const struct rayAabb along_x_reference = RayAabb(&along_x);
     ArenaPushRecord(env->mem_1);
@@ -1787,7 +1787,7 @@ struct test_Output BVHCastTest(struct test_Environment *env)
     for (u32 i = 0; i < count; ++i)
     {
         box[i] = BVHTestRandomBox(10.0f, 1.0f);
-        DBVHInsert(&bvh, i, i, &box[i], 0, 0, 0);
+        BVHInsert(&bvh, i, i, &box[i], 0, 0, 0);
     }
 
     for (u32 pass = 0; pass < 2; ++pass)
@@ -1837,7 +1837,7 @@ struct test_Output BVHCastTest(struct test_Environment *env)
             ok = ok && BVHTestCastChildrenAreScalar(env->mem_1, &bvh, &sweep_reference);
         }
 
-        DBVHSubtreeRebuild(env->mem_1, &bvh, BVH_ROOT);
+        BVHSubtreeRebuild(env->mem_1, &bvh, BVH_ROOT);
         BVHValidate(&bvh);
     }
     BVHFree(&bvh);
@@ -1944,22 +1944,22 @@ static void BVHTestSerializeHistory(struct BVH *bvh, u32 *leaf, const struct aab
     const u32 count = BVH_TEST_LEAF_MAX;
     for (u32 i = 0; i < count; ++i)
     {
-        leaf[i] = DBVHInsert(bvh, i, i, box + i, (u32) 1 << (i % 5), (u32) 1 << (i % 7), (i32) (i % 3) - 1);
+        leaf[i] = BVHInsert(bvh, i, i, box + i, (u32) 1 << (i % 5), (u32) 1 << (i % 7), (i32) (i % 3) - 1);
     }
 
     for (u32 i = 0; i < count; i += 3)
     {
-        DBVHRemove(bvh, leaf[i]);
+        BVHRemove(bvh, leaf[i]);
     }
 
     for (u32 i = 0; i < 40; ++i)
     {
-        leaf[3*i] = DBVHInsert(bvh, 3*i, 3*i, box + count + i, 1, 0, 0);
+        leaf[3*i] = BVHInsert(bvh, 3*i, 3*i, box + count + i, 1, 0, 0);
     }
 
     for (u32 i = 0; i < 64; ++i)
     {
-        DBVHReinsertGreedy(bvh, leaf[3*i + 1], box + count + 40 + i);
+        BVHReinsertGreedy(bvh, leaf[3*i + 1], box + count + 40 + i);
     }
 }
 
@@ -1971,7 +1971,7 @@ BVHSerializeSize, BVHSerialize, BVHTryDeserialize:
     3. the first tree read back (heap with 1 thread, heap with thread_count + 3 threads and no spare node, arena):
        valid, its nodes packed, the same bytes and the same query results;
     4. the written tree and the one read back, given the same 64 inserts (the same leaf indices come back), 32
-       removals and 32 re-inserts, then DBVHSubtreeRebuild from the root: the same bytes and query results
+       removals and 32 re-inserts, then BVHSubtreeRebuild from the root: the same bytes and query results
        after each;
     5. failures, each leaving tree, stream and arena as they were: the stream cut short (every 13th length and
        the last 16), node_length one under the node count, the node count one off either way, a leaf child
@@ -1989,7 +1989,7 @@ struct test_Output BVHSerializeTest(struct test_Environment *env)
     u32 shifted_leaf[BVH_TEST_LEAF_MAX];
     u32 ok = 1;
 
-    struct BVH bvh = DBVHAlloc(NULL, 4, node_length, g_config->thread_count, GROWABLE);
+    struct BVH bvh = BVHAlloc(NULL, 4, node_length, g_config->thread_count, GROWABLE);
     struct BVH read;
 
     /* 1 */
@@ -2014,7 +2014,7 @@ struct test_Output BVHSerializeTest(struct test_Environment *env)
         box[i] = BVHTestRandomBox(10.0f, 1.0f);
     }
 
-    struct BVH shifted = DBVHAlloc(NULL, 4, node_length, g_config->thread_count, GROWABLE);
+    struct BVH shifted = BVHAlloc(NULL, 4, node_length, g_config->thread_count, GROWABLE);
     for (u32 i = 0; i < 7; ++i)
     {
         ds_TPoolAdd(shifted.node);
@@ -2094,25 +2094,25 @@ struct test_Output BVHSerializeTest(struct test_Environment *env)
     for (u32 i = 0; ok && i < 64; ++i)
     {
         const struct aabb added = BVHTestRandomBox(10.0f, 1.0f);
-        leaf[count + i] = DBVHInsert(&bvh, count + i, count + i, &added, 1, 0, 0);
-        ok = (DBVHInsert(&read, count + i, count + i, &added, 1, 0, 0) == leaf[count + i]);
+        leaf[count + i] = BVHInsert(&bvh, count + i, count + i, &added, 1, 0, 0);
+        ok = (BVHInsert(&read, count + i, count + i, &added, 1, 0, 0) == leaf[count + i]);
     }
 
     for (u32 i = 0; ok && i < 32; ++i)
     {
         const struct aabb moved = BVHTestRandomBox(10.0f, 1.0f);
-        DBVHRemove(&bvh, leaf[3*i + 2]);
-        DBVHRemove(&read, leaf[3*i + 2]);
-        DBVHReinsertGreedy(&bvh, leaf[count + i], &moved);
-        DBVHReinsertGreedy(&read, leaf[count + i], &moved);
+        BVHRemove(&bvh, leaf[3*i + 2]);
+        BVHRemove(&read, leaf[3*i + 2]);
+        BVHReinsertGreedy(&bvh, leaf[count + i], &moved);
+        BVHReinsertGreedy(&read, leaf[count + i], &moved);
     }
     BVHValidate(&bvh);
     BVHValidate(&read);
     ok = ok && BVHTestSerializeEqual(env->mem_1, &bvh, &read) && BVHTestQueriesEqual(env->mem_1, &bvh, &read, 64);
     TEST_TRUE(ok);
 
-    DBVHSubtreeRebuild(env->mem_1, &bvh, BVH_ROOT);
-    DBVHSubtreeRebuild(env->mem_1, &read, BVH_ROOT);
+    BVHSubtreeRebuild(env->mem_1, &bvh, BVH_ROOT);
+    BVHSubtreeRebuild(env->mem_1, &read, BVH_ROOT);
     BVHValidate(&read);
     ok = BVHTestSerializeEqual(env->mem_1, &bvh, &read) && BVHTestQueriesEqual(env->mem_1, &bvh, &read, 64);
     TEST_TRUE(ok);
@@ -2657,7 +2657,7 @@ static void DBVHPerfSceneBoxes(struct aabb box[DBVH_PERF_COUNT])
 static void *DBVHPerfInit(const u32 shuffled, const DBVHPerfInsert insert)
 {
     struct DBVHPerfInput *in = ds_Alloc(sizeof(struct DBVHPerfInput), DS_CACHE_LINE);
-    in->bvh = DBVHAlloc(NULL, DBVH_PERF_COUNT, DBVH_PERF_COUNT, g_config->thread_count, NOT_GROWABLE);
+    in->bvh = BVHAlloc(NULL, DBVH_PERF_COUNT, DBVH_PERF_COUNT, g_config->thread_count, NOT_GROWABLE);
     in->insert = insert;
     DBVHPerfSceneBoxes(in->box);
 
@@ -2680,7 +2680,7 @@ static void *DBVHPerfInit(const u32 shuffled, const DBVHPerfInsert insert)
 static void DBVHPerfReset(void *args)
 {
     struct DBVHPerfInput *in = args;
-    DBVHFlush(&in->bvh);
+    BVHFlush(&in->bvh);
 }
 
 static void DBVHPerfRun(void *args)
@@ -2757,7 +2757,7 @@ static void *DBVHPerfMoveInit(const u32 shuffled, const DBVHPerfInsert insert)
 static void DBVHPerfMoveReset(void *args)
 {
     struct DBVHPerfInput *in = args;
-    DBVHFlush(&in->bvh);
+    BVHFlush(&in->bvh);
     for (u32 i = 0; i < DBVH_PERF_COUNT; ++i)
     {
         in->leaf[i] = in->insert(&in->bvh, i, i, in->box + i, 1, 0, 0);
@@ -2770,31 +2770,31 @@ static void DBVHPerfMoveRun(void *args)
     for (u32 k = 0; k < DBVH_PERF_COUNT; ++k)
     {
         const u32 i = in->order[k];
-        DBVHRemove(&in->bvh, in->leaf[i]);
+        BVHRemove(&in->bvh, in->leaf[i]);
         in->leaf[i] = in->insert(&in->bvh, i, i, in->moved + i, 1, 0, 0);
     }
 }
 
-/* the same moves by DBVHReinsertGreedy: the leaf keeps its index */
+/* the same moves by BVHReinsertGreedy: the leaf keeps its index */
 static void DBVHPerfReinsertRun(void *args)
 {
     struct DBVHPerfInput *in = args;
     for (u32 k = 0; k < DBVH_PERF_COUNT; ++k)
     {
         const u32 i = in->order[k];
-        DBVHReinsertGreedy(&in->bvh, in->leaf[i], in->moved + i);
+        BVHReinsertGreedy(&in->bvh, in->leaf[i], in->moved + i);
     }
 }
 
-static void *DBVHPerfInitScene(void)        { return DBVHPerfInit(0, &DBVHInsert); }
-static void *DBVHPerfInitShuffled(void)     { return DBVHPerfInit(1, &DBVHInsert); }
-static void *DBVHPerfInitMove(void)         { return DBVHPerfMoveInit(0, &DBVHInsert); }
-static void *DBVHPerfInitMoveShuffled(void) { return DBVHPerfMoveInit(1, &DBVHInsert); }
+static void *DBVHPerfInitScene(void)        { return DBVHPerfInit(0, &BVHInsert); }
+static void *DBVHPerfInitShuffled(void)     { return DBVHPerfInit(1, &BVHInsert); }
+static void *DBVHPerfInitMove(void)         { return DBVHPerfMoveInit(0, &BVHInsert); }
+static void *DBVHPerfInitMoveShuffled(void) { return DBVHPerfMoveInit(1, &BVHInsert); }
 
 /*
 The query tests: a tree holds the scene's boxes, shape i = box i, inserted in scene order or in a shuffled order
 (fixed seed). A "moved" DBVH then had every leaf re-inserted DBVH_PERF_PASSES times by
-DBVHReinsertGreedy, in scene order, to its box 0.1 m further along each axis and back: the boxes end where
+BVHReinsertGreedy, in scene order, to its box 0.1 m further along each axis and back: the boxes end where
 they began, the tree is what the re-inserts left. One repetition queries with every box of the scene (filter 0,
 group 0), in scene order or in a shuffled order. The tester's size is the query count: its cycles/B are cycles
 per query. The checksum is over every (query, shape returned), in any order: the same for every tree.
@@ -2858,11 +2858,11 @@ static void *DBVHPerfQueryInit(const u32 shuffled_inserts, const u32 passes, con
         in->insert[k] = in->order[k];
     }
 
-    in->wide = DBVHAlloc(NULL, DBVH_PERF_COUNT, DBVH_PERF_COUNT, g_config->thread_count, NOT_GROWABLE);
+    in->wide = BVHAlloc(NULL, DBVH_PERF_COUNT, DBVH_PERF_COUNT, g_config->thread_count, NOT_GROWABLE);
     for (u32 k = 0; k < DBVH_PERF_COUNT; ++k)
     {
         const u32 i = in->order[k];
-        in->leaf[i] = DBVHInsert(&in->wide, i, i, in->box + i, 1, 0, 0);
+        in->leaf[i] = BVHInsert(&in->wide, i, i, in->box + i, 1, 0, 0);
     }
 
     /* an even count: the last pass puts every box back */
@@ -2878,7 +2878,7 @@ static void *DBVHPerfQueryInit(const u32 shuffled_inserts, const u32 passes, con
                 target.max = V3Add(target.max, V3(0.1f, 0.1f, 0.1f));
             }
 
-            DBVHReinsertGreedy(&in->wide, in->leaf[i], &target);
+            BVHReinsertGreedy(&in->wide, in->leaf[i], &target);
         }
     }
 
@@ -3047,7 +3047,7 @@ static void *DBVHPerfQueryInitNothing(void)         { return DBVHPerfQueryInit(1
 /*
 The rebuild tests, on the query tests' scene and inputs; DBVH_PERF_SUBTREE_LIMIT is the config's default
 dynamics_subtree_limit.
-One round: DBVHSubtreesOnWalk from a fresh walk with every leaf as its budget, then DBVHSubtreeRebuild on each
+One round: BVHSubtreesOnWalk from a fresh walk with every leaf as its budget, then BVHSubtreeRebuild on each
 subtree it returns, on this thread.
 "After the inserts": a repetition empties the tree, inserts every box and times one round. "Steady": a
 repetition re-inserts every box 0.1 m along each axis, or back, and times one round. The tester's size is the
@@ -3063,11 +3063,11 @@ static u32 DBVHPerfRebuildRound(struct DBVHPerfQueryInput *in)
     struct BVHWalk walk = { 0 };
     u32 leaves = 0;
     ArenaPushRecord(&in->mem);
-    const ds_Array(u32) subtrees = DBVHSubtreesOnWalk(&in->mem, &walk, &in->wide, DBVH_PERF_SUBTREE_LIMIT, U32_MAX);
+    const ds_Array(u32) subtrees = BVHSubtreesOnWalk(&in->mem, &walk, &in->wide, DBVH_PERF_SUBTREE_LIMIT, U32_MAX);
     for (u32 i = 0; i < subtrees.length; ++i)
     {
         leaves += in->wide.node.buf[subtrees.buf[i]].count;
-        DBVHSubtreeRebuild(&in->mem, &in->wide, subtrees.buf[i]);
+        BVHSubtreeRebuild(&in->mem, &in->wide, subtrees.buf[i]);
     }
     ArenaPopRecord(&in->mem);
 
@@ -3093,11 +3093,11 @@ static void DBVHPerfRebuildResetInserted(void *args)
 {
     struct DBVHPerfQueryInput *in = args;
     in->results = 0;
-    DBVHFlush(&in->wide);
+    BVHFlush(&in->wide);
     for (u32 k = 0; k < DBVH_PERF_COUNT; ++k)
     {
         const u32 i = in->insert[k];
-        in->leaf[i] = DBVHInsert(&in->wide, i, i, in->box + i, 1, 0, 0);
+        in->leaf[i] = BVHInsert(&in->wide, i, i, in->box + i, 1, 0, 0);
     }
 }
 
@@ -3115,7 +3115,7 @@ static void DBVHPerfRebuildResetMoved(void *args)
             target.max = V3Add(target.max, V3(0.1f, 0.1f, 0.1f));
         }
 
-        DBVHReinsertGreedy(&in->wide, in->leaf[i], &target);
+        BVHReinsertGreedy(&in->wide, in->leaf[i], &target);
     }
 }
 
@@ -3565,12 +3565,12 @@ static void DBVHPerfCastFree(void *args)
 
 static void *DBVHPerfQueryInitRebuilt8Scene(void) { return DBVHPerfQueryInitRebuilt(0, 8); }
 
-/* inserted in scene order, then DBVHSubtreeRebuild from the root */
+/* inserted in scene order, then BVHSubtreeRebuild from the root */
 static void *DBVHPerfQueryInitWholeScene(void)
 {
     struct DBVHPerfQueryInput *in = DBVHPerfQueryInit(0, 0, 0, 0);
     ArenaPushRecord(&in->mem);
-    DBVHSubtreeRebuild(&in->mem, &in->wide, BVH_ROOT);
+    BVHSubtreeRebuild(&in->mem, &in->wide, BVH_ROOT);
     ArenaPopRecord(&in->mem);
     return in;
 }
@@ -3584,7 +3584,7 @@ static void *DBVHPerfQueryInitMaintained(const u32 shuffled_inserts, const u32 r
     for (u32 r = 0; r < rounds; ++r)
     {
         DBVHPerfRebuildRound(in);
-        DBVHTopRebuild(&in->mem, &in->wide, DBVH_PERF_TOP_LIMIT);
+        BVHTopRebuild(&in->mem, &in->wide, DBVH_PERF_TOP_LIMIT);
     }
 
     return in;
@@ -3894,7 +3894,7 @@ static void BVHPerfCastPartsRecord(struct BVHPerfCastPartsInput *in, const u32 r
             const f32w128 t_entry = F32W128Max(F32W128Load(low), F32W128Broadcast(0.0f));
             F32W128Store(distance, t_entry);
             const u32 entered = F32W128SignBitMask(F32W128LessEqual(t_entry, F32W128Load(high)));
-            u32 hit = entered & node->flags & BVH_SLOTS_ALLOCATED;
+            u32 hit = entered & node->flags & BVH_SLOTS_ALLOCATED_MASK;
             u32 pushed = 0;
             while (hit)
             {
@@ -4095,7 +4095,7 @@ static ds_ForceInline void BVHPerfCastPartsNodeTests(struct BVHPerfCastPartsInpu
             const f32w128 t_entry = F32W128Max(F32W128Load(low), F32W128Broadcast(0.0f));
             F32W128Store(distance, t_entry);
             const u32 entered = F32W128SignBitMask(F32W128LessEqual(t_entry, F32W128Load(high)));
-            u32 hit = entered & node->flags & BVH_SLOTS_ALLOCATED;
+            u32 hit = entered & node->flags & BVH_SLOTS_ALLOCATED_MASK;
             chain = hit;
             while (hit)
             {
@@ -4231,12 +4231,12 @@ static void BVHPerfCastPartsFree(void *args)
 
 struct test_PerformanceSerial bvh_serial_test[] =
 {
-    { .id = "DBVHInsert, scene order", .size = DBVH_PERF_COUNT, .test = &DBVHPerfRun, .test_init = &DBVHPerfInitScene, .test_reset = &DBVHPerfReset, .test_free = &DBVHPerfFree },
-    { .id = "DBVHInsert, shuffled", .size = DBVH_PERF_COUNT, .test = &DBVHPerfRun, .test_init = &DBVHPerfInitShuffled, .test_reset = &DBVHPerfReset, .test_free = &DBVHPerfFree },
-    { .id = "DBVHRemove + DBVHInsert, pool order", .size = DBVH_PERF_COUNT, .test = &DBVHPerfMoveRun, .test_init = &DBVHPerfInitMove, .test_reset = &DBVHPerfMoveReset, .test_free = &DBVHPerfFree },
-    { .id = "DBVHRemove + DBVHInsert, shuffled", .size = DBVH_PERF_COUNT, .test = &DBVHPerfMoveRun, .test_init = &DBVHPerfInitMoveShuffled, .test_reset = &DBVHPerfMoveReset, .test_free = &DBVHPerfFree },
-    { .id = "DBVHReinsertGreedy, pool order", .size = DBVH_PERF_COUNT, .test = &DBVHPerfReinsertRun, .test_init = &DBVHPerfInitMove, .test_reset = &DBVHPerfMoveReset, .test_free = &DBVHPerfFree },
-    { .id = "DBVHReinsertGreedy, shuffled", .size = DBVH_PERF_COUNT, .test = &DBVHPerfReinsertRun, .test_init = &DBVHPerfInitMoveShuffled, .test_reset = &DBVHPerfMoveReset, .test_free = &DBVHPerfFree },
+    { .id = "BVHInsert, scene order", .size = DBVH_PERF_COUNT, .test = &DBVHPerfRun, .test_init = &DBVHPerfInitScene, .test_reset = &DBVHPerfReset, .test_free = &DBVHPerfFree },
+    { .id = "BVHInsert, shuffled", .size = DBVH_PERF_COUNT, .test = &DBVHPerfRun, .test_init = &DBVHPerfInitShuffled, .test_reset = &DBVHPerfReset, .test_free = &DBVHPerfFree },
+    { .id = "BVHRemove + BVHInsert, pool order", .size = DBVH_PERF_COUNT, .test = &DBVHPerfMoveRun, .test_init = &DBVHPerfInitMove, .test_reset = &DBVHPerfMoveReset, .test_free = &DBVHPerfFree },
+    { .id = "BVHRemove + BVHInsert, shuffled", .size = DBVH_PERF_COUNT, .test = &DBVHPerfMoveRun, .test_init = &DBVHPerfInitMoveShuffled, .test_reset = &DBVHPerfMoveReset, .test_free = &DBVHPerfFree },
+    { .id = "BVHReinsertGreedy, pool order", .size = DBVH_PERF_COUNT, .test = &DBVHPerfReinsertRun, .test_init = &DBVHPerfInitMove, .test_reset = &DBVHPerfMoveReset, .test_free = &DBVHPerfFree },
+    { .id = "BVHReinsertGreedy, shuffled", .size = DBVH_PERF_COUNT, .test = &DBVHPerfReinsertRun, .test_init = &DBVHPerfInitMoveShuffled, .test_reset = &DBVHPerfMoveReset, .test_free = &DBVHPerfFree },
     { .id = "BVHQuery, inserted in scene order", .size = DBVH_PERF_COUNT, .test = &DBVHPerfQueryRun, .test_init = &DBVHPerfQueryInitScene, .test_reset = &DBVHPerfQueryReset, .test_free = &DBVHPerfQueryFree },
     { .id = "BVHQuery, inserted in scene order, rebuilt whole", .size = DBVH_PERF_COUNT, .test = &DBVHPerfQueryRun, .test_init = &DBVHPerfQueryInitWholeScene, .test_reset = &DBVHPerfQueryReset, .test_free = &DBVHPerfQueryFree },
     { .id = "BVHQuery, inserted shuffled", .size = DBVH_PERF_COUNT, .test = &DBVHPerfQueryRun, .test_init = &DBVHPerfQueryInitShuffled, .test_reset = &DBVHPerfQueryReset, .test_free = &DBVHPerfQueryFree },

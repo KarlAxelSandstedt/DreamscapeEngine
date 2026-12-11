@@ -468,7 +468,7 @@ static u64 c_ShapeBlockSizeRequired(const utf8 id, const struct c_Shape *src)
             const struct mesh *mesh = &src->mesh;
             size += c_ShapeBlockOffset(size, mesh->v_count*sizeof(v3));
             size += c_ShapeBlockOffset(size, mesh->tri_count*sizeof(v3u32));
-            size += DBVHAllocMemoryRequirement(mesh->bvh.leaf.length, BVHNodeCount(&mesh->bvh), 1);
+            size += BVHAllocMemoryRequirement(mesh->bvh.leaf.length, BVHNodeCount(&mesh->bvh), 1);
         } break;
 
         default: break;

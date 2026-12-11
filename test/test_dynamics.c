@@ -12015,7 +12015,7 @@ static struct test_Output DynamicsBroadphaseCompleteTest(struct test_Environment
 #define STATIC_TREE_TEST_SIDE    6       /* the static boxes: a lattice of SIDE^3, added row by row */
 #define STATIC_TREE_TEST_COUNT   (STATIC_TREE_TEST_SIDE*STATIC_TREE_TEST_SIDE*STATIC_TREE_TEST_SIDE)
 
-/* BVHCost of a copy of bvh (through its serialization) after DBVHSubtreeRebuild from its root; -1 if the copy fails */
+/* BVHCost of a copy of bvh (through its serialization) after BVHSubtreeRebuild from its root; -1 if the copy fails */
 static f32 StaticTreeTestRebuiltCost(struct arena *mem, const struct BVH *bvh)
 {
     ArenaPushRecord(mem);
@@ -12026,7 +12026,7 @@ static f32 StaticTreeTestRebuiltCost(struct arena *mem, const struct BVH *bvh)
     f32 cost = -1.0f;
     if (BVHTryDeserialize(NULL, &ss, &copy, 4096, g_config->thread_count, GROWABLE))
     {
-        DBVHSubtreeRebuild(mem, &copy, BVH_ROOT);
+        BVHSubtreeRebuild(mem, &copy, BVH_ROOT);
         BVHValidate(&copy);
         cost = BVHCost(&copy);
         BVHFree(&copy);
