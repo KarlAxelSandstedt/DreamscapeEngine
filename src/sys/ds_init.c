@@ -104,14 +104,14 @@ static const struct
     DS_CONFIG_FIELD(thread_scratch_count, DS_CONFIG_FIELD_U32, 1, 1, U32_MAX, "per-thread scratch arenas"),
     DS_CONFIG_FIELD(headless,             DS_CONFIG_FIELD_U32, 1, 0, 1,       "1: no graphics (SDL, windows, UI, GL)"),
     DS_CONFIG_FIELD(dynamics_worker_framesize, DS_CONFIG_FIELD_U64, 1, 1, U64_MAX, "per dynamics worker frame arena, bytes"),
-    DS_CONFIG_FIELD(dynamics_subtree_limit, DS_CONFIG_FIELD_U32, 1, 4, U32_MAX, "proxy tree partial rebuild: leaves a subtree holds at most"),
-    DS_CONFIG_FIELD(dynamics_leaf_rebuild_budget, DS_CONFIG_FIELD_U32, 1, 1, U32_MAX, "proxy tree partial rebuild: a tick rebuilds subtrees until they hold this many leaves"),
-    DS_CONFIG_FIELD(dynamics_top_rebuild_limit, DS_CONFIG_FIELD_U32, 1, 4, U32_MAX, "proxy tree top rebuild: leaves a subtree on its line holds at most"),
+    DS_CONFIG_FIELD(dynamics_subtree_limit, DS_CONFIG_FIELD_U32, 1, 4, U32_MAX, "dynamic tree partial rebuild: leaves a subtree holds at most"),
+    DS_CONFIG_FIELD(dynamics_leaf_rebuild_budget, DS_CONFIG_FIELD_U32, 1, 1, U32_MAX, "dynamic tree partial rebuild: a tick rebuilds subtrees until they hold this many leaves"),
+    DS_CONFIG_FIELD(dynamics_top_rebuild_limit, DS_CONFIG_FIELD_U32, 1, 4, U32_MAX, "dynamic tree top rebuild: leaves a subtree on its line holds at most"),
     DS_CONFIG_FIELD(server_framesize,     DS_CONFIG_FIELD_U64, 1, 1, U64_MAX, "server frame arena (arrivals and the ticks' scratch), bytes"),
     DS_CONFIG_FIELD(vm_commit_chunk_size, DS_CONFIG_FIELD_U64, 1, 1, U64_MAX, "VMCommit chunk, bytes (rounded up to a power of two >= the VM granularity)"),
     DS_CONFIG_FIELD(vm_size_manifold_allocator, DS_CONFIG_FIELD_U64, 1, 1, U64_MAX, "address space of the manifold slab, bytes"),
     DS_CONFIG_FIELD(vm_size_tri_cache_allocator, DS_CONFIG_FIELD_U64, 1, 1, U64_MAX, "address space of the triangle cache slab, bytes"),
-    DS_CONFIG_FIELD(vm_size_dbvh_node_allocator, DS_CONFIG_FIELD_U64, 1, 1, U64_MAX, "address space of the proxy tree's node slab, bytes"),
+    DS_CONFIG_FIELD(vm_size_dbvh_node_allocator, DS_CONFIG_FIELD_U64, 1, 1, U64_MAX, "address space of each proxy tree's node slab, bytes"),
 };
 
 #define DS_CONFIG_FIELD_COUNT   (sizeof(g_config_field) / sizeof(g_config_field[0]))

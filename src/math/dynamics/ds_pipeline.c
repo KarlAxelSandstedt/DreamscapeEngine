@@ -732,8 +732,8 @@ static void CollisionDetection(struct ds_Dynamics *pipeline)
      * ===========================================================
      *
      * A shape is dirty when its proxy box changed since the last broadphase: its bit in
-     * shape_dirty_set is set when the shape is added, when its proxy moves (the rebuild phase) and
-     * for every shape in use after a rebuild of the dynamic bvh; the set is cleared below once the
+     * shape_dirty_set is set when the shape is added, when its proxy moves (the re-insert after the
+     * solver) and when ds_JointCollisionEnable lets its body collide; the set is cleared below once the
      * contacts are added. The broadphase is a parallel-for over the bitset: each thread takes a
      * range of blocks and queries their shapes against the pipeline's bounding volume hierarchies.
      * Only dirty shapes query, so a sleeping island costs nothing here. The dynamic bvh query
@@ -1420,11 +1420,6 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
 
     {
         struct ds_ParallelFor *pf = solver_phase->pf_orientation.parallel_for + 0;
-        u32 dirty_count = 0;
-        for (u32 ri = 0; ri < pf->range_count; ++ri)
-        {
-            dirty_count += solver_phase->proxy_range[ri].count;
-        }
 
         pipeline->runtime.profile->ns_rebuildphase_start = ds_TimeNs();
 
@@ -1434,6 +1429,7 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
             pipeline->dbvh_top_rebuild_job = U32_MAX;
         }
 
+        u32 shape_dirty_count = 0;
         {
             ProfZoneNamed("BVH Reinsert");
             for (u32 ri = 0; ri < pf->range_count; ++ri)
@@ -1451,6 +1447,7 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
                     }
 
                     ds_BitSetSet(&pipeline->shape_dirty_set, dirty->shape, 1);
+                    shape_dirty_count += 1;
                     DBVHReinsertGreedy(pipeline->bvh + ds_ShapeMotion(shape), shape->proxy, &dirty->bbox);
                     if (ds_ShapeKinematicCheck(shape))
                     {
@@ -1473,7 +1470,7 @@ static void SolveConstraints(struct ds_Dynamics *pipeline)
         }
         pipeline->runtime.profile->ns_rebuildphase_end = ds_TimeNs();
 
-        if (dirty_count)
+        if (shape_dirty_count)
         {
             pipeline->runtime.profile->ns_removalphase_start = ds_TimeNs();
 

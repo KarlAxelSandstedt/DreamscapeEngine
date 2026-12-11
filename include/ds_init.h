@@ -93,10 +93,10 @@ struct ds_RuntimeConfig
     u32             thread_scratch_count;   /* per-thread scratch arena count                           */
     u32             headless;               /* 1: don't start graphics (rule 5)                         */
     u64             dynamics_worker_framesize; /* per dynamics worker: the pipeline's double-buffered frame arenas, bytes */
-    u32             dynamics_subtree_limit; /* the proxy tree's partial rebuild: the leaves a subtree holds at most; at least 4 */
-    u32             dynamics_leaf_rebuild_budget; /* the proxy tree's partial rebuild: a tick rebuilds subtrees until they hold
+    u32             dynamics_subtree_limit; /* the dynamic tree's partial rebuild: the leaves a subtree holds at most; at least 4 */
+    u32             dynamics_leaf_rebuild_budget; /* the dynamic tree's partial rebuild: a tick rebuilds subtrees until they hold
                                                      this many leaves; fewer at a round's end, none in the top's tick */
-    u32             dynamics_top_rebuild_limit; /* the proxy tree's top rebuild: the tree is rebuilt from the line of largest subtrees
+    u32             dynamics_top_rebuild_limit; /* the dynamic tree's top rebuild: the tree is rebuilt from the line of largest subtrees
                                                    of count <= this; at least 4, and at most dynamics_subtree_limit / 8 (nearer to
                                                    it the tree ends worse than without top rebuilds) */
     u64             server_framesize;       /* the server's frame arena: the arrivals and the ticks' scratch memory, bytes */
@@ -105,7 +105,7 @@ struct ds_RuntimeConfig
     u64             vm_size_manifold_allocator; /* address space reserved for the manifold slab, bytes (rounded up to
                                                    the VM granularity)                                                   */
     u64             vm_size_tri_cache_allocator; /* the same for the triangle cache slab                                 */
-    u64             vm_size_dbvh_node_allocator; /* the same for the proxy tree's node slab                              */
+    u64             vm_size_dbvh_node_allocator; /* the same for each proxy tree's node slab                             */
 };
 
 /* The config ds_Init ran with, defaults resolved (thread_count >= 1, rng_seed nonzero). NULL outside ds_Init..ds_Shutdown. */

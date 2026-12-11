@@ -44,7 +44,6 @@ extern "C" {
 #include "ds_string_database.h"
 #include "ds_list.h"
 #include "ds_queue.h"
-#include "ds_binary_tree.h"
 #include "ds_bitset.h"
 
 DEFINE_ARRAY_STRUCT(plane);

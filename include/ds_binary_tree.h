@@ -20,8 +20,8 @@
 /*
 ds_binary_tree.h
 ================
-Intrusive binary tree over an indexed node array (normally a ds_Pool's buf), linked by 31-bit indices;
-the BVHs (bvh.c) are built on it. Every internal node has exactly two children. Parent and child indices
+Intrusive binary tree over an indexed node array (normally a ds_Pool's buf), linked by 31-bit indices.
+Every internal node has exactly two children. Parent and child indices
 need no particular order, which tree-based structures can exploit.
 
 Contents (in this order):

@@ -874,7 +874,7 @@ static struct c_Shape GjkTestRandomHull(struct arena *mem)
 
 static struct c_Shape *GjkTestHullPool(struct arena *mem)
 {
-    struct c_Shape *pool = ArenaPush(mem, GJK_TEST_HULL_COUNT*sizeof(struct c_Shape));
+    struct c_Shape *pool = ArenaPushAligned(mem, GJK_TEST_HULL_COUNT*sizeof(struct c_Shape), DS_CACHE_LINE);
     for (u32 i = 0; i < GJK_TEST_HULL_COUNT; ++i)
     {
         pool[i] = GjkTestRandomHull(mem);

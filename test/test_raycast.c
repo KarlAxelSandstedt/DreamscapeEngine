@@ -335,7 +335,7 @@ struct test_Output RayCastTriTest(struct test_Environment *env)
 /* a mesh of the hull's faces, each triangulated as a fan from its first vertex */
 static struct mesh *RcHullMesh(struct arena *mem, const struct dcel *hull)
 {
-    struct mesh *mesh = ArenaPush(mem, sizeof(struct mesh));
+    struct mesh *mesh = ArenaPushAligned(mem, sizeof(struct mesh), DS_CACHE_LINE);
     *mesh = (struct mesh) { 0 };
     mesh->v_count = hull->v_count;
     mesh->v = hull->v;

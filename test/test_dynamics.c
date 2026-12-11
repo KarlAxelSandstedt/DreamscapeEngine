@@ -13098,7 +13098,7 @@ static void *DynamicsPerfSolveInit(const enum dynamics_PerfScene scene, const en
         }
     }
 
-    in->snapshot = ArenaPush(&in->mem, in->body_count*sizeof(struct ds_BodyCompute));
+    in->snapshot = ArenaPushAligned(&in->mem, in->body_count*sizeof(struct ds_BodyCompute), DS_CACHE_LINE);
     memcpy(in->snapshot, active->body_compute_pool.buf, in->body_count*sizeof(struct ds_BodyCompute));
     for (u32 ci = 0; ci < CG_COLOR_COUNT; ++ci)
     {

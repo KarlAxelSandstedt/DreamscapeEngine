@@ -638,7 +638,8 @@ struct slot led_RigidBodyPrefabAdd(struct led *led, const utf8 id, const u32 mot
 		}
 		else
 		{
-			struct ds_BodyPrefab *prefab = ds_SDBAdd(&led->mem_persistent, led->body_prefab_db, copy).address;
+			slot = ds_SDBAdd(&led->mem_persistent, led->body_prefab_db, copy);
+			struct ds_BodyPrefab *prefab = slot.address;
             DLLFlush(prefab->shape_list);
 			prefab->motion = motion;
             prefab->gravity_scale = 1.0f;
@@ -1953,7 +1954,7 @@ void led_SensorSetup(struct led *led)
 static void led_MeshSceneShapeAdd(struct led *led, const char *id, const enum led_MeshKind kind)
 {
 	struct ds_Window *sys_win = ds_WindowAddress(g_editor->window);
-	struct mesh *mesh = ArenaPush(&led->mem_persistent, sizeof(struct mesh));
+	struct mesh *mesh = ArenaPushAligned(&led->mem_persistent, sizeof(struct mesh), DS_CACHE_LINE);
 	*mesh = TriMeshHeightfield(&led->mem_persistent, 32, 20.0f, kind);
 	MeshConstruct(&led->mem_persistent, mesh);
 	led_CollisionMeshAdd(led, Utf8Cstr(sys_win->ui->mem_frame, id), mesh);
@@ -2595,7 +2596,7 @@ void led_WallSmashSimulationSetup(struct led *led)
 	id = Utf8Cstr(sys_win->ui->mem_frame, "c_dsphere");
     led_CollisionDcelAdd(led, id, c_dsphere);
 
-	struct mesh *mesh = ArenaPush(&led->mem_persistent, sizeof(struct mesh));
+	struct mesh *mesh = ArenaPushAligned(&led->mem_persistent, sizeof(struct mesh), DS_CACHE_LINE);
 	*mesh = TriMeshPerlinNoise(&led->mem_persistent, 64, 200.0f);
 	MeshConstruct(&led->mem_persistent, mesh);
 	id = Utf8Cstr(sys_win->ui->mem_frame, "c_mesh");
