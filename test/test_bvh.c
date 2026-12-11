@@ -2571,6 +2571,8 @@ struct test_Output MeshQueryTest(struct test_Environment *env)
 }
 
 struct test_Output DBVHPerfQueryInputsTest(struct test_Environment *env);
+struct test_Output BVHPerfSizesTest(struct test_Environment *env);
+struct test_Output BVHPerfPartsTest(struct test_Environment *env);
 
 static struct test_Output (*bvh_tests[])(struct test_Environment *) =
 {
@@ -2589,6 +2591,8 @@ static struct test_Output (*bvh_tests[])(struct test_Environment *) =
     MeshTest,
     MeshQueryTest,
     DBVHPerfQueryInputsTest,
+    BVHPerfSizesTest,
+    BVHPerfPartsTest,
 };
 
 struct suite_Correctness m_bvh_suite =
@@ -3252,6 +3256,1514 @@ struct test_Output DBVHPerfQueryInputsTest(struct test_Environment *env)
         DBVHPerfQueryFree(in);
     }
     TEST_TRUE(ok);
+
+    return output;
+}
+
+/*
+The rebuild by tree size: K = 4096 / n trees of n leaves, tree k holding the scene's boxes k*n .. k*n + n - 1 in
+scene order (whole towers, 4 boxes each, and the start of the next), each a BVH of its own on one arena with one
+thread's slab, so the trees lie side by side. Every tree is inserted, then rebuilt untimed until its words repeat
+those of one or two rounds before (a rebuild takes the freed nodes from the end of the list the gather filled, so
+the same tree comes back with its nodes' indices swapped every other round); a repetition runs BVHSubtreeRebuild
+on every root. The tester's size is K x n: its cycles/B are cycles per leaf.
+When a test ends, what one rebuild did is counted from the trees it left: a node of more than 4 leaves is a bin it
+split, one of 2 to 4 leaves a node BVHNodeSetItems filled. Each split bin's leaves are binned again as the rebuild
+bins them (the bin's box is the node's box in its parent): the sub-bins holding leaves, BVHSplitBins's tables run
+with more than 4 of them, a forced split with one.
+*/
+#define BVH_PERF_SIZES_LEAVES   DBVH_PERF_COUNT
+#define BVH_PERF_SIZES_BINS     8   /* BVH_REBUILD_BINS */
+
+struct BVHPerfSizesInput
+{
+    struct arena    mem;          /* the trees */
+    struct arena    tmp;          /* the rebuild's scratch */
+    struct BVH *    tree;
+    u32             tree_count;
+    u32             leaf_count;   /* n */
+    u32             rounds;       /* untimed rebuilds until the words repeated */
+    u32             period;       /* 1 or 2: the words repeat those of period rounds before; 0: no repeat */
+    u64             checksum;     /* the words after them */
+};
+
+struct BVHPerfSizesCount
+{
+    u64 split;              /* bins split: nodes of more than 4 leaves */
+    u64 tables;             /* split bins with more than 4 sub-bins holding leaves */
+    u64 forced;             /* split bins with every leaf in one sub-bin */
+    u64 binned;             /* leaves binned, summed over the split bins */
+    u64 small;              /* nodes of 2 to 4 leaves */
+    u64 split_by_size[4];   /* split bins of 5-8, 9-16, 17-64, 65+ leaves */
+};
+
+/* every node's child words, parent, count and flags in every tree, in node index order */
+static u64 BVHPerfSizesChecksum(const struct BVHPerfSizesInput *in)
+{
+    u64 checksum = 0xcbf29ce484222325;
+    for (u32 k = 0; k < in->tree_count; ++k)
+    {
+        const struct BVH *bvh = in->tree + k;
+        for (u32 i = 0; i < bvh->node.shared.a_count_max; ++i)
+        {
+            const struct BVHNode *node = bvh->node.buf + i;
+            for (u32 s = 0; s < 4; ++s)
+            {
+                checksum = (checksum ^ node->child[s]) * 0x100000001b3;
+            }
+            checksum = (checksum ^ node->parent) * 0x100000001b3;
+            checksum = (checksum ^ node->count) * 0x100000001b3;
+            checksum = (checksum ^ node->flags) * 0x100000001b3;
+        }
+    }
+
+    return checksum;
+}
+
+static void BVHPerfSizesRun(void *args)
+{
+    struct BVHPerfSizesInput *in = args;
+    for (u32 k = 0; k < in->tree_count; ++k)
+    {
+        BVHSubtreeRebuild(&in->tmp, in->tree + k, BVH_ROOT);
+    }
+}
+
+static void *BVHPerfSizesInit(const u32 n)
+{
+    struct BVHPerfSizesInput *in = ds_Alloc(sizeof(struct BVHPerfSizesInput), DS_CACHE_LINE);
+    struct aabb *box = ds_Alloc(BVH_PERF_SIZES_LEAVES*sizeof(struct aabb), DS_CACHE_LINE);
+    DBVHPerfSceneBoxes(box);
+
+    in->leaf_count = n;
+    in->tree_count = BVH_PERF_SIZES_LEAVES / n;
+    const u32 node_length = 2*n;
+    const u64 tree_size = BVHAllocMemoryRequirement(n, node_length, 1) + 8*DS_CACHE_LINE;
+    in->mem = ArenaAlloc(NULL, in->tree_count*tree_size);
+    in->tmp = ArenaAlloc(NULL, 1024*1024);
+    in->tree = ds_Alloc(in->tree_count*sizeof(struct BVH), DS_CACHE_LINE);
+    for (u32 k = 0; k < in->tree_count; ++k)
+    {
+        in->tree[k] = BVHAlloc(&in->mem, n, node_length, 1, NOT_GROWABLE);
+        for (u32 i = k*n; i < (k + 1)*n; ++i)
+        {
+            BVHInsert(in->tree + k, i, i, box + i, 1, 0, 0);
+        }
+    }
+    ds_Free(box);
+
+    u64 words[9];
+    words[0] = BVHPerfSizesChecksum(in);
+    in->rounds = 0;
+    in->period = 0;
+    while (in->rounds < 8 && in->period == 0)
+    {
+        BVHPerfSizesRun(in);
+        in->rounds += 1;
+        words[in->rounds] = BVHPerfSizesChecksum(in);
+        if (words[in->rounds] == words[in->rounds - 1])
+        {
+            in->period = 1;
+        }
+        else if (in->rounds >= 2 && words[in->rounds] == words[in->rounds - 2])
+        {
+            in->period = 2;
+        }
+    }
+    in->checksum = words[in->rounds];
+
+    return in;
+}
+
+static void *BVHPerfSizesInit5(void)     { return BVHPerfSizesInit(5); }
+static void *BVHPerfSizesInit6(void)     { return BVHPerfSizesInit(6); }
+static void *BVHPerfSizesInit8(void)     { return BVHPerfSizesInit(8); }
+static void *BVHPerfSizesInit12(void)    { return BVHPerfSizesInit(12); }
+static void *BVHPerfSizesInit16(void)    { return BVHPerfSizesInit(16); }
+static void *BVHPerfSizesInit24(void)    { return BVHPerfSizesInit(24); }
+static void *BVHPerfSizesInit32(void)    { return BVHPerfSizesInit(32); }
+static void *BVHPerfSizesInit48(void)    { return BVHPerfSizesInit(48); }
+static void *BVHPerfSizesInit64(void)    { return BVHPerfSizesInit(64); }
+static void *BVHPerfSizesInit128(void)   { return BVHPerfSizesInit(128); }
+static void *BVHPerfSizesInit256(void)   { return BVHPerfSizesInit(256); }
+static void *BVHPerfSizesInit512(void)   { return BVHPerfSizesInit(512); }
+static void *BVHPerfSizesInit1024(void)  { return BVHPerfSizesInit(1024); }
+static void *BVHPerfSizesInit4096(void)  { return BVHPerfSizesInit(4096); }
+
+/* what one rebuild of bvh did, added to count */
+static void BVHPerfSizesCountTree(struct BVHPerfSizesCount *count, struct arena *tmp, const struct BVH *bvh)
+{
+    const struct BVHNode *nodes = bvh->node.buf;
+    const struct BVHLeaf *leaves = bvh->leaf.buf;
+    const u32 n = nodes[BVH_ROOT].count;
+
+    ArenaPushRecord(tmp);
+    u32 *node_stack = ArenaPush(tmp, (n + 1)*sizeof(u32));
+    struct aabb *box_stack = ArenaPush(tmp, (n + 1)*sizeof(struct aabb));
+    u32 *below_stack = ArenaPush(tmp, (n + 1)*sizeof(u32));
+    u32 *leaf = ArenaPush(tmp, n*sizeof(u32));
+
+    node_stack[0] = BVH_ROOT;
+    box_stack[0] = AABBWideUnion(&nodes[BVH_ROOT].box);
+    u32 sc = 1;
+    while (sc)
+    {
+        sc -= 1;
+        const u32 at = node_stack[sc];
+        const struct BVHNode *node = nodes + at;
+        const struct aabb box = box_stack[sc];
+        for (u32 s = 0; s < 4; ++s)
+        {
+            if (!(node->child[s] & BVH_LEAF))
+            {
+                node_stack[sc] = node->child[s];
+                box_stack[sc] = AABBWideGet(&node->box, s);
+                sc += 1;
+            }
+        }
+
+        if (node->count <= 4)
+        {
+            count->small += 1;
+            continue;
+        }
+
+        u32 leaf_count = 0;
+        below_stack[0] = at;
+        u32 bc = 1;
+        while (bc)
+        {
+            bc -= 1;
+            const struct BVHNode *below = nodes + below_stack[bc];
+            for (u32 s = 0; s < 4; ++s)
+            {
+                const u32 child = below->child[s];
+                if (child == U32_MAX)
+                {
+                    continue;
+                }
+
+                if (child & BVH_LEAF)
+                {
+                    leaf[leaf_count] = child & ~BVH_LEAF;
+                    leaf_count += 1;
+                }
+                else
+                {
+                    below_stack[bc] = child;
+                    bc += 1;
+                }
+            }
+        }
+
+        /* the rebuild's binning: the longest side of the bin's box, 8 sub-bins by box centre */
+        const f32 min[3] = { box.min.x, box.min.y, box.min.z };
+        const f32 max[3] = { box.max.x, box.max.y, box.max.z };
+        u32 axis = 0;
+        for (u32 a = 1; a < 3; ++a)
+        {
+            if (max[axis] - min[axis] < max[a] - min[a])
+            {
+                axis = a;
+            }
+        }
+
+        f32 scale = 0.0f;
+        if (max[axis] - min[axis] > 0.0f)
+        {
+            scale = (f32) BVH_PERF_SIZES_BINS / (max[axis] - min[axis]);
+        }
+
+        u32 occupied = 0;
+        for (u32 i = 0; i < leaf_count; ++i)
+        {
+            const struct aabb *leaf_box = &leaves[leaf[i]].bbox;
+            const f32 center = 0.5f*(leaf_box->min.buf[axis] + leaf_box->max.buf[axis]);
+            const u32 b = U32Min((u32) ((center - min[axis])*scale), BVH_PERF_SIZES_BINS - 1);
+            occupied |= (u32) 1 << b;
+        }
+
+        u32 sub_bins = 0;
+        for (u32 b = 0; b < BVH_PERF_SIZES_BINS; ++b)
+        {
+            sub_bins += (occupied >> b) & 1;
+        }
+
+        count->split += 1;
+        count->tables += (sub_bins > 4);
+        count->forced += (sub_bins == 1);
+        count->binned += leaf_count;
+        const u32 size = (node->count > 8) + (node->count > 16) + (node->count > 64);
+        count->split_by_size[size] += 1;
+    }
+
+    ArenaPopRecord(tmp);
+}
+
+static void BVHPerfSizesFree(void *args)
+{
+    struct BVHPerfSizesInput *in = args;
+    u32 repeated = (BVHPerfSizesChecksum(in) == in->checksum);
+    if (!repeated && in->period == 2)
+    {
+        BVHPerfSizesRun(in);
+        repeated = (BVHPerfSizesChecksum(in) == in->checksum);
+    }
+
+    struct BVHPerfSizesCount count = { 0 };
+    for (u32 k = 0; k < in->tree_count; ++k)
+    {
+        BVHPerfSizesCountTree(&count, &in->tmp, in->tree + k);
+    }
+
+    const f64 trees = (f64) in->tree_count;
+    fprintf(stdout, "\t\t%u trees of %u leaves; %u untimed rebuilds, period %u; words repeat after the timed rebuilds: %s\n",
+        in->tree_count, in->leaf_count, in->rounds, in->period, repeated ? "yes" : "no");
+    fprintf(stdout, "\t\tper tree: %.3f split bins (%.3f run the tables, %.3f forced), %.3f leaves binned, %.3f small nodes\n",
+        (f64) count.split / trees, (f64) count.tables / trees, (f64) count.forced / trees, (f64) count.binned / trees,
+        (f64) count.small / trees);
+    fprintf(stdout, "\t\tsplit bins per tree by leaves 5-8 / 9-16 / 17-64 / 65+: %.3f / %.3f / %.3f / %.3f\n",
+        (f64) count.split_by_size[0] / trees, (f64) count.split_by_size[1] / trees,
+        (f64) count.split_by_size[2] / trees, (f64) count.split_by_size[3] / trees);
+
+    ArenaFree(&in->tmp);
+    ArenaFree(&in->mem);
+    ds_Free(in->tree);
+    ds_Free(in);
+}
+
+/*
+The rebuild-by-size inputs of a few sizes: every tree validates, its root holds its n leaves, the rebuilds reached
+words that repeat, two more rebuilds leave them, and the rebuild after them does the same work (the same counts).
+*/
+struct test_Output BVHPerfSizesTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    void *(*init[4])(void) = { &BVHPerfSizesInit5, &BVHPerfSizesInit8, &BVHPerfSizesInit32, &BVHPerfSizesInit512 };
+    for (u32 i = 0; i < 4; ++i)
+    {
+        struct BVHPerfSizesInput *in = init[i]();
+        TEST_TRUE(in->period != 0);
+        BVHPerfSizesRun(in);
+        BVHPerfSizesRun(in);
+        TEST_EQUAL(in->checksum, BVHPerfSizesChecksum(in));
+
+        struct BVHPerfSizesCount count[2] = { 0 };
+        for (u32 phase = 0; phase < 2; ++phase)
+        {
+            for (u32 k = 0; k < in->tree_count; ++k)
+            {
+                BVHPerfSizesCountTree(count + phase, &in->tmp, in->tree + k);
+            }
+            BVHPerfSizesRun(in);
+        }
+        u32 same = count[0].split == count[1].split && count[0].tables == count[1].tables;
+        same = same && count[0].forced == count[1].forced && count[0].binned == count[1].binned;
+        same = same && count[0].small == count[1].small;
+        for (u32 size = 0; size < 4; ++size)
+        {
+            same = same && count[0].split_by_size[size] == count[1].split_by_size[size];
+        }
+        TEST_TRUE(same);
+        BVHPerfSizesRun(in);
+        BVHPerfSizesRun(in);
+        TEST_EQUAL(in->checksum, BVHPerfSizesChecksum(in));
+        for (u32 k = 0; k < in->tree_count; ++k)
+        {
+            BVHValidate(in->tree + k);
+            TEST_EQUAL(in->leaf_count, in->tree[k].node.buf[BVH_ROOT].count);
+        }
+
+        BVHPerfSizesFree(in);
+    }
+
+    return output;
+}
+
+/*
+The rebuild's parts (ds_bvh.c cleanup P1, level 2). Two trees of 512 leaves (the scene's boxes 0-1023 in scene
+order, one BVH each on one arena) are rebuilt until their words repeat, then once more by copies of
+BVHSubtreeRebuild and BVHRebuildFromLine that record every bin they split: the bin, its items as they came in, the
+node each slot of more than one item took, and the bin's results (sub-bins, split, run starts, child boxes, its
+items as they left). A row replays the recorded bins of one size class (5-8, 9-16, 17-64, 65-512 leaves) in the order
+they were split, each up to a part:
+    set-up          the longest side, the scale, the 8 sub-bins cleared
+    + binning       every item binned, the forced-split test
+    + split         BVHSplitBins
+    + child boxes   run starts and ends, the four child boxes
+    + partition     the items into the other buffer
+    + slots         the four slot boxes and words, a lone item's leaf, a new child node's words, the bin's push
+    + small nodes   BVHNodeSetItems for slots of 2-4 items
+A part's cost is its row minus the row before. A replay writes what the rebuild wrote (the trees hold the recorded
+result), so every repetition does the same work; a new child node comes from the record instead of the free list,
+and a push goes to a sink. The tester's size is the class's bin count: its cycles/B are cycles per bin.
+"Gather" replays the walk that fills the items (both trees), "copy" runs the copies, "engine" BVHSubtreeRebuild on
+both roots: their size is the leaf count. When a row ends, every bin is replayed whole and checked against the
+record, and the trees against the recorded words.
+*/
+#define BVH_PERF_PARTS_TREES    2
+#define BVH_PERF_PARTS_LEAVES   512
+#define BVH_PERF_PARTS_ITEMS    (BVH_PERF_PARTS_TREES*BVH_PERF_PARTS_LEAVES*16)
+#define BVH_PERF_PARTS_BINS     8   /* BVH_REBUILD_BINS */
+
+/* copies of ds_bvh.c's BVHRebuildItem and BVHBin */
+struct BVHPerfRebuildItem
+{
+    v3  min;
+    u32 child;
+    v3  max;
+    u32 bin;
+    u32 count;
+};
+
+struct BVHPerfBin
+{
+    f32 min[4];
+    f32 max[4];
+    u32 low;
+    u32 high;
+    u32 buffer;
+    u32 count;
+    u32 node;
+};
+
+enum BVHPerfPart
+{
+    BVH_PERF_PART_SETUP = 1,
+    BVH_PERF_PART_BINNING,
+    BVH_PERF_PART_SPLIT,
+    BVH_PERF_PART_CHILDREN,
+    BVH_PERF_PART_PARTITION,
+    BVH_PERF_PART_SLOTS,
+    BVH_PERF_PART_SMALL,
+};
+
+/* a split bin as the rebuild met it */
+struct BVHPerfPartsBin
+{
+    struct BVHPerfBin   bin;
+    u32                 tree;
+    u32                 offset;     /* its items: item[offset .. offset + high - low) */
+    u32                 node[4];    /* the node slot n's items went to; U32_MAX: 0 or 1 item */
+};
+
+/* what the rebuild computed for it; of a sub-bin or a child, only min, max and count */
+struct BVHPerfPartsResult
+{
+    struct BVHPerfBin   sub_bin[BVH_PERF_PARTS_BINS];
+    u32                 sub_items[BVH_PERF_PARTS_BINS];
+    u32                 split[BVH_PERF_PARTS_BINS];
+    u32                 low[4];
+    struct BVHPerfBin   child[4];
+};
+
+struct BVHPerfPartsInput
+{
+    struct arena                mem;            /* the trees */
+    struct arena                tmp;            /* the rebuilds' scratch */
+    struct BVH                  tree[BVH_PERF_PARTS_TREES];
+    u64                         words_before;   /* the trees' words before the recorded rebuild */
+    u64                         words_after;    /* and after it */
+    u32                         copy_is_engine; /* the recorded rebuild left the engine's words */
+    u32                         bin_count;
+    u32                         item_count;
+    struct BVHPerfPartsBin *    bin;
+    struct BVHPerfPartsResult * result;
+    struct BVHPerfRebuildItem * src;            /* every split bin's items as they came in */
+    struct BVHPerfRebuildItem * dst;            /* the replays' output, laid out as src */
+    struct BVHPerfRebuildItem * dst_record;     /* every split bin's items as they left */
+    struct BVHPerfRebuildItem * gather;         /* the items the gather filled, tree by tree */
+    struct BVHPerfRebuildItem * gather_record;
+    u32 *                       stack;          /* the gather row's */
+    u32 *                       reuse;
+    u32                         reuse_count[BVH_PERF_PARTS_TREES];
+
+    /* the row: bins of one size class, as indices into bin[] in the order they were split */
+    u32 *                       class_bin;
+    u32                         class_count;
+    u32                         parts;
+
+    /* the replay's work, where the rebuild keeps its locals */
+    struct BVHPerfBin           sub_bin[BVH_PERF_PARTS_BINS];
+    u32                         sub_items[BVH_PERF_PARTS_BINS];
+    u32                         split[BVH_PERF_PARTS_BINS];
+    u32                         low[4];
+    u32                         high[4];
+    struct BVHPerfBin           child[4];
+    struct BVHPerfBin           pushed[4];
+    u32                         axis;
+    f32                         scale;
+};
+
+/* copy of BVHSplitBins */
+static void BVHPerfSplitBins(u32 split[8], const struct BVHPerfBin *bin)
+{
+    /* rank[b]: bins with leaves before bin b */
+    u32 rank[BVH_PERF_PARTS_BINS];
+    u32 item_count = 0;
+    for (u32 b = 0; b < BVH_PERF_PARTS_BINS; ++b)
+    {
+        rank[b] = item_count;
+        split[b] = U32Min(item_count, 3);
+        item_count += (bin[b].count != 0);
+    }
+
+    if (item_count <= 4)
+    {
+        return;
+    }
+
+    /* item: a bin with leaves; lane 3 of its box is 0 */
+    const f32 lane_3[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    const f32w128 xyz = F32W128LessEqual(F32W128Load(lane_3), F32W128Broadcast(0.0f));
+    f32w128 item_min[BVH_PERF_PARTS_BINS];
+    f32w128 item_max[BVH_PERF_PARTS_BINS];
+    f32 item_leaves[BVH_PERF_PARTS_BINS];
+    for (u32 b = 0, i = 0; b < BVH_PERF_PARTS_BINS; ++b)
+    {
+        item_min[i] = F32W128And(F32W128Load(bin[b].min), xyz);
+        item_max[i] = F32W128And(F32W128Load(bin[b].max), xyz);
+        item_leaves[i] = (f32) bin[b].count;
+        i += (bin[b].count != 0);
+    }
+
+    /* run_cost[i][j]: area x leaves of items i to j - 1 as one segment, of at most run_max items */
+    const u32 run_max = item_count - 3;
+    f32 run_cost[BVH_PERF_PARTS_BINS][BVH_PERF_PARTS_BINS + 1];
+    for (u32 i = 0; i < item_count; ++i)
+    {
+        f32w128 min = F32W128Broadcast(F32_INFINITY);
+        f32w128 max = F32W128Broadcast(-F32_INFINITY);
+        f32 leaves = 0.0f;
+        const u32 j_max = U32Min(i + run_max, item_count);
+        for (u32 j = i + 1; j <= j_max; ++j)
+        {
+            min = F32W128Min(min, item_min[j - 1]);
+            max = F32W128Max(max, item_max[j - 1]);
+            leaves += item_leaves[j - 1];
+
+            f32 size[4];
+            F32W128Store(size, F32W128Sub(max, min));
+            run_cost[i][j] = (size[0]*(size[1] + size[2]) + size[1]*size[2])*leaves;
+        }
+    }
+
+    /* cost_2[j], cut_2[j]: items 0 to j - 1 as two segments at least cost, the second from item cut_2[j] */
+    f32 cost_2[BVH_PERF_PARTS_BINS];
+    u32 cut_2[BVH_PERF_PARTS_BINS];
+    for (u32 j = 2; j < item_count - 1; ++j)
+    {
+        f32 cost_best = F32_INFINITY;
+        u32 cut_best = 1;
+        for (u32 i = 1; i < j; ++i)
+        {
+            const f32 cost = run_cost[0][i] + run_cost[i][j];
+            if (cost < cost_best)
+            {
+                cost_best = cost;
+                cut_best = i;
+            }
+        }
+        cost_2[j] = cost_best;
+        cut_2[j] = cut_best;
+    }
+
+    /* cost_3[j], cut_3[j]: items 0 to j - 1 as three segments at least cost, the third from item cut_3[j] */
+    f32 cost_3[BVH_PERF_PARTS_BINS];
+    u32 cut_3[BVH_PERF_PARTS_BINS];
+    for (u32 j = 3; j < item_count; ++j)
+    {
+        f32 cost_best = F32_INFINITY;
+        u32 cut_best = 2;
+        for (u32 i = 2; i < j; ++i)
+        {
+            const f32 cost = cost_2[i] + run_cost[i][j];
+            if (cost < cost_best)
+            {
+                cost_best = cost;
+                cut_best = i;
+            }
+        }
+        cost_3[j] = cost_best;
+        cut_3[j] = cut_best;
+    }
+
+    f32 cost_best = F32_INFINITY;
+    u32 b3_best = 3;
+    for (u32 b3 = 3; b3 < item_count; ++b3)
+    {
+        const f32 cost = cost_3[b3] + run_cost[b3][item_count];
+        if (cost < cost_best)
+        {
+            cost_best = cost;
+            b3_best = b3;
+        }
+    }
+    const u32 b2_best = cut_3[b3_best];
+    const u32 b1_best = cut_2[b2_best];
+
+    for (u32 b = 0; b < BVH_PERF_PARTS_BINS; ++b)
+    {
+        split[b] = (u32) (rank[b] >= b1_best) + (u32) (rank[b] >= b2_best) + (u32) (rank[b] >= b3_best);
+    }
+}
+
+/* copy of BVHNodeSetItem */
+static void BVHPerfNodeSetItem(struct BVH *bvh, const u32 index, const u32 slot, const struct BVHPerfRebuildItem *item)
+{
+    struct BVHNode *nodes = bvh->node.buf;
+    nodes[index].child[slot] = item->child;
+    if (item->child & BVH_LEAF)
+    {
+        struct BVHLeaf *leaf = bvh->leaf.buf + (item->child & ~BVH_LEAF);
+        leaf->parent = index;
+        leaf->pool_flags = slot << BVH_PARENT_SLOT_SHIFT;
+    }
+    else
+    {
+        struct BVHNode *child = nodes + item->child;
+        child->parent = index;
+        child->flags = (child->flags & BVH_SLOTS_ALLOCATED_MASK) | (slot << BVH_PARENT_SLOT_SHIFT);
+    }
+}
+
+/* copy of BVHNodeSetItems */
+static void BVHPerfNodeSetItems(struct BVH *bvh, const u32 index, const struct BVHPerfRebuildItem *item, const u32 count)
+{
+    struct BVHNode *node = bvh->node.buf + index;
+    for (u32 s = 0; s < 4; ++s)
+    {
+        node->child[s] = U32_MAX;
+        AABBWideClear(&node->box, s);
+    }
+
+    for (u32 s = 0; s < count; ++s)
+    {
+        const struct aabb box = { .min = item[s].min, .max = item[s].max };
+        AABBWideSet(&node->box, s, &box);
+        BVHPerfNodeSetItem(bvh, index, s, item + s);
+    }
+
+    node->flags = (node->flags & BVH_PARENT_SLOT_MASK) | (((u32) 1 << count) - 1);
+}
+
+/* copy of BVHRebuildFromLine; record = 1 also writes every split bin into in */
+static ds_ForceInline void BVHPerfRebuildFromLine(struct BVHPerfPartsInput *in, struct BVH *bvh, struct BVHPerfRebuildItem *buffer[2], struct BVHPerfBin *bin_stack, ds_Array(u32) free, const u32 tree, const u32 root, const u32 line_length, const u32 record)
+{
+    struct BVHNode *nodes = bvh->node.buf;
+
+    const struct aabb box = AABBWideUnion(&nodes[root].box);
+    bin_stack[0] = (struct BVHPerfBin)
+    {
+        .min = { box.min.x, box.min.y, box.min.z, 0.0f },
+        .max = { box.max.x, box.max.y, box.max.z, 0.0f },
+        .low = 0,
+        .high = line_length,
+        .buffer = 0,
+        .count = nodes[root].count,
+        .node = root,
+    };
+
+    u32 bin_sc = 1;
+    if (line_length <= 4)
+    {
+        BVHPerfNodeSetItems(bvh, root, buffer[0], line_length);
+        bin_sc = 0;
+    }
+
+    while (bin_sc--)
+    {
+        const struct BVHPerfBin bin = bin_stack[bin_sc];
+        struct BVHPerfRebuildItem *src = buffer[bin.buffer];
+        struct BVHPerfRebuildItem *dst = buffer[bin.buffer ^ 1];
+
+        struct BVHPerfPartsBin *rec = NULL;
+        struct BVHPerfPartsResult *res = NULL;
+        if (record)
+        {
+            rec = in->bin + in->bin_count;
+            res = in->result + in->bin_count;
+            in->bin_count += 1;
+            rec->bin = bin;
+            rec->tree = tree;
+            rec->offset = in->item_count;
+            in->item_count += bin.high - bin.low;
+            memcpy(in->src + rec->offset, src + bin.low, (bin.high - bin.low)*sizeof(struct BVHPerfRebuildItem));
+            for (u32 n = 0; n < 4; ++n)
+            {
+                rec->node[n] = U32_MAX;
+            }
+        }
+
+        u32 axis = 0;
+        for (u32 a = 1; a < 3; ++a)
+        {
+            if (bin.max[axis] - bin.min[axis] < bin.max[a] - bin.min[a])
+            {
+                axis = a;
+            }
+        }
+
+        f32 scale = 0.0f;
+        if (bin.max[axis] - bin.min[axis] > 0.0f)
+        {
+            scale = (f32) BVH_PERF_PARTS_BINS / (bin.max[axis] - bin.min[axis]);
+        }
+
+        struct BVHPerfBin sub_bin[BVH_PERF_PARTS_BINS];
+        u32 sub_items[BVH_PERF_PARTS_BINS];
+        for (u32 b = 0; b < BVH_PERF_PARTS_BINS; ++b)
+        {
+            F32W128Store(sub_bin[b].min, F32W128Broadcast(F32_INFINITY));
+            F32W128Store(sub_bin[b].max, F32W128Broadcast(-F32_INFINITY));
+            sub_bin[b].count = 0;
+            sub_items[b] = 0;
+        }
+
+        for (u32 i = bin.low; i < bin.high; ++i)
+        {
+            const f32 center = 0.5f*(src[i].min.buf[axis] + src[i].max.buf[axis]);
+            const f32 bf = ((center - bin.min[axis])*scale);
+            const u32 b = U32Min((u32) bf, BVH_PERF_PARTS_BINS - 1);
+            ds_Assert(bf >= 0.0f);
+
+            sub_bin[b].count += src[i].count;
+            sub_items[b] += 1;
+            F32W128Store(sub_bin[b].min, F32W128Min(F32W128Load(sub_bin[b].min), F32W128Load(src[i].min.buf)));
+            F32W128Store(sub_bin[b].max, F32W128Max(F32W128Load(sub_bin[b].max), F32W128Load(src[i].max.buf)));
+            //Note: vector code above read .bin through vector op, so ordering here is important for performance
+            src[i].bin = b;
+        }
+
+        const u32 item_count = bin.high - bin.low;
+        u32 force_split = 0;
+        for (u32 b = 0; b < BVH_PERF_PARTS_BINS; ++b)
+        {
+            force_split |= (sub_items[b] == item_count);
+        }
+
+        if (force_split)
+        {
+            for (u32 b = 0; b < BVH_PERF_PARTS_BINS; ++b)
+            {
+                F32W128Store(sub_bin[b].min, F32W128Broadcast(F32_INFINITY));
+                F32W128Store(sub_bin[b].max, F32W128Broadcast(-F32_INFINITY));
+                sub_bin[b].count = 0;
+                sub_items[b] = 0;
+            }
+
+            u32 at = bin.low;
+            for (u32 b = 0; b < 4; ++b)
+            {
+                const u32 part = item_count/4 + (b < item_count % 4);
+                for (u32 i = at; i < at + part; ++i)
+                {
+                    F32W128Store(sub_bin[b].min, F32W128Min(F32W128Load(sub_bin[b].min), F32W128Load(src[i].min.buf)));
+                    F32W128Store(sub_bin[b].max, F32W128Max(F32W128Load(sub_bin[b].max), F32W128Load(src[i].max.buf)));
+                    sub_bin[b].count += src[i].count;
+                    src[i].bin = b;
+                }
+
+                sub_items[b] = part;
+                at += part;
+            }
+        }
+
+        if (record)
+        {
+            memcpy(res->sub_bin, sub_bin, sizeof(sub_bin));
+            memcpy(res->sub_items, sub_items, sizeof(sub_items));
+        }
+
+        /* i -> { 0, 1, 2, 3 } */
+        u32 split[8];
+        BVHPerfSplitBins(split, sub_bin);
+
+        u32 low[4] = { bin.low, bin.low, bin.low, bin.low };
+        for (u32 b = 0; b < 8; ++b)
+        {
+            low[1] += sub_items[b] & ((u32) 0 - (u32) (split[b] < 1));
+            low[2] += sub_items[b] & ((u32) 0 - (u32) (split[b] < 2));
+            low[3] += sub_items[b] & ((u32) 0 - (u32) (split[b] < 3));
+        }
+        u32 high[4] = { low[1], low[2], low[3], bin.high };
+
+        struct BVHPerfBin child[4];
+        for (u32 n = 0; n < 4; ++n)
+        {
+            F32W128Store(child[n].min, F32W128Broadcast(F32_INFINITY));
+            F32W128Store(child[n].max, F32W128Broadcast(-F32_INFINITY));
+            child[n].count = 0;
+        }
+
+        for (u32 b = 0; b < 8; ++b)
+        {
+            const u32 n = split[b];
+            F32W128Store(child[n].min, F32W128Min(F32W128Load(child[n].min), F32W128Load(sub_bin[b].min)));
+            F32W128Store(child[n].max, F32W128Max(F32W128Load(child[n].max), F32W128Load(sub_bin[b].max)));
+            child[n].count += sub_bin[b].count;
+        }
+
+        if (record)
+        {
+            memcpy(res->split, split, sizeof(split));
+            memcpy(res->low, low, sizeof(low));
+            memcpy(res->child, child, sizeof(child));
+        }
+
+        u32 start[4] = { low[0], low[1], low[2], low[3] };
+        for (u32 i = bin.low; i < bin.high; ++i)
+        {
+            const u32 n = split[src[i].bin];
+            dst[ start[n]++ ] = src[i];
+        }
+
+        if (record)
+        {
+            memcpy(in->dst_record + rec->offset, dst + bin.low, (bin.high - bin.low)*sizeof(struct BVHPerfRebuildItem));
+        }
+
+        struct BVHNode *node = nodes + bin.node;
+        u32 used = 0;
+        for (u32 n = 0; n < 4; ++n)
+        {
+            const u32 part = high[n] - low[n];
+            const struct aabb box =
+            {
+                .min = V3(child[n].min[0], child[n].min[1], child[n].min[2]),
+                .max = V3(child[n].max[0], child[n].max[1], child[n].max[2]),
+            };
+            AABBWideSet(&node->box, n, &box);
+            node->child[n] = U32_MAX;
+
+            if (part == 1)
+            {
+                BVHPerfNodeSetItem(bvh, bin.node, n, dst + low[n]);
+                used |= (u32) 1 << n;
+            }
+            else if (part > 1)
+            {
+                u32 index;
+                if (free.length)
+                {
+                    free.length -= 1;
+                    index = free.buf[free.length];
+                }
+                else
+                {
+                    index = ds_TPoolAdd(bvh->node).index;
+                    if (index == DS_TSLAB_NULL)
+                    {
+                        LogString(T_PHYSICS, S_FATAL, "out-of-memory in the BVH's node slab");
+                        FatalCleanupAndExit();
+                    }
+                }
+
+                if (record)
+                {
+                    rec->node[n] = index;
+                }
+
+                node->child[n] = index;
+                nodes[index].parent = bin.node;
+                nodes[index].count = child[n].count;
+                nodes[index].flags = n << BVH_PARENT_SLOT_SHIFT;
+                used |= (u32) 1 << n;
+
+                if (part > 4)
+                {
+                    child[n].low = low[n];
+                    child[n].high = high[n];
+                    child[n].buffer = bin.buffer ^ 1;
+                    child[n].node = index;
+                    bin_stack[bin_sc] = child[n];
+                    bin_sc += 1;
+                }
+                else
+                {
+                    BVHPerfNodeSetItems(bvh, index, dst + low[n], part);
+                }
+            }
+        }
+        node->flags = (node->flags & BVH_PARENT_SLOT_MASK) | used;
+    }
+
+    while (free.length--)
+    {
+        ds_TPoolRemove(bvh->node, free.buf[free.length]);
+    }
+}
+
+/* copy of BVHSubtreeRebuild; record = 1 also writes every split bin and the gathered items into in */
+static ds_ForceInline void BVHPerfSubtreeRebuild(struct BVHPerfPartsInput *in, struct arena *tmp, struct BVH *bvh, const u32 tree, const u32 subtree, const u32 record)
+{
+    const struct BVHLeaf *leaves = bvh->leaf.buf;
+    struct BVHNode *nodes = bvh->node.buf;
+    const u32 count = nodes[subtree].count;
+    if (count == 0)
+    {
+        return;
+    }
+
+    ArenaPushRecord(tmp);
+    struct BVHPerfRebuildItem *buffer[2];
+    buffer[0] = ArenaPush(tmp, count*sizeof(struct BVHPerfRebuildItem));
+    buffer[1] = ArenaPush(tmp, count*sizeof(struct BVHPerfRebuildItem));
+
+    u32 *stack = ArenaPush(tmp, count*sizeof(u32));
+    u32 *reuse = ArenaPush(tmp, count*sizeof(u32));
+    struct BVHPerfBin *bin_stack = ArenaPush(tmp, (count + 1)*sizeof(struct BVHPerfBin));
+    if (!buffer[0] || !buffer[1] || !stack || !reuse || !bin_stack)
+    {
+        LogString(T_PHYSICS, S_FATAL, "out-of-memory in subtree rebuild, increase arena size!");
+        FatalCleanupAndExit();
+    }
+
+    u32 leaf_count = 0;
+    u32 reuse_count = 0;
+    u32 sc = 0;
+    u32 at = subtree;
+    while (1)
+    {
+        u32 allocated = nodes[at].flags & BVH_SLOTS_ALLOCATED_MASK;
+        while (allocated)
+        {
+            const u32 child = nodes[at].child[Ctz32(allocated)];
+            allocated &= allocated - 1;
+            if (!(child & BVH_LEAF))
+            {
+                stack[sc] = child;
+                sc += 1;
+                reuse[reuse_count] = child;
+                reuse_count += 1;
+                continue;
+            }
+
+            const u32 index = child & ~BVH_LEAF;
+            buffer[0][leaf_count] = (struct BVHPerfRebuildItem)
+            {
+                .min = leaves[index].bbox.min,
+                .child = child,
+                .max = leaves[index].bbox.max,
+                .bin = 0,
+                .count = 1,
+            };
+            leaf_count += 1;
+        }
+
+        if (sc == 0)
+        {
+            break;
+        }
+
+        sc -= 1;
+        at = stack[sc];
+    }
+    ds_Assert(leaf_count == count);
+
+    if (record)
+    {
+        memcpy(in->gather_record + tree*BVH_PERF_PARTS_LEAVES, buffer[0], count*sizeof(struct BVHPerfRebuildItem));
+    }
+
+    const ds_Array(u32) free = { .buf = reuse, .length = reuse_count, .base = U32_MAX };
+    BVHPerfRebuildFromLine(in, bvh, buffer, bin_stack, free, tree, subtree, count, record);
+
+    ArenaPopRecord(tmp);
+}
+
+/* the trees' words: every node's child words, parent, count and flags, in node index order */
+static u64 BVHPerfPartsWords(const struct BVHPerfPartsInput *in)
+{
+    u64 checksum = 0xcbf29ce484222325;
+    for (u32 t = 0; t < BVH_PERF_PARTS_TREES; ++t)
+    {
+        const struct BVH *bvh = in->tree + t;
+        for (u32 i = 0; i < bvh->node.shared.a_count_max; ++i)
+        {
+            const struct BVHNode *node = bvh->node.buf + i;
+            for (u32 s = 0; s < 4; ++s)
+            {
+                checksum = (checksum ^ node->child[s]) * 0x100000001b3;
+            }
+            checksum = (checksum ^ node->parent) * 0x100000001b3;
+            checksum = (checksum ^ node->count) * 0x100000001b3;
+            checksum = (checksum ^ node->flags) * 0x100000001b3;
+        }
+    }
+
+    return checksum;
+}
+
+/* the size class of a bin of count items: 0: 5-8, 1: 9-16, 2: 17-64, 3: 65-512 */
+static u32 BVHPerfPartsClass(const u32 count)
+{
+    return (count > 8) + (count > 16) + (count > 64);
+}
+
+static const u32 bvh_perf_parts_class_bins[4] = { 104, 32, 32, 10 };
+
+static struct BVHPerfPartsInput *BVHPerfPartsAlloc(void)
+{
+    struct BVHPerfPartsInput *in = ds_Alloc(sizeof(struct BVHPerfPartsInput), DS_CACHE_LINE);
+    struct aabb *box = ds_Alloc(DBVH_PERF_COUNT*sizeof(struct aabb), DS_CACHE_LINE);
+    DBVHPerfSceneBoxes(box);
+
+    const u32 n = BVH_PERF_PARTS_LEAVES;
+    const u64 tree_size = BVHAllocMemoryRequirement(n, 2*n, 1) + 8*DS_CACHE_LINE;
+    in->mem = ArenaAlloc(NULL, BVH_PERF_PARTS_TREES*tree_size);
+    in->tmp = ArenaAlloc(NULL, 1024*1024);
+    for (u32 t = 0; t < BVH_PERF_PARTS_TREES; ++t)
+    {
+        in->tree[t] = BVHAlloc(&in->mem, n, 2*n, 1, NOT_GROWABLE);
+        for (u32 i = t*n; i < (t + 1)*n; ++i)
+        {
+            BVHInsert(in->tree + t, i, i, box + i, 1, 0, 0);
+        }
+    }
+    ds_Free(box);
+
+    const u32 item_size = sizeof(struct BVHPerfRebuildItem);
+    in->bin = ds_Alloc(BVH_PERF_PARTS_TREES*n*sizeof(struct BVHPerfPartsBin), DS_CACHE_LINE);
+    in->result = ds_Alloc(BVH_PERF_PARTS_TREES*n*sizeof(struct BVHPerfPartsResult), DS_CACHE_LINE);
+    in->src = ds_Alloc(BVH_PERF_PARTS_ITEMS*item_size, DS_CACHE_LINE);
+    in->dst = ds_Alloc(BVH_PERF_PARTS_ITEMS*item_size, DS_CACHE_LINE);
+    in->dst_record = ds_Alloc(BVH_PERF_PARTS_ITEMS*item_size, DS_CACHE_LINE);
+    in->gather = ds_Alloc(BVH_PERF_PARTS_TREES*n*item_size, DS_CACHE_LINE);
+    in->gather_record = ds_Alloc(BVH_PERF_PARTS_TREES*n*item_size, DS_CACHE_LINE);
+    in->stack = ds_Alloc(n*sizeof(u32), DS_CACHE_LINE);
+    in->reuse = ds_Alloc(BVH_PERF_PARTS_TREES*n*sizeof(u32), DS_CACHE_LINE);
+    in->class_bin = ds_Alloc(BVH_PERF_PARTS_TREES*n*sizeof(u32), DS_CACHE_LINE);
+    in->class_count = 0;
+    in->parts = 0;
+    in->bin_count = 0;
+    in->item_count = 0;
+
+    /* rebuilt until the words repeat those of one or two rounds before; then the engine's next words are known */
+    u64 words[9];
+    words[0] = BVHPerfPartsWords(in);
+    u32 rounds = 0;
+    u32 period = 0;
+    while (rounds < 8 && period == 0)
+    {
+        for (u32 t = 0; t < BVH_PERF_PARTS_TREES; ++t)
+        {
+            BVHSubtreeRebuild(&in->tmp, in->tree + t, BVH_ROOT);
+        }
+        rounds += 1;
+        words[rounds] = BVHPerfPartsWords(in);
+        if (words[rounds] == words[rounds - 1])
+        {
+            period = 1;
+        }
+        else if (rounds >= 2 && words[rounds] == words[rounds - 2])
+        {
+            period = 2;
+        }
+    }
+
+    in->words_before = words[rounds];
+    const u64 engine_after = (period == 2) ? words[rounds - 1] : words[rounds];
+    for (u32 t = 0; t < BVH_PERF_PARTS_TREES; ++t)
+    {
+        BVHPerfSubtreeRebuild(in, &in->tmp, in->tree + t, t, BVH_ROOT, 1);
+    }
+    in->words_after = BVHPerfPartsWords(in);
+    in->copy_is_engine = (period != 0) && (in->words_after == engine_after);
+    ds_Assert(in->item_count <= BVH_PERF_PARTS_ITEMS);
+
+    return in;
+}
+
+/*
+The recorded bin's work up to parts, as BVHRebuildFromLine does it: its items from src to dst at the bin's offset,
+a new child node from the record, a push into the sink.
+*/
+static ds_ForceInline void BVHPerfPartsReplayBin(struct BVHPerfPartsInput *in, const struct BVHPerfPartsBin *record, const u32 parts)
+{
+    const struct BVHPerfBin bin = record->bin;
+    struct BVH *bvh = in->tree + record->tree;
+    struct BVHNode *nodes = bvh->node.buf;
+    struct BVHPerfRebuildItem *src = in->src + record->offset - bin.low;
+    struct BVHPerfRebuildItem *dst = in->dst + record->offset - bin.low;
+
+    u32 axis = 0;
+    for (u32 a = 1; a < 3; ++a)
+    {
+        if (bin.max[axis] - bin.min[axis] < bin.max[a] - bin.min[a])
+        {
+            axis = a;
+        }
+    }
+
+    f32 scale = 0.0f;
+    if (bin.max[axis] - bin.min[axis] > 0.0f)
+    {
+        scale = (f32) BVH_PERF_PARTS_BINS / (bin.max[axis] - bin.min[axis]);
+    }
+
+    struct BVHPerfBin *sub_bin = in->sub_bin;
+    u32 *sub_items = in->sub_items;
+    for (u32 b = 0; b < BVH_PERF_PARTS_BINS; ++b)
+    {
+        F32W128Store(sub_bin[b].min, F32W128Broadcast(F32_INFINITY));
+        F32W128Store(sub_bin[b].max, F32W128Broadcast(-F32_INFINITY));
+        sub_bin[b].count = 0;
+        sub_items[b] = 0;
+    }
+
+    if (parts < BVH_PERF_PART_BINNING)
+    {
+        in->axis = axis;
+        in->scale = scale;
+        return;
+    }
+
+    for (u32 i = bin.low; i < bin.high; ++i)
+    {
+        const f32 center = 0.5f*(src[i].min.buf[axis] + src[i].max.buf[axis]);
+        const f32 bf = ((center - bin.min[axis])*scale);
+        const u32 b = U32Min((u32) bf, BVH_PERF_PARTS_BINS - 1);
+        ds_Assert(bf >= 0.0f);
+
+        sub_bin[b].count += src[i].count;
+        sub_items[b] += 1;
+        F32W128Store(sub_bin[b].min, F32W128Min(F32W128Load(sub_bin[b].min), F32W128Load(src[i].min.buf)));
+        F32W128Store(sub_bin[b].max, F32W128Max(F32W128Load(sub_bin[b].max), F32W128Load(src[i].max.buf)));
+        src[i].bin = b;
+    }
+
+    const u32 item_count = bin.high - bin.low;
+    u32 force_split = 0;
+    for (u32 b = 0; b < BVH_PERF_PARTS_BINS; ++b)
+    {
+        force_split |= (sub_items[b] == item_count);
+    }
+
+    if (force_split)
+    {
+        for (u32 b = 0; b < BVH_PERF_PARTS_BINS; ++b)
+        {
+            F32W128Store(sub_bin[b].min, F32W128Broadcast(F32_INFINITY));
+            F32W128Store(sub_bin[b].max, F32W128Broadcast(-F32_INFINITY));
+            sub_bin[b].count = 0;
+            sub_items[b] = 0;
+        }
+
+        u32 at = bin.low;
+        for (u32 b = 0; b < 4; ++b)
+        {
+            const u32 part = item_count/4 + (b < item_count % 4);
+            for (u32 i = at; i < at + part; ++i)
+            {
+                F32W128Store(sub_bin[b].min, F32W128Min(F32W128Load(sub_bin[b].min), F32W128Load(src[i].min.buf)));
+                F32W128Store(sub_bin[b].max, F32W128Max(F32W128Load(sub_bin[b].max), F32W128Load(src[i].max.buf)));
+                sub_bin[b].count += src[i].count;
+                src[i].bin = b;
+            }
+
+            sub_items[b] = part;
+            at += part;
+        }
+    }
+
+    if (parts < BVH_PERF_PART_SPLIT)
+    {
+        return;
+    }
+
+    u32 *split = in->split;
+    BVHPerfSplitBins(split, sub_bin);
+
+    if (parts < BVH_PERF_PART_CHILDREN)
+    {
+        return;
+    }
+
+    u32 *low = in->low;
+    u32 *high = in->high;
+    low[0] = bin.low;
+    low[1] = bin.low;
+    low[2] = bin.low;
+    low[3] = bin.low;
+    for (u32 b = 0; b < 8; ++b)
+    {
+        low[1] += sub_items[b] & ((u32) 0 - (u32) (split[b] < 1));
+        low[2] += sub_items[b] & ((u32) 0 - (u32) (split[b] < 2));
+        low[3] += sub_items[b] & ((u32) 0 - (u32) (split[b] < 3));
+    }
+    high[0] = low[1];
+    high[1] = low[2];
+    high[2] = low[3];
+    high[3] = bin.high;
+
+    struct BVHPerfBin *child = in->child;
+    for (u32 n = 0; n < 4; ++n)
+    {
+        F32W128Store(child[n].min, F32W128Broadcast(F32_INFINITY));
+        F32W128Store(child[n].max, F32W128Broadcast(-F32_INFINITY));
+        child[n].count = 0;
+    }
+
+    for (u32 b = 0; b < 8; ++b)
+    {
+        const u32 n = split[b];
+        F32W128Store(child[n].min, F32W128Min(F32W128Load(child[n].min), F32W128Load(sub_bin[b].min)));
+        F32W128Store(child[n].max, F32W128Max(F32W128Load(child[n].max), F32W128Load(sub_bin[b].max)));
+        child[n].count += sub_bin[b].count;
+    }
+
+    if (parts < BVH_PERF_PART_PARTITION)
+    {
+        return;
+    }
+
+    u32 start[4] = { low[0], low[1], low[2], low[3] };
+    for (u32 i = bin.low; i < bin.high; ++i)
+    {
+        const u32 n = split[src[i].bin];
+        dst[ start[n]++ ] = src[i];
+    }
+
+    if (parts < BVH_PERF_PART_SLOTS)
+    {
+        return;
+    }
+
+    struct BVHNode *node = nodes + bin.node;
+    u32 used = 0;
+    for (u32 n = 0; n < 4; ++n)
+    {
+        const u32 part = high[n] - low[n];
+        const struct aabb box =
+        {
+            .min = V3(child[n].min[0], child[n].min[1], child[n].min[2]),
+            .max = V3(child[n].max[0], child[n].max[1], child[n].max[2]),
+        };
+        AABBWideSet(&node->box, n, &box);
+        node->child[n] = U32_MAX;
+
+        if (part == 1)
+        {
+            BVHPerfNodeSetItem(bvh, bin.node, n, dst + low[n]);
+            used |= (u32) 1 << n;
+        }
+        else if (part > 1)
+        {
+            const u32 index = record->node[n];
+            node->child[n] = index;
+            nodes[index].parent = bin.node;
+            nodes[index].count = child[n].count;
+            nodes[index].flags = n << BVH_PARENT_SLOT_SHIFT;
+            used |= (u32) 1 << n;
+
+            if (part > 4)
+            {
+                child[n].low = low[n];
+                child[n].high = high[n];
+                child[n].buffer = bin.buffer ^ 1;
+                child[n].node = index;
+                in->pushed[n] = child[n];
+            }
+            else if (parts >= BVH_PERF_PART_SMALL)
+            {
+                BVHPerfNodeSetItems(bvh, index, dst + low[n], part);
+            }
+        }
+    }
+    node->flags = (node->flags & BVH_PARENT_SLOT_MASK) | used;
+}
+
+static ds_ForceInline void BVHPerfPartsReplay(struct BVHPerfPartsInput *in, const u32 parts)
+{
+    for (u32 k = 0; k < in->class_count; ++k)
+    {
+        BVHPerfPartsReplayBin(in, in->bin + in->class_bin[k], parts);
+    }
+}
+
+static void BVHPerfPartsRun(void *args)
+{
+    struct BVHPerfPartsInput *in = args;
+    switch (in->parts)
+    {
+        case BVH_PERF_PART_SETUP:       { BVHPerfPartsReplay(in, BVH_PERF_PART_SETUP); } break;
+        case BVH_PERF_PART_BINNING:     { BVHPerfPartsReplay(in, BVH_PERF_PART_BINNING); } break;
+        case BVH_PERF_PART_SPLIT:       { BVHPerfPartsReplay(in, BVH_PERF_PART_SPLIT); } break;
+        case BVH_PERF_PART_CHILDREN:    { BVHPerfPartsReplay(in, BVH_PERF_PART_CHILDREN); } break;
+        case BVH_PERF_PART_PARTITION:   { BVHPerfPartsReplay(in, BVH_PERF_PART_PARTITION); } break;
+        case BVH_PERF_PART_SLOTS:       { BVHPerfPartsReplay(in, BVH_PERF_PART_SLOTS); } break;
+        case BVH_PERF_PART_SMALL:       { BVHPerfPartsReplay(in, BVH_PERF_PART_SMALL); } break;
+    }
+}
+
+/* the gather of the copy of BVHSubtreeRebuild, on both trees, into in->gather */
+static void BVHPerfPartsGatherRun(void *args)
+{
+    struct BVHPerfPartsInput *in = args;
+    for (u32 t = 0; t < BVH_PERF_PARTS_TREES; ++t)
+    {
+        const struct BVHLeaf *leaves = in->tree[t].leaf.buf;
+        const struct BVHNode *nodes = in->tree[t].node.buf;
+        struct BVHPerfRebuildItem *item = in->gather + t*BVH_PERF_PARTS_LEAVES;
+        u32 *stack = in->stack;
+        u32 *reuse = in->reuse + t*BVH_PERF_PARTS_LEAVES;
+
+        u32 leaf_count = 0;
+        u32 reuse_count = 0;
+        u32 sc = 0;
+        u32 at = BVH_ROOT;
+        while (1)
+        {
+            u32 allocated = nodes[at].flags & BVH_SLOTS_ALLOCATED_MASK;
+            while (allocated)
+            {
+                const u32 child = nodes[at].child[Ctz32(allocated)];
+                allocated &= allocated - 1;
+                if (!(child & BVH_LEAF))
+                {
+                    stack[sc] = child;
+                    sc += 1;
+                    reuse[reuse_count] = child;
+                    reuse_count += 1;
+                    continue;
+                }
+
+                const u32 index = child & ~BVH_LEAF;
+                item[leaf_count] = (struct BVHPerfRebuildItem)
+                {
+                    .min = leaves[index].bbox.min,
+                    .child = child,
+                    .max = leaves[index].bbox.max,
+                    .bin = 0,
+                    .count = 1,
+                };
+                leaf_count += 1;
+            }
+
+            if (sc == 0)
+            {
+                break;
+            }
+
+            sc -= 1;
+            at = stack[sc];
+        }
+        in->reuse_count[t] = reuse_count;
+    }
+}
+
+static void BVHPerfPartsCopyRun(void *args)
+{
+    struct BVHPerfPartsInput *in = args;
+    for (u32 t = 0; t < BVH_PERF_PARTS_TREES; ++t)
+    {
+        BVHPerfSubtreeRebuild(in, &in->tmp, in->tree + t, t, BVH_ROOT, 0);
+    }
+}
+
+static void BVHPerfPartsEngineRun(void *args)
+{
+    struct BVHPerfPartsInput *in = args;
+    for (u32 t = 0; t < BVH_PERF_PARTS_TREES; ++t)
+    {
+        BVHSubtreeRebuild(&in->tmp, in->tree + t, BVH_ROOT);
+    }
+}
+
+static u32 BVHPerfBinEqual(const struct BVHPerfBin *a, const struct BVHPerfBin *b)
+{
+    u32 equal = (a->count == b->count);
+    for (u32 c = 0; c < 3; ++c)
+    {
+        equal = equal && a->min[c] == b->min[c] && a->max[c] == b->max[c];
+    }
+
+    return equal;
+}
+
+static u32 BVHPerfItemEqual(const struct BVHPerfRebuildItem *a, const struct BVHPerfRebuildItem *b)
+{
+    u32 equal = (a->child == b->child && a->bin == b->bin && a->count == b->count);
+    for (u32 c = 0; c < 3; ++c)
+    {
+        equal = equal && a->min.buf[c] == b->min.buf[c] && a->max.buf[c] == b->max.buf[c];
+    }
+
+    return equal;
+}
+
+/*
+Every recorded bin replayed whole, in the order the rebuild split them, each checked against what the rebuild
+computed; then the trees must hold the recorded words. Returns 1 if everything matches.
+*/
+static u32 BVHPerfPartsCheck(struct BVHPerfPartsInput *in)
+{
+    u32 ok = in->copy_is_engine;
+    for (u32 k = 0; k < in->bin_count; ++k)
+    {
+        const struct BVHPerfPartsBin *record = in->bin + k;
+        const struct BVHPerfPartsResult *result = in->result + k;
+        BVHPerfPartsReplayBin(in, record, BVH_PERF_PART_SMALL);
+        for (u32 b = 0; b < BVH_PERF_PARTS_BINS; ++b)
+        {
+            ok = ok && BVHPerfBinEqual(in->sub_bin + b, result->sub_bin + b);
+            ok = ok && in->sub_items[b] == result->sub_items[b] && in->split[b] == result->split[b];
+        }
+
+        for (u32 n = 0; n < 4; ++n)
+        {
+            ok = ok && in->low[n] == result->low[n] && BVHPerfBinEqual(in->child + n, result->child + n);
+        }
+
+        for (u32 i = 0; i < record->bin.high - record->bin.low; ++i)
+        {
+            ok = ok && BVHPerfItemEqual(in->dst + record->offset + i, in->dst_record + record->offset + i);
+        }
+    }
+
+    ok = ok && BVHPerfPartsWords(in) == in->words_after;
+
+    BVHPerfPartsGatherRun(in);
+    for (u32 i = 0; i < BVH_PERF_PARTS_TREES*BVH_PERF_PARTS_LEAVES; ++i)
+    {
+        ok = ok && BVHPerfItemEqual(in->gather + i, in->gather_record + i);
+    }
+
+    return ok;
+}
+
+static void *BVHPerfPartsInit(const u32 size_class, const u32 parts)
+{
+    struct BVHPerfPartsInput *in = BVHPerfPartsAlloc();
+    in->parts = parts;
+    for (u32 k = 0; k < in->bin_count; ++k)
+    {
+        if (BVHPerfPartsClass(in->bin[k].bin.high - in->bin[k].bin.low) == size_class)
+        {
+            in->class_bin[in->class_count] = k;
+            in->class_count += 1;
+        }
+    }
+
+    return in;
+}
+
+static void *BVHPerfPartsInitWhole(void)     { return BVHPerfPartsInit(0, 0); }
+static void *BVHPerfPartsInit0Setup(void)    { return BVHPerfPartsInit(0, BVH_PERF_PART_SETUP); }
+static void *BVHPerfPartsInit0Binning(void)  { return BVHPerfPartsInit(0, BVH_PERF_PART_BINNING); }
+static void *BVHPerfPartsInit0Split(void)    { return BVHPerfPartsInit(0, BVH_PERF_PART_SPLIT); }
+static void *BVHPerfPartsInit0Children(void) { return BVHPerfPartsInit(0, BVH_PERF_PART_CHILDREN); }
+static void *BVHPerfPartsInit0Partition(void){ return BVHPerfPartsInit(0, BVH_PERF_PART_PARTITION); }
+static void *BVHPerfPartsInit0Slots(void)    { return BVHPerfPartsInit(0, BVH_PERF_PART_SLOTS); }
+static void *BVHPerfPartsInit0Small(void)    { return BVHPerfPartsInit(0, BVH_PERF_PART_SMALL); }
+static void *BVHPerfPartsInit1Setup(void)    { return BVHPerfPartsInit(1, BVH_PERF_PART_SETUP); }
+static void *BVHPerfPartsInit1Binning(void)  { return BVHPerfPartsInit(1, BVH_PERF_PART_BINNING); }
+static void *BVHPerfPartsInit1Split(void)    { return BVHPerfPartsInit(1, BVH_PERF_PART_SPLIT); }
+static void *BVHPerfPartsInit1Children(void) { return BVHPerfPartsInit(1, BVH_PERF_PART_CHILDREN); }
+static void *BVHPerfPartsInit1Partition(void){ return BVHPerfPartsInit(1, BVH_PERF_PART_PARTITION); }
+static void *BVHPerfPartsInit1Slots(void)    { return BVHPerfPartsInit(1, BVH_PERF_PART_SLOTS); }
+static void *BVHPerfPartsInit1Small(void)    { return BVHPerfPartsInit(1, BVH_PERF_PART_SMALL); }
+static void *BVHPerfPartsInit2Setup(void)    { return BVHPerfPartsInit(2, BVH_PERF_PART_SETUP); }
+static void *BVHPerfPartsInit2Binning(void)  { return BVHPerfPartsInit(2, BVH_PERF_PART_BINNING); }
+static void *BVHPerfPartsInit2Split(void)    { return BVHPerfPartsInit(2, BVH_PERF_PART_SPLIT); }
+static void *BVHPerfPartsInit2Children(void) { return BVHPerfPartsInit(2, BVH_PERF_PART_CHILDREN); }
+static void *BVHPerfPartsInit2Partition(void){ return BVHPerfPartsInit(2, BVH_PERF_PART_PARTITION); }
+static void *BVHPerfPartsInit2Slots(void)    { return BVHPerfPartsInit(2, BVH_PERF_PART_SLOTS); }
+static void *BVHPerfPartsInit2Small(void)    { return BVHPerfPartsInit(2, BVH_PERF_PART_SMALL); }
+static void *BVHPerfPartsInit3Setup(void)    { return BVHPerfPartsInit(3, BVH_PERF_PART_SETUP); }
+static void *BVHPerfPartsInit3Binning(void)  { return BVHPerfPartsInit(3, BVH_PERF_PART_BINNING); }
+static void *BVHPerfPartsInit3Split(void)    { return BVHPerfPartsInit(3, BVH_PERF_PART_SPLIT); }
+static void *BVHPerfPartsInit3Children(void) { return BVHPerfPartsInit(3, BVH_PERF_PART_CHILDREN); }
+static void *BVHPerfPartsInit3Partition(void){ return BVHPerfPartsInit(3, BVH_PERF_PART_PARTITION); }
+static void *BVHPerfPartsInit3Slots(void)    { return BVHPerfPartsInit(3, BVH_PERF_PART_SLOTS); }
+static void *BVHPerfPartsInit3Small(void)    { return BVHPerfPartsInit(3, BVH_PERF_PART_SMALL); }
+
+static void BVHPerfPartsDealloc(struct BVHPerfPartsInput *in)
+{
+    ds_Free(in->class_bin);
+    ds_Free(in->reuse);
+    ds_Free(in->stack);
+    ds_Free(in->gather_record);
+    ds_Free(in->gather);
+    ds_Free(in->dst_record);
+    ds_Free(in->dst);
+    ds_Free(in->src);
+    ds_Free(in->result);
+    ds_Free(in->bin);
+    ArenaFree(&in->tmp);
+    ArenaFree(&in->mem);
+    ds_Free(in);
+}
+
+static void BVHPerfPartsFree(void *args)
+{
+    struct BVHPerfPartsInput *in = args;
+    u32 binned = 0;
+    for (u32 k = 0; k < in->class_count; ++k)
+    {
+        binned += in->bin[in->class_bin[k]].bin.high - in->bin[in->class_bin[k]].bin.low;
+    }
+
+    const u32 ok = BVHPerfPartsCheck(in);
+    fprintf(stdout, "\t\t%u bins split (%u items), the row's class: %u bins, %u items; record and replays match: %s\n",
+        in->bin_count, in->item_count, in->class_count, binned, ok ? "yes" : "NO");
+    BVHPerfPartsDealloc(in);
+}
+
+/*
+The rebuild's parts inputs: the recording copy rebuilt the trees as the engine does, every replay matches the
+record, partial replays of every class and the gather leave the record intact, the copy and the engine rebuild
+the trees alike, and the size classes hold the bins the rows assume.
+*/
+struct test_Output BVHPerfPartsTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    struct BVHPerfPartsInput *in = BVHPerfPartsAlloc();
+    TEST_TRUE(in->copy_is_engine);
+    TEST_TRUE(BVHPerfPartsCheck(in));
+
+    u32 class_bins[4] = { 0 };
+    for (u32 k = 0; k < in->bin_count; ++k)
+    {
+        class_bins[BVHPerfPartsClass(in->bin[k].bin.high - in->bin[k].bin.low)] += 1;
+    }
+
+    for (u32 c = 0; c < 4; ++c)
+    {
+        TEST_EQUAL(bvh_perf_parts_class_bins[c], class_bins[c]);
+        in->class_count = 0;
+        for (u32 k = 0; k < in->bin_count; ++k)
+        {
+            if (BVHPerfPartsClass(in->bin[k].bin.high - in->bin[k].bin.low) == c)
+            {
+                in->class_bin[in->class_count] = k;
+                in->class_count += 1;
+            }
+        }
+
+        for (u32 parts = BVH_PERF_PART_SETUP; parts <= BVH_PERF_PART_SMALL; ++parts)
+        {
+            in->parts = parts;
+            BVHPerfPartsRun(in);
+            BVHPerfPartsRun(in);
+        }
+    }
+    TEST_TRUE(BVHPerfPartsCheck(in));
+
+    /* the copy, then the engine: two rounds of the cycle, back to the recorded words */
+    BVHPerfPartsCopyRun(in);
+    BVHPerfPartsEngineRun(in);
+    for (u32 t = 0; t < BVH_PERF_PARTS_TREES; ++t)
+    {
+        BVHValidate(in->tree + t);
+    }
+    TEST_EQUAL(in->words_after, BVHPerfPartsWords(in));
+    TEST_TRUE(BVHPerfPartsCheck(in));
+
+    BVHPerfPartsDealloc(in);
 
     return output;
 }
@@ -4754,6 +6266,51 @@ struct test_PerformanceSerial bvh_serial_test[] =
     { .id = "DBVH rebuild round, after the inserts in scene order", .size = DBVH_PERF_COUNT, .test = &DBVHPerfRebuildRun, .test_init = &DBVHPerfQueryInitScene, .test_reset = &DBVHPerfRebuildResetInserted, .test_free = &DBVHPerfRebuildFree },
     { .id = "DBVH rebuild round, after the inserts shuffled", .size = DBVH_PERF_COUNT, .test = &DBVHPerfRebuildRun, .test_init = &DBVHPerfQueryInitShuffled, .test_reset = &DBVHPerfRebuildResetInserted, .test_free = &DBVHPerfRebuildFree },
     { .id = "DBVH rebuild round, steady", .size = DBVH_PERF_COUNT, .test = &DBVHPerfRebuildRun, .test_init = &DBVHPerfQueryInitShuffled, .test_reset = &DBVHPerfRebuildResetMoved, .test_free = &DBVHPerfRebuildFree },
+    { .id = "BVH subtree rebuild, trees of 5 leaves", .size = 4095, .test = &BVHPerfSizesRun, .test_init = &BVHPerfSizesInit5, .test_free = &BVHPerfSizesFree },
+    { .id = "BVH subtree rebuild, trees of 6 leaves", .size = 4092, .test = &BVHPerfSizesRun, .test_init = &BVHPerfSizesInit6, .test_free = &BVHPerfSizesFree },
+    { .id = "BVH subtree rebuild, trees of 8 leaves", .size = 4096, .test = &BVHPerfSizesRun, .test_init = &BVHPerfSizesInit8, .test_free = &BVHPerfSizesFree },
+    { .id = "BVH subtree rebuild, trees of 12 leaves", .size = 4092, .test = &BVHPerfSizesRun, .test_init = &BVHPerfSizesInit12, .test_free = &BVHPerfSizesFree },
+    { .id = "BVH subtree rebuild, trees of 16 leaves", .size = 4096, .test = &BVHPerfSizesRun, .test_init = &BVHPerfSizesInit16, .test_free = &BVHPerfSizesFree },
+    { .id = "BVH subtree rebuild, trees of 24 leaves", .size = 4080, .test = &BVHPerfSizesRun, .test_init = &BVHPerfSizesInit24, .test_free = &BVHPerfSizesFree },
+    { .id = "BVH subtree rebuild, trees of 32 leaves", .size = 4096, .test = &BVHPerfSizesRun, .test_init = &BVHPerfSizesInit32, .test_free = &BVHPerfSizesFree },
+    { .id = "BVH subtree rebuild, trees of 48 leaves", .size = 4080, .test = &BVHPerfSizesRun, .test_init = &BVHPerfSizesInit48, .test_free = &BVHPerfSizesFree },
+    { .id = "BVH subtree rebuild, trees of 64 leaves", .size = 4096, .test = &BVHPerfSizesRun, .test_init = &BVHPerfSizesInit64, .test_free = &BVHPerfSizesFree },
+    { .id = "BVH subtree rebuild, trees of 128 leaves", .size = 4096, .test = &BVHPerfSizesRun, .test_init = &BVHPerfSizesInit128, .test_free = &BVHPerfSizesFree },
+    { .id = "BVH subtree rebuild, trees of 256 leaves", .size = 4096, .test = &BVHPerfSizesRun, .test_init = &BVHPerfSizesInit256, .test_free = &BVHPerfSizesFree },
+    { .id = "BVH subtree rebuild, trees of 512 leaves", .size = 4096, .test = &BVHPerfSizesRun, .test_init = &BVHPerfSizesInit512, .test_free = &BVHPerfSizesFree },
+    { .id = "BVH subtree rebuild, trees of 1024 leaves", .size = 4096, .test = &BVHPerfSizesRun, .test_init = &BVHPerfSizesInit1024, .test_free = &BVHPerfSizesFree },
+    { .id = "BVH subtree rebuild, trees of 4096 leaves", .size = 4096, .test = &BVHPerfSizesRun, .test_init = &BVHPerfSizesInit4096, .test_free = &BVHPerfSizesFree },
+    { .id = "rebuild parts, engine, 2 trees of 512 leaves", .size = 1024, .test = &BVHPerfPartsEngineRun, .test_init = &BVHPerfPartsInitWhole, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, copy, 2 trees of 512 leaves", .size = 1024, .test = &BVHPerfPartsCopyRun, .test_init = &BVHPerfPartsInitWhole, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, gather, 2 trees of 512 leaves", .size = 1024, .test = &BVHPerfPartsGatherRun, .test_init = &BVHPerfPartsInitWhole, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 5-8 leaves, set-up", .size = 104, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit0Setup, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 5-8 leaves, + binning", .size = 104, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit0Binning, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 5-8 leaves, + split", .size = 104, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit0Split, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 5-8 leaves, + child boxes", .size = 104, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit0Children, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 5-8 leaves, + partition", .size = 104, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit0Partition, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 5-8 leaves, + slots", .size = 104, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit0Slots, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 5-8 leaves, + small nodes", .size = 104, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit0Small, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 9-16 leaves, set-up", .size = 32, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit1Setup, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 9-16 leaves, + binning", .size = 32, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit1Binning, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 9-16 leaves, + split", .size = 32, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit1Split, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 9-16 leaves, + child boxes", .size = 32, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit1Children, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 9-16 leaves, + partition", .size = 32, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit1Partition, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 9-16 leaves, + slots", .size = 32, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit1Slots, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 9-16 leaves, + small nodes", .size = 32, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit1Small, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 17-64 leaves, set-up", .size = 32, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit2Setup, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 17-64 leaves, + binning", .size = 32, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit2Binning, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 17-64 leaves, + split", .size = 32, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit2Split, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 17-64 leaves, + child boxes", .size = 32, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit2Children, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 17-64 leaves, + partition", .size = 32, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit2Partition, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 17-64 leaves, + slots", .size = 32, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit2Slots, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 17-64 leaves, + small nodes", .size = 32, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit2Small, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 65-512 leaves, set-up", .size = 10, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit3Setup, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 65-512 leaves, + binning", .size = 10, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit3Binning, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 65-512 leaves, + split", .size = 10, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit3Split, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 65-512 leaves, + child boxes", .size = 10, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit3Children, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 65-512 leaves, + partition", .size = 10, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit3Partition, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 65-512 leaves, + slots", .size = 10, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit3Slots, .test_free = &BVHPerfPartsFree },
+    { .id = "rebuild parts, 65-512 leaves, + small nodes", .size = 10, .test = &BVHPerfPartsRun, .test_init = &BVHPerfPartsInit3Small, .test_free = &BVHPerfPartsFree },
     {
         .id = "AabbRayCastInterval, 256 boxes, one ray",
         .size = 256,

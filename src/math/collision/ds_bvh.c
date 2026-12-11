@@ -847,11 +847,11 @@ static void BVHRebuildFromLine(struct BVH *bvh, struct BVHRebuildItem *buffer[2]
         }
 
         /* i -> { 0, 1, 2, 3 } */
-        u32 split[8];
+        u32 split[BVH_REBUILD_BINS];
         BVHSplitBins(split, sub_bin);
 
         u32 low[4] = { bin.low, bin.low, bin.low, bin.low };
-        for (u32 b = 0; b < 8; ++b)
+        for (u32 b = 0; b < BVH_REBUILD_BINS; ++b)
         {
             low[1] += sub_items[b] & ((u32) 0 - (u32) (split[b] < 1));
             low[2] += sub_items[b] & ((u32) 0 - (u32) (split[b] < 2));
@@ -867,7 +867,7 @@ static void BVHRebuildFromLine(struct BVH *bvh, struct BVHRebuildItem *buffer[2]
             child[n].count = 0;
         }
 
-        for (u32 b = 0; b < 8; ++b)
+        for (u32 b = 0; b < BVH_REBUILD_BINS; ++b)
         {
             const u32 n = split[b];
             F32W128Store(child[n].min, F32W128Min(F32W128Load(child[n].min), F32W128Load(sub_bin[b].min)));
@@ -910,12 +910,7 @@ static void BVHRebuildFromLine(struct BVH *bvh, struct BVHRebuildItem *buffer[2]
                 }
                 else
                 {
-                    index = ds_TPoolAdd(bvh->node).index;
-                    if (index == DS_TSLAB_NULL)
-                    {
-                        LogString(T_PHYSICS, S_FATAL, "out-of-memory in the BVH's node slab");
-                        FatalCleanupAndExit();
-                    }
+                    index = BVHNodeAdd(bvh);
                 }
 
                 node->child[n] = index;

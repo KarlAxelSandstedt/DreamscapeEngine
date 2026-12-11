@@ -56,10 +56,17 @@ Output, one record a line, fields separated by '|' (the keys are in WorldSample 
     K   a tick's stages: tsc ticks (each tick's minimum over the repetitions); runs of at most 64 ticks only
     C   a size class: its queries' visits summed over the samples
     R   a repetition's checksum over everything sampled: every repetition must print the same
+    B   the split bins of the ticks' rebuilds (the word count, below): units, then the top
 
 Performance builds: BVHWorldsRun runs the runs of world_run[] that bvh_worlds.txt in the working directory
 selects (words, each the beginning of a run's id). Correctness: BVHWorldsSmokeTest runs every world small, with
 BVHValidate after every tick; BVHWorldsLimitsTest runs a few of them under limits at the ends of their ranges.
+
+With the word count in bvh_worlds.txt, every selected run runs once, without samples:
+after each rebuild of a tick, the nodes it made are binned again as the builder bins
+them, and each split bin is checked against its node's slots (B records,
+agent_notes/bvh_rebuild_perf_reference.txt). BVHWorldsBinCountTest runs the smoke
+worlds so.
 */
 
 #define WORLD_SPECULATIVE       0.02f       /* the solver's speculative distance at its default */
@@ -155,6 +162,28 @@ struct WorldTreeStats
     u32 entries;        /* the top rebuild's line */
 };
 
+/* split bins (nodes of over 4 items) of the ticks' rebuilds: [0] units, [1] top */
+struct WorldBinCount
+{
+    u64 rebuilds[2];
+    u64 items[2];           /* the units' leaves, the top's line entries */
+    u64 bins[2][4];         /* split bins of 5-8, 9-16, 17-64, 65+ items */
+    u64 binned[2][4];       /* their items */
+    u64 groups[2][2][9];    /* bins of 5-8, 9-16 items by occupied sub-bins */
+    u64 mismatches[2];      /* bins whose node's slots the binning does not explain */
+};
+
+/* the top rebuild's line: each leaf's and node's entry, U32_MAX if off the line */
+struct WorldLine
+{
+    u32 *           leaf;
+    u32 *           node;
+    struct aabb *   box;
+    u32             leaf_length;
+    u32             node_length;
+    u32             count;
+};
+
 struct WorldQuerySet
 {
     u32 count;
@@ -210,6 +239,7 @@ struct World
     struct BVH         reference;
     struct BVHWalk     walk;
     struct arena            mem;
+    struct WorldBinCount *  bin_count;      /* not NULL: rebuilds counted */
 
     u64                     items[WORLD_TIMER_COUNT];
     u64                     checksum;
@@ -530,6 +560,265 @@ static void WorldBuild(struct World *w, const u32 tick)
     WorldMarkRebuilt(w, BVH_ROOT, tick);
 }
 
+/* 1 if child is an item of the rebuild, box its box; line NULL: items are leaves */
+static u32 WorldBinItem(struct aabb *box, const struct World *w, const struct WorldLine *line, const u32 child)
+{
+    if (!line)
+    {
+        if (child & BVH_LEAF)
+        {
+            *box = w->tree.leaf.buf[child & ~BVH_LEAF].bbox;
+            return 1;
+        }
+
+        return 0;
+    }
+
+    u32 entry = U32_MAX;
+    if ((child & BVH_LEAF) && (child & ~BVH_LEAF) < line->leaf_length)
+    {
+        entry = line->leaf[child & ~BVH_LEAF];
+    }
+    else if (!(child & BVH_LEAF) && child < line->node_length)
+    {
+        entry = line->node[child];
+    }
+
+    if (entry == U32_MAX)
+    {
+        return 0;
+    }
+
+    *box = line->box[entry];
+    return 1;
+}
+
+/* the line BVHTopRebuild takes (count 0: none) and the root's box before it */
+static void WorldLineGet(struct WorldLine *line, struct aabb *root_box, struct World *w)
+{
+    const struct BVHNode *nodes = w->tree.node.buf;
+    const u32 limit = U32Max(w->top_limit, 4);
+    *line = (struct WorldLine) { 0 };
+    if (nodes[BVH_ROOT].count <= limit)
+    {
+        return;
+    }
+
+    line->leaf_length = w->tree.leaf.count_max;
+    line->node_length = w->tree.node.shared.a_count_max;
+    line->leaf = ds_Alloc(line->leaf_length*sizeof(u32), DS_CACHE_LINE);
+    line->node = ds_Alloc(line->node_length*sizeof(u32), DS_CACHE_LINE);
+    line->box = ds_Alloc(line->leaf_length*sizeof(struct aabb), DS_CACHE_LINE);
+    memset(line->leaf, 0xff, line->leaf_length*sizeof(u32));
+    memset(line->node, 0xff, line->node_length*sizeof(u32));
+    *root_box = AABBWideUnion(&nodes[BVH_ROOT].box);
+
+    u32 sc = 0;
+    w->stack[sc] = BVH_ROOT;
+    sc += 1;
+    while (sc)
+    {
+        sc -= 1;
+        const struct BVHNode *at = nodes + w->stack[sc];
+        for (u32 slot = 0; slot < 4; ++slot)
+        {
+            const u32 child = at->child[slot];
+            if (child == U32_MAX)
+            {
+                continue;
+            }
+
+            u32 count = 1;
+            if (!(child & BVH_LEAF))
+            {
+                count = nodes[child].count;
+            }
+
+            if (count > limit)
+            {
+                w->stack[sc] = child;
+                sc += 1;
+                continue;
+            }
+
+            line->box[line->count] = AABBWideGet(&at->box, slot);
+            if (child & BVH_LEAF)
+            {
+                line->leaf[child & ~BVH_LEAF] = line->count;
+            }
+            else
+            {
+                line->node[child] = line->count;
+            }
+            line->count += 1;
+        }
+    }
+}
+
+/*
+The split bins of the rebuild below root (source 0: a unit, line NULL; 1: the top) into
+w->bin_count: every node of more than 4 items binned again as BVHRebuildFromLine bins it,
+from root_box (the root's box before the rebuild) and its slot boxes, and checked against
+its slots: one occupied sub-bin a slot in order, four runs of sub-bins (more than 4
+occupied), or four quarters (one occupied).
+*/
+static void WorldBinCountRebuild(struct World *w, const u32 source, const u32 root, const struct aabb *root_box, const struct WorldLine *line)
+{
+    struct WorldBinCount *count = w->bin_count;
+    const struct BVHNode *nodes = w->tree.node.buf;
+    const u32 item_max = (line) ? line->count : nodes[root].count;
+    count->rebuilds[source] += 1;
+    count->items[source] += item_max;
+    if (item_max <= 4)
+    {
+        return;
+    }
+
+    ArenaPushRecord(&w->mem);
+    u32 *node_stack = ArenaPush(&w->mem, item_max*sizeof(u32));
+    struct aabb *box_stack = ArenaPush(&w->mem, item_max*sizeof(struct aabb));
+    u32 *below_stack = ArenaPush(&w->mem, 2*item_max*sizeof(u32));
+    struct aabb *item_box = ArenaPush(&w->mem, item_max*sizeof(struct aabb));
+    u32 *item_slot = ArenaPush(&w->mem, item_max*sizeof(u32));
+
+    node_stack[0] = root;
+    box_stack[0] = *root_box;
+    u32 sc = 1;
+    while (sc)
+    {
+        sc -= 1;
+        const u32 at = node_stack[sc];
+        const struct BVHNode *node = nodes + at;
+        const struct aabb bin_box = box_stack[sc];
+
+        /* the node's items, each with the slot it is below */
+        u32 item_count = 0;
+        for (u32 slot = 0; slot < 4; ++slot)
+        {
+            if (node->child[slot] == U32_MAX)
+            {
+                continue;
+            }
+
+            below_stack[0] = node->child[slot];
+            u32 bc = 1;
+            while (bc)
+            {
+                bc -= 1;
+                const u32 child = below_stack[bc];
+                if (WorldBinItem(item_box + item_count, w, line, child))
+                {
+                    item_slot[item_count] = slot;
+                    item_count += 1;
+                    continue;
+                }
+
+                for (u32 s = 0; s < 4; ++s)
+                {
+                    if (nodes[child].child[s] != U32_MAX)
+                    {
+                        below_stack[bc] = nodes[child].child[s];
+                        bc += 1;
+                    }
+                }
+            }
+        }
+
+        if (at == root && item_count != item_max)
+        {
+            count->mismatches[source] += 1;
+        }
+
+        if (item_count <= 4)
+        {
+            continue;
+        }
+
+        /* the builder's binning: the bin box's longest side, 8 sub-bins by centre */
+        const f32 min[3] = { bin_box.min.x, bin_box.min.y, bin_box.min.z };
+        const f32 max[3] = { bin_box.max.x, bin_box.max.y, bin_box.max.z };
+        u32 axis = 0;
+        for (u32 a = 1; a < 3; ++a)
+        {
+            if (max[axis] - min[axis] < max[a] - min[a])
+            {
+                axis = a;
+            }
+        }
+
+        f32 scale = 0.0f;
+        if (max[axis] - min[axis] > 0.0f)
+        {
+            scale = 8.0f / (max[axis] - min[axis]);
+        }
+
+        u32 occupied = 0;
+        u32 low[4] = { 8, 8, 8, 8 };
+        u32 high[4] = { 0 };
+        u32 slot_items[4] = { 0 };
+        for (u32 i = 0; i < item_count; ++i)
+        {
+            const f32 center = 0.5f*(item_box[i].min.buf[axis] + item_box[i].max.buf[axis]);
+            const u32 b = U32Min((u32) ((center - min[axis])*scale), 7);
+            occupied |= (u32) 1 << b;
+            low[item_slot[i]] = U32Min(low[item_slot[i]], b);
+            high[item_slot[i]] = U32Max(high[item_slot[i]], b);
+            slot_items[item_slot[i]] += 1;
+        }
+
+        const u32 groups = C32(occupied);
+        const u32 size = (item_count > 8) + (item_count > 16) + (item_count > 64);
+        count->bins[source][size] += 1;
+        count->binned[source][size] += item_count;
+        if (size < 2)
+        {
+            count->groups[source][size][groups] += 1;
+        }
+
+        /* slots 0 .. used - 1: ascending sub-bin runs (one each below 5) or quarters */
+        const u32 expected = (groups == 1 || groups > 4) ? 4 : groups;
+        u32 used = 0;
+        u32 explained = 1;
+        for (u32 slot = 0; slot < 4; ++slot)
+        {
+            if (slot_items[slot] == 0)
+            {
+                continue;
+            }
+
+            explained &= (slot == used);
+            if (groups == 1)
+            {
+                explained &= (slot_items[slot] == item_count/4 + (slot < item_count % 4));
+            }
+            else
+            {
+                explained &= (slot == 0 || high[slot - 1] < low[slot]);
+                explained &= (groups > 4 || low[slot] == high[slot]);
+            }
+            used += 1;
+        }
+        explained &= (used == expected);
+        count->mismatches[source] += !explained;
+
+        for (u32 slot = 0; slot < 4; ++slot)
+        {
+            const u32 child = node->child[slot];
+            struct aabb box;
+            if (child == U32_MAX || WorldBinItem(&box, w, line, child))
+            {
+                continue;
+            }
+
+            node_stack[sc] = child;
+            box_stack[sc] = AABBWideGet(&node->box, slot);
+            sc += 1;
+        }
+    }
+
+    ArenaPopRecord(&w->mem);
+}
+
 /* one tick of the pipeline's proxy tree stage, on this thread */
 static void WorldTick(struct World *w, const u32 tick)
 {
@@ -574,11 +863,27 @@ static void WorldTick(struct World *w, const u32 tick)
     ArenaPushRecord(&w->mem);
     if (w->walk.depth == 0 && w->walk.next == BVH_UP)
     {
+        struct WorldLine line = { 0 };
+        struct aabb root_box = { 0 };
+        if (w->bin_count)
+        {
+            WorldLineGet(&line, &root_box, w);
+        }
+
         WorldTimeBegin(w, WORLD_TIMER_TOP);
         const u64 entries = BVHTopRebuild(&w->mem, &w->tree, w->top_limit);
         WorldTimeEnd(w, WORLD_TIMER_TOP);
         w->items[WORLD_TIMER_TOP] += entries;
         w->walk = (struct BVHWalk) { 0 };
+
+        if (line.count)
+        {
+            w->bin_count->mismatches[1] += (entries != line.count);
+            WorldBinCountRebuild(w, 1, BVH_ROOT, &root_box, &line);
+            ds_Free(line.leaf);
+            ds_Free(line.node);
+            ds_Free(line.box);
+        }
     }
     else
     {
@@ -592,12 +897,24 @@ static void WorldTick(struct World *w, const u32 tick)
             WorldMarkRebuilt(w, subtrees.buf[s], tick);
         }
 
-        WorldTimeBegin(w, WORLD_TIMER_UNITS);
-        for (u32 s = 0; s < subtrees.length; ++s)
+        if (w->bin_count)
         {
-            BVHSubtreeRebuild(&w->mem, &w->tree, subtrees.buf[s]);
+            for (u32 s = 0; s < subtrees.length; ++s)
+            {
+                const struct aabb box = AABBWideUnion(&w->tree.node.buf[subtrees.buf[s]].box);
+                BVHSubtreeRebuild(&w->mem, &w->tree, subtrees.buf[s]);
+                WorldBinCountRebuild(w, 0, subtrees.buf[s], &box, NULL);
+            }
         }
-        WorldTimeEnd(w, WORLD_TIMER_UNITS);
+        else
+        {
+            WorldTimeBegin(w, WORLD_TIMER_UNITS);
+            for (u32 s = 0; s < subtrees.length; ++s)
+            {
+                BVHSubtreeRebuild(&w->mem, &w->tree, subtrees.buf[s]);
+            }
+            WorldTimeEnd(w, WORLD_TIMER_UNITS);
+        }
     }
     ArenaPopRecord(&w->mem);
 
@@ -2422,13 +2739,16 @@ the performance API the run is repeated under the repetition tester (every timer
 1 s; at most 12 repetitions, 4 of a run longer than 2 s, 3 above 20 s, 2 above 60 s; none begun that would end
 after ns_stop) and the T, X, Q, C records are printed. Returns the failed checks: a query whose hits differ
 between the tree and the reference or between WorldQueryCount and BVHQuery, a tree that lost a leaf.
+bin_count not NULL: the run runs once, without samples, its ticks' rebuilds counted into
+it (WorldBinCountRebuild).
 */
-static u32 WorldRunExecute(const struct WorldRun *run, const u32 *limits, const u32 validate, const u32 print, const u64 ns_stop)
+static u32 WorldRunExecute(struct WorldBinCount *bin_count, const struct WorldRun *run, const u32 *limits, const u32 validate, const u32 print, const u64 ns_stop)
 {
     struct World *w = ds_Alloc(sizeof(struct World), DS_CACHE_LINE);
     memset(w, 0, sizeof(struct World));
     const u64 n = run->capacity;
     w->run = run;
+    w->bin_count = bin_count;
     w->capacity = run->capacity;
     w->subtree_limit = g_config->dynamics_subtree_limit;
     w->leaf_budget = g_config->dynamics_leaf_rebuild_budget;
@@ -2514,7 +2834,7 @@ static u32 WorldRunExecute(const struct WorldRun *run, const u32 *limits, const 
             WorldBuild(w, 0);
         }
 
-        if (w->present)
+        if (w->present && !w->bin_count)
         {
             WorldSample(w, 0, print_now);
         }
@@ -2542,7 +2862,8 @@ static u32 WorldRunExecute(const struct WorldRun *run, const u32 *limits, const 
             }
 #endif
             const u32 done = tick + 1;
-            if (w->present && (done == 1 || done % run->sample_every == 0 || done == run->ticks))
+            const u32 sampled = (done == 1 || done % run->sample_every == 0 || done == run->ticks);
+            if (w->present && sampled && !w->bin_count)
             {
                 WorldSample(w, done, print_now);
             }
@@ -2590,7 +2911,7 @@ static u32 WorldRunExecute(const struct WorldRun *run, const u32 *limits, const 
             repetitions_max = 4;
         }
 
-        if (repetitions >= repetitions_max || ns_end + (ns_end - ns_begin) > ns_stop)
+        if (w->bin_count || repetitions >= repetitions_max || ns_end + (ns_end - ns_begin) > ns_stop)
         {
             more = 0;
         }
@@ -2760,7 +3081,38 @@ static u32 WorldRunSelected(const struct dsBuffer *file, const char *id)
     return 0;
 }
 
-/* runs the runs bvh_worlds.txt in the working directory selects; without the file: nothing */
+/* one B record a source: rebuilds, items, split bins and their items by size, groups */
+static void WorldBinCountPrint(const struct WorldBinCount *count, const char *id, const f64 seconds)
+{
+    const char *source[2] = { "units", "top" };
+    for (u32 k = 0; k < 2; ++k)
+    {
+        fprintf(stdout, "B|%s|source=%s|seconds=%.1f|rebuilds=%llu|items=%llu|mismatches=%llu", id, source[k],
+            seconds, (unsigned long long) count->rebuilds[k], (unsigned long long) count->items[k],
+            (unsigned long long) count->mismatches[k]);
+        fprintf(stdout, "|bins=%llu,%llu,%llu,%llu", (unsigned long long) count->bins[k][0],
+            (unsigned long long) count->bins[k][1], (unsigned long long) count->bins[k][2],
+            (unsigned long long) count->bins[k][3]);
+        fprintf(stdout, "|binned=%llu,%llu,%llu,%llu", (unsigned long long) count->binned[k][0],
+            (unsigned long long) count->binned[k][1], (unsigned long long) count->binned[k][2],
+            (unsigned long long) count->binned[k][3]);
+        for (u32 c = 0; c < 2; ++c)
+        {
+            fprintf(stdout, "|groups_%s=", (c == 0) ? "5_8" : "9_16");
+            for (u32 g = 1; g <= 8; ++g)
+            {
+                fprintf(stdout, "%s%llu", (g == 1) ? "" : ",", (unsigned long long) count->groups[k][c][g]);
+            }
+        }
+        fprintf(stdout, "\n");
+    }
+    fflush(stdout);
+}
+
+/*
+Runs the runs bvh_worlds.txt in the working directory selects; without the file: nothing.
+With the word count in it, each run once with its bins counted (B records).
+*/
 void BVHWorldsRun(void)
 {
     struct arena mem = ArenaAlloc(NULL, 64*1024);
@@ -2772,11 +3124,21 @@ void BVHWorldsRun(void)
         return;
     }
 
+    const u32 count_bins = WorldRunSelected(&file, "count");
     const u64 ns_start = ds_TimeNs();
     for (u32 r = 0; r < sizeof(world_run) / sizeof(world_run[0]); ++r)
     {
         if (!WorldRunSelected(&file, world_run[r].id))
         {
+            continue;
+        }
+
+        if (count_bins)
+        {
+            struct WorldBinCount count = { 0 };
+            const u64 ns_begin = ds_TimeNs();
+            WorldRunExecute(&count, world_run + r, NULL, 0, 0, 0);
+            WorldBinCountPrint(&count, world_run[r].id, (f64) (ds_TimeNs() - ns_begin) / 1.0e9);
             continue;
         }
 
@@ -2786,7 +3148,7 @@ void BVHWorldsRun(void)
             continue;
         }
 
-        WorldRunExecute(world_run + r, NULL, 0, 1, ns_start + (u64) WORLD_STOP_SECONDS * NSEC_PER_SEC);
+        WorldRunExecute(NULL, world_run + r, NULL, 0, 1, ns_start + (u64) WORLD_STOP_SECONDS * NSEC_PER_SEC);
     }
     ArenaFree(&mem);
 }
@@ -2802,9 +3164,29 @@ static struct test_Output BVHWorldsSmokeTest(struct test_Environment *env)
     u32 failures = 0;
     for (u32 r = 0; r < sizeof(world_smoke_run) / sizeof(world_smoke_run[0]); ++r)
     {
-        failures += WorldRunExecute(world_smoke_run + r, NULL, 1, 0, 0);
+        failures += WorldRunExecute(NULL, world_smoke_run + r, NULL, 1, 0, 0);
     }
     TEST_TRUE(failures == 0);
+
+    return output;
+}
+
+/* the smoke worlds, rebuilds counted: every split bin explained by its node's slots */
+static struct test_Output BVHWorldsBinCountTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    struct WorldBinCount count = { 0 };
+    u32 failures = 0;
+    for (u32 r = 0; r < sizeof(world_smoke_run) / sizeof(world_smoke_run[0]); ++r)
+    {
+        failures += WorldRunExecute(&count, world_smoke_run + r, NULL, 1, 0, 0);
+    }
+    TEST_TRUE(failures == 0);
+    TEST_TRUE(count.mismatches[0] == 0);
+    TEST_TRUE(count.mismatches[1] == 0);
+    TEST_TRUE(count.bins[0][0] + count.bins[0][1] + count.bins[0][2] + count.bins[0][3] > 0);
+    TEST_TRUE(count.bins[1][0] + count.bins[1][1] + count.bins[1][2] + count.bins[1][3] > 0);
 
     return output;
 }
@@ -2842,7 +3224,7 @@ static struct test_Output BVHWorldsLimitsTest(struct test_Environment *env)
     {
         for (u32 r = 0; r < sizeof(world_limits_run) / sizeof(world_limits_run[0]); ++r)
         {
-            failures += WorldRunExecute(world_limits_run + r, world_limits[l], 1, 0, 0);
+            failures += WorldRunExecute(NULL, world_limits_run + r, world_limits[l], 1, 0, 0);
         }
     }
     TEST_TRUE(failures == 0);
@@ -2854,6 +3236,7 @@ static struct test_Output (*bvh_worlds_tests[])(struct test_Environment *) =
 {
     BVHWorldsSmokeTest,
     BVHWorldsLimitsTest,
+    BVHWorldsBinCountTest,
 };
 
 struct suite_Correctness m_bvh_worlds_suite =
