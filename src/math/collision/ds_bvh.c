@@ -20,7 +20,7 @@
 #include "ds_bvh.h"
 
 /* a new node: no parent, no leaves below, every slot empty */
-static u32 DBVHNodeAdd(struct BVH *bvh)
+static u32 BVHNodeAdd(struct BVH *bvh)
 {
     const struct slot slot = ds_TPoolAdd(bvh->node);
     if (slot.index == DS_TSLAB_NULL)
@@ -54,7 +54,7 @@ struct BVH BVHAlloc(struct arena *mem, const u32 initial_length, const u32 node_
         FatalCleanupAndExit();
     }
 
-    DBVHNodeAdd(&bvh);
+    BVHNodeAdd(&bvh);
 
     return bvh;
 }
@@ -76,7 +76,7 @@ void BVHFlush(struct BVH *bvh)
 {
     ds_PoolFlush(bvh->leaf);
     ds_TPoolFlush(bvh->node);
-    DBVHNodeAdd(bvh);
+    BVHNodeAdd(bvh);
 }
 
 /* the node's lowest free slot, 4 or more if all four are used */
@@ -101,7 +101,7 @@ static ds_ForceInline u32 LeafSlotInParent(const struct BVHLeaf *leaf)
 The leaf, its box set, is placed below node start; returns leaf. Every box above start holds the leaf's box and
 every count above start counts the leaf already.
 */
-static ds_ForceInline u32 DBVHInsertAt(struct BVH *bvh, const u32 leaf, const u32 start)
+static ds_ForceInline u32 BVHInsertAt(struct BVH *bvh, const u32 leaf, const u32 start)
 {
     const struct aabb *bbox = &bvh->leaf.buf[leaf].bbox;
     struct BVHNode *nodes = bvh->node.buf;
@@ -148,7 +148,7 @@ static ds_ForceInline u32 DBVHInsertAt(struct BVH *bvh, const u32 leaf, const u3
     while (!(path & BVH_LEAF));
 
     /* No open slot on path to bottom, expand leaf slot */
-    const u32 parent = DBVHNodeAdd(bvh);
+    const u32 parent = BVHNodeAdd(bvh);
     nodes[at].child[slot] = parent;
 
     nodes[parent].parent = at;
@@ -182,7 +182,7 @@ u32 BVHInsert(struct BVH *bvh, const u32 body, const u32 shape, const struct aab
     };
 
     /* Root is always allocated and never flagged as a leaf, first iteration safe. */
-    return DBVHInsertAt(bvh, leaf.index, BVH_ROOT);
+    return BVHInsertAt(bvh, leaf.index, BVH_ROOT);
 }
 
 /*
@@ -341,7 +341,7 @@ void BVHReinsertGreedy(struct BVH *bvh, const u32 leaf, const struct aabb *bbox)
         at = node->parent;
     }
 
-    DBVHInsertAt(bvh, leaf, at);
+    BVHInsertAt(bvh, leaf, at);
 }
 
 static ds_ForceInline ds_Array(u32) BVHQueryInternal(struct arena *mem, const struct BVH *bvh, const struct aabb *bbox, const u32 category, const u32 filter, const i32 group, const u32 body, const struct ds_BitSet *dirty, const u32 filter_on_canonical_body_ordering)
@@ -1372,7 +1372,7 @@ static void SBVHBuildFromItems(struct BVH *bvh, struct DBVHRebuildItem *buffer[2
             }
             else if (part > 1)
             {
-                const u32 index = DBVHNodeAdd(bvh);
+                const u32 index = BVHNodeAdd(bvh);
                 node->child[n] = index;
                 nodes[index].parent = bin.node;
                 nodes[index].count = child[n].count;
@@ -1939,7 +1939,7 @@ u32 BVHTryDeserialize(struct arena *mem, struct SS *ss, struct BVH *bvh, const u
     u32 leaves_linked = 0;
     u32 nodes_read = 1;
     u32 slot = 0;
-    u32 at = DBVHNodeAdd(bvh);
+    u32 at = BVHNodeAdd(bvh);
     ds_Assert(at == BVH_ROOT);
     struct BVHNode *nodes = bvh->node.buf;
     BVHNodeDeserialize(ss, nodes + at);
@@ -1998,7 +1998,7 @@ u32 BVHTryDeserialize(struct arena *mem, struct SS *ss, struct BVH *bvh, const u
             goto failure;
         }
 
-        const u32 added = DBVHNodeAdd(bvh);
+        const u32 added = BVHNodeAdd(bvh);
         BVHNodeDeserialize(ss, nodes + added);
         nodes_read += 1;
         nodes[added].parent = at;

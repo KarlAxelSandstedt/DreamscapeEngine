@@ -3265,6 +3265,8 @@ The checksum is over every interval's bits: the same for every variant.
     256 boxes (8 KB with the intervals): L1; 4,096 boxes (128 KB): L2; 262,144 boxes (8 MB): past the caches
     one ray; 64 rays of random directions (the sign of a direction picks each slab's near plane); one ray along +x
 */
+typedef void BVHPerfWideInterval(f32 low[4], f32 high[4], const struct rayAabb *ray, const struct AABBWide *wide);
+
 struct BVHPerfIntervalInput
 {
     u32                     count;
@@ -3274,6 +3276,7 @@ struct BVHPerfIntervalInput
     struct rayAabb *        ray;
     f32 *                   low;
     f32 *                   high;
+    BVHPerfWideInterval *   wide_call;
 };
 
 enum BVHPerfIntervalRays
@@ -3435,6 +3438,93 @@ static void BVHPerfIntervalRunWideInlined(void *args)
     {
         BVHPerfIntervalWideBody(in->low + 4*g, in->high + 4*g, in->ray + (g & ray_mask), in->wide + g);
     }
+}
+
+/*
+Plan A7: AABBWideRayCastInterval called, as a copy in this file (as is), and the same copy
+with its three constants loaded from 16-byte arrays. Both are called through in->wide_call.
+*/
+static const f32 bvh_perf_t_far_scale[4] =
+{
+    1.0f + 2.0f*(3.0f*0x1p-24f / (1.0f - 3.0f*0x1p-24f)),
+    1.0f + 2.0f*(3.0f*0x1p-24f / (1.0f - 3.0f*0x1p-24f)),
+    1.0f + 2.0f*(3.0f*0x1p-24f / (1.0f - 3.0f*0x1p-24f)),
+    1.0f + 2.0f*(3.0f*0x1p-24f / (1.0f - 3.0f*0x1p-24f)),
+};
+static const union { u32 u[4]; f32 f[4]; } bvh_perf_minus_inf = { .u = { 0xff800000, 0xff800000, 0xff800000, 0xff800000 } };
+static const union { u32 u[4]; f32 f[4]; } bvh_perf_plus_inf = { .u = { 0x7f800000, 0x7f800000, 0x7f800000, 0x7f800000 } };
+
+static void BVHPerfIntervalWideAsIs(f32 low[4], f32 high[4], const struct rayAabb *ray, const struct AABBWide *wide)
+{
+    BVHPerfIntervalWideBody(low, high, ray, wide);
+}
+
+static void BVHPerfIntervalWideConstantsLoaded(f32 low[4], f32 high[4], const struct rayAabb *ray, const struct AABBWide *wide)
+{
+    const f32 *box_min[3] = { wide->min_x, wide->min_y, wide->min_z };
+    const f32 *box_max[3] = { wide->max_x, wide->max_y, wide->max_z };
+    const f32w128 t_far_scale = F32W128Load(bvh_perf_t_far_scale);
+    f32w128 t_min = F32W128Load(bvh_perf_minus_inf.f);
+    f32w128 t_max = F32W128Load(bvh_perf_plus_inf.f);
+    for (u32 axis = 0; axis < 3; ++axis)
+    {
+        const f32w128 inv_dir = F32W128Broadcast(ray->inv_dir.buf[axis]);
+        const f32w128 origin_min = F32W128Broadcast(ray->origin.min.buf[axis]);
+        const f32w128 origin_max = F32W128Broadcast(ray->origin.max.buf[axis]);
+        const f32w128 t0 = F32W128Mul(F32W128Sub(F32W128Load(box_min[axis]), origin_max), inv_dir);
+        const f32w128 t1 = F32W128Mul(F32W128Sub(F32W128Load(box_max[axis]), origin_min), inv_dir);
+        f32w128 t_near = t0;
+        f32w128 t_far = t1;
+        if (ray->sign.buf[axis])
+        {
+            t_near = t1;
+            t_far = t0;
+        }
+
+        t_min = F32W128Max(t_near, t_min);
+        t_max = F32W128Min(F32W128Mul(t_far, t_far_scale), t_max);
+    }
+
+    F32W128Store(low, t_min);
+    F32W128Store(high, t_max);
+}
+
+static void BVHPerfIntervalRunWideCall(void *args)
+{
+    struct BVHPerfIntervalInput *in = args;
+    const u32 ray_mask = in->ray_count - 1;
+    for (u32 g = 0; g < in->count / 4; ++g)
+    {
+        in->wide_call(in->low + 4*g, in->high + 4*g, in->ray + (g & ray_mask), in->wide + g);
+    }
+}
+
+static void *BVHPerfIntervalInitL1AsIs(void)
+{
+    struct BVHPerfIntervalInput *in = BVHPerfIntervalInit(256, BVH_PERF_INTERVAL_ONE_RAY);
+    in->wide_call = &BVHPerfIntervalWideAsIs;
+    return in;
+}
+
+static void *BVHPerfIntervalInitL1ConstantsLoaded(void)
+{
+    struct BVHPerfIntervalInput *in = BVHPerfIntervalInit(256, BVH_PERF_INTERVAL_ONE_RAY);
+    in->wide_call = &BVHPerfIntervalWideConstantsLoaded;
+    return in;
+}
+
+static void *BVHPerfIntervalInitManyRaysAsIs(void)
+{
+    struct BVHPerfIntervalInput *in = BVHPerfIntervalInit(256, BVH_PERF_INTERVAL_MANY_RAYS);
+    in->wide_call = &BVHPerfIntervalWideAsIs;
+    return in;
+}
+
+static void *BVHPerfIntervalInitManyRaysConstantsLoaded(void)
+{
+    struct BVHPerfIntervalInput *in = BVHPerfIntervalInit(256, BVH_PERF_INTERVAL_MANY_RAYS);
+    in->wide_call = &BVHPerfIntervalWideConstantsLoaded;
+    return in;
 }
 
 static void BVHPerfIntervalFree(void *args)
@@ -3695,6 +3785,10 @@ cycles/B are cycles per cast.
     setup: the ray, BVHRayCastInit and the arena record around a cast, the cast rows' checksum
     queue: the cast's pushes and pops with their (id, t), in the cast's order: on MQ, and on the same heap
         written as loops in this file (called through pointers, or inlined)
+    small queues: the same replay on an unsorted array scanned for its minimum (scalar, or
+        4 lanes at a time over the used blocks or every block) and on a sorted array. Ties
+        may pop other ids, so they are checked against the popped priorities.
+    whole cast inlined: the cast with BVHCastTestAndPushChildren inlined, on each queue
     node tests: BVHCastTestAndPushChildren's work on the nodes the cast pops, a store for each push: the
         nodes' indices known ahead, or each one made to wait for the test before it (chained)
     leaf tests: BVHTestBoxEntry on the leaves the cast pops
@@ -3706,6 +3800,8 @@ struct BVHPerfHeap
 };
 
 typedef void    BVHPerfHeapPush(struct BVHPerfHeap *heap, const u32 id, const f32 priority);
+typedef struct BVHCastInfo BVHPerfRayCastInitAsIsCall(struct arena *mem, const struct BVH *bvh, const struct ray *ray);
+typedef void    BVHPerfRayCastInitInPlaceCall(struct arena *mem, struct BVHCastInfo *info, const struct BVH *bvh, const struct ray *ray);
 typedef u32f32  BVHPerfHeapPop(struct BVHPerfHeap *heap);
 
 struct BVHPerfCastPartsInput
@@ -3736,6 +3832,14 @@ struct BVHPerfCastPartsInput
     struct BVHPerfHeap          heap;
     BVHPerfHeapPush *           heap_push;
     BVHPerfHeapPop *            heap_pop;
+    u32f32 *                    small;          /* the unsorted and the sorted array */
+    f32 *                       small_t;        /* SIMD queues: t, +inf past count */
+    u32 *                       small_id;
+    u32                         small_capacity; /* queue_max rounded up to 4 */
+    u64                         pop_t_checksum; /* the casts' popped priorities */
+    u64                         sink;           /* small queues: popped ids; setups: root keys */
+    BVHPerfRayCastInitAsIsCall *    init_as_is;
+    BVHPerfRayCastInitInPlaceCall * init_in_place;
 };
 
 /* MQPush on a BVHPerfHeap, its way up a loop; *moves counts the levels moved (NULL: not counted) */
@@ -3825,6 +3929,7 @@ static void BVHPerfCastPartsRecord(struct BVHPerfCastPartsInput *in, const u32 r
     u32 queue_max = 0;
     u64 cast_checksum = 0;
     u64 pop_checksum = 0;
+    u64 pop_t_checksum = 0;
     for (u32 k = 0; k < DBVH_PERF_COUNT; ++k)
     {
         const struct ray ray = DBVHPerfCastRay(q, k);
@@ -3857,6 +3962,8 @@ static void BVHPerfCastPartsRecord(struct BVHPerfCastPartsInput *in, const u32 r
             const u32 pop = pops;
             pops += 1;
             pop_checksum += tuple.u ^ pop;
+            const union { f32 f; u32 u; } popped = { .f = tuple.f };
+            pop_t_checksum += popped.u ^ pop;
             if (record)
             {
                 in->pop_pushes[pop] = 0;
@@ -3940,6 +4047,82 @@ static void BVHPerfCastPartsRecord(struct BVHPerfCastPartsInput *in, const u32 r
     in->queue_max = queue_max;
     in->cast_checksum = cast_checksum;
     in->pop_checksum = pop_checksum;
+    in->pop_t_checksum = pop_t_checksum;
+}
+
+/*
+Plan A6: BVHRayCastInit as the engine's unity build compiles it (RayAabb and the root test
+inlined), as a copy in this file (as is: structs returned by value), and the same copy
+filling the caller's structs in place. Both are called through in's pointers.
+*/
+static ds_ForceInline struct rayAabb BVHPerfRayAabbAsIs(const struct ray *ray)
+{
+    const struct rayAabb ray_aabb =
+    {
+        .origin = { .min = ray->origin, .max = ray->origin },
+        .inv_dir = V3(1.0f / ray->dir.x, 1.0f / ray->dir.y, 1.0f / ray->dir.z),
+        .sign = V3U32(F32SignBit(ray->dir.x), F32SignBit(ray->dir.y), F32SignBit(ray->dir.z)),
+    };
+    return ray_aabb;
+}
+
+static ds_ForceInline void BVHPerfRayAabbInPlace(struct rayAabb *ray_aabb, const struct ray *ray)
+{
+    ray_aabb->origin.min = ray->origin;
+    ray_aabb->origin.max = ray->origin;
+    ray_aabb->inv_dir = V3(1.0f / ray->dir.x, 1.0f / ray->dir.y, 1.0f / ray->dir.z);
+    ray_aabb->sign = V3U32(F32SignBit(ray->dir.x), F32SignBit(ray->dir.y), F32SignBit(ray->dir.z));
+}
+
+static ds_ForceInline f32 BVHPerfNodeRayCastParameter(const struct rayAabb *ray, const struct aabb *bbox)
+{
+    const intv t = BVHPerfIntervalScalarBody(ray, bbox);
+    const f32 t_entry = F32Max(t.low, 0.0f);
+    return (t_entry <= t.high)
+        ? t_entry
+        : F32_INFINITY;
+}
+
+static struct BVHCastInfo BVHPerfRayCastInitAsIs(struct arena *mem, const struct BVH *bvh, const struct ray *ray)
+{
+    struct BVHCastInfo info =
+    {
+        .hit = u32f32_inline(U32_MAX, F32_INFINITY),
+        .ray = BVHPerfRayAabbAsIs(ray),
+        .bvh = bvh,
+    };
+
+    if (bvh->leaf.count)
+    {
+        const struct aabb root_box = AABBWideUnion(&bvh->node.buf[BVH_ROOT].box);
+        const f32 root_hit_param = BVHPerfNodeRayCastParameter(&info.ray, &root_box);
+        if (root_hit_param < F32_INFINITY)
+        {
+            info.hit_queue = MQAllocAll(mem);
+            MQPush(&info.hit_queue, BVH_ROOT, root_hit_param);
+        }
+    }
+
+    return info;
+}
+
+static void BVHPerfRayCastInitInPlace(struct arena *mem, struct BVHCastInfo *info, const struct BVH *bvh, const struct ray *ray)
+{
+    info->hit = u32f32_inline(U32_MAX, F32_INFINITY);
+    BVHPerfRayAabbInPlace(&info->ray, ray);
+    info->hit_queue = (struct MQ) { 0 };
+    info->bvh = bvh;
+
+    if (bvh->leaf.count)
+    {
+        const struct aabb root_box = AABBWideUnion(&bvh->node.buf[BVH_ROOT].box);
+        const f32 root_hit_param = BVHPerfNodeRayCastParameter(&info->ray, &root_box);
+        if (root_hit_param < F32_INFINITY)
+        {
+            info->hit_queue = MQAllocAll(mem);
+            MQPush(&info->hit_queue, BVH_ROOT, root_hit_param);
+        }
+    }
 }
 
 static void *BVHPerfCastPartsInit(void)
@@ -3965,6 +4148,22 @@ static void *BVHPerfCastPartsInit(void)
     in->heap.element = ds_Alloc((in->queue_max + 1)*sizeof(u32f32), DS_CACHE_LINE);
     in->heap_push = &BVHPerfHeapPushCalled;
     in->heap_pop = &BVHPerfHeapPopCalled;
+    in->init_as_is = &BVHPerfRayCastInitAsIs;
+    in->init_in_place = &BVHPerfRayCastInitInPlace;
+
+    in->small_capacity = (in->queue_max + 3) & ~(u32) 3;
+    if (in->small_capacity == 0)
+    {
+        in->small_capacity = 4;
+    }
+    in->small = ds_Alloc((in->queue_max + 1)*sizeof(u32f32), DS_CACHE_LINE);
+    in->small_t = ds_Alloc(in->small_capacity*sizeof(f32), DS_CACHE_LINE);
+    in->small_id = ds_Alloc(in->small_capacity*sizeof(u32), DS_CACHE_LINE);
+    for (u32 i = 0; i < in->small_capacity; ++i)
+    {
+        in->small_t[i] = F32_INFINITY;
+        in->small_id[i] = 0;
+    }
     return in;
 }
 
@@ -3973,18 +4172,55 @@ static void BVHPerfCastPartsRunSetup(void *args)
     struct BVHPerfCastPartsInput *in = args;
     struct DBVHPerfQueryInput *q = in->q;
     u64 checksum = 0;
+    u64 root = 0;
     for (u32 k = 0; k < DBVH_PERF_COUNT; ++k)
     {
         const struct ray ray = DBVHPerfCastRay(q, k);
         ArenaPushRecord(&q->mem);
         const struct BVHCastInfo info = BVHRayCastInit(&q->mem, &q->wide, &ray);
+        const union { f32 f; u32 u; } root_t = { .f = (info.hit_queue.count) ? info.hit_queue.element[0].f : 0.0f };
         ArenaPopRecord(&q->mem);
 
         const union { f32 f; u32 u; } t = { .f = info.hit.f };
         checksum += ((((u64) k) << 32) | t.u) * 0x9e3779b97f4a7c15 + info.hit_queue.count;
+        root += root_t.u ^ k;
     }
     in->checksum = checksum;
+    in->sink = root;
 }
+
+/* BVHPerfCastPartsRunSetup on a copy: in_place picks the one */
+static ds_ForceInline void BVHPerfCastPartsSetupCopy(struct BVHPerfCastPartsInput *in, const u32 in_place)
+{
+    struct DBVHPerfQueryInput *q = in->q;
+    u64 checksum = 0;
+    u64 root = 0;
+    for (u32 k = 0; k < DBVH_PERF_COUNT; ++k)
+    {
+        const struct ray ray = DBVHPerfCastRay(q, k);
+        ArenaPushRecord(&q->mem);
+        struct BVHCastInfo info;
+        if (in_place)
+        {
+            in->init_in_place(&q->mem, &info, &q->wide, &ray);
+        }
+        else
+        {
+            info = in->init_as_is(&q->mem, &q->wide, &ray);
+        }
+        const union { f32 f; u32 u; } root_t = { .f = (info.hit_queue.count) ? info.hit_queue.element[0].f : 0.0f };
+        ArenaPopRecord(&q->mem);
+
+        const union { f32 f; u32 u; } t = { .f = info.hit.f };
+        checksum += ((((u64) k) << 32) | t.u) * 0x9e3779b97f4a7c15 + info.hit_queue.count;
+        root += root_t.u ^ k;
+    }
+    in->checksum = checksum;
+    in->sink = root;
+}
+
+static void BVHPerfCastPartsRunSetupAsIs(void *args)      { BVHPerfCastPartsSetupCopy(args, 0); }
+static void BVHPerfCastPartsRunSetupInPlace(void *args)   { BVHPerfCastPartsSetupCopy(args, 1); }
 
 static void BVHPerfCastPartsRunQueueMQ(void *args)
 {
@@ -4068,6 +4304,244 @@ static ds_ForceInline void BVHPerfCastPartsQueueLoops(struct BVHPerfCastPartsInp
 
 static void BVHPerfCastPartsRunQueueLoopsCalled(void *args)    { BVHPerfCastPartsQueueLoops(args, NULL, NULL, 1); }
 static void BVHPerfCastPartsRunQueueLoopsInlined(void *args)   { BVHPerfCastPartsQueueLoops(args, NULL, NULL, 0); }
+
+enum BVHPerfQueue
+{
+    BVH_PERF_QUEUE_MQ,                  /* in->queue */
+    BVH_PERF_QUEUE_HEAP,                /* in->heap, the walks as loops, inlined */
+    BVH_PERF_QUEUE_UNSORTED_SCALAR,     /* small[]: pop scans for the minimum */
+    BVH_PERF_QUEUE_UNSORTED_SIMD_USED,  /* small_t[], small_id[]: 4 lanes, used blocks */
+    BVH_PERF_QUEUE_UNSORTED_SIMD_ALL,   /* small_t[], small_id[]: 4 lanes, all blocks */
+    BVH_PERF_QUEUE_SORTED,              /* small[]: descending, pop takes the last */
+};
+
+static ds_ForceInline void BVHPerfQueueFlush(struct BVHPerfCastPartsInput *in, u32 *count, const u32 queue)
+{
+    *count = 0;
+    if (queue == BVH_PERF_QUEUE_MQ)
+    {
+        MQFlush(&in->queue);
+    }
+    else if (queue == BVH_PERF_QUEUE_HEAP)
+    {
+        in->heap.count = 0;
+    }
+    else if (queue == BVH_PERF_QUEUE_UNSORTED_SIMD_USED || queue == BVH_PERF_QUEUE_UNSORTED_SIMD_ALL)
+    {
+        const f32w128 inf = F32W128Broadcast(F32_INFINITY);
+        for (u32 b = 0; b < in->small_capacity / 4; ++b)
+        {
+            F32W128Store(in->small_t + 4*b, inf);
+        }
+    }
+}
+
+static ds_ForceInline void BVHPerfQueuePush(struct BVHPerfCastPartsInput *in, u32 *count, const u32 queue, const u32f32 tuple)
+{
+    const u32 n = *count;
+    *count = n + 1;
+    if (queue == BVH_PERF_QUEUE_MQ)
+    {
+        MQPush(&in->queue, tuple.u, tuple.f);
+    }
+    else if (queue == BVH_PERF_QUEUE_HEAP)
+    {
+        BVHPerfHeapPushBody(&in->heap, NULL, tuple.u, tuple.f);
+    }
+    else if (queue == BVH_PERF_QUEUE_UNSORTED_SCALAR)
+    {
+        in->small[n] = tuple;
+    }
+    else if (queue == BVH_PERF_QUEUE_SORTED)
+    {
+        u32 i = n;
+        while (i && in->small[i - 1].f < tuple.f)
+        {
+            in->small[i] = in->small[i - 1];
+            i -= 1;
+        }
+        in->small[i] = tuple;
+    }
+    else
+    {
+        in->small_t[n] = tuple.f;
+        in->small_id[n] = tuple.u;
+    }
+}
+
+static ds_ForceInline u32f32 BVHPerfQueuePop(struct BVHPerfCastPartsInput *in, u32 *count, const u32 queue)
+{
+    const u32 n = *count - 1;
+    *count = n;
+    if (queue == BVH_PERF_QUEUE_MQ)
+    {
+        return MQPop(&in->queue);
+    }
+
+    if (queue == BVH_PERF_QUEUE_HEAP)
+    {
+        return BVHPerfHeapPopBody(&in->heap, NULL);
+    }
+
+    if (queue == BVH_PERF_QUEUE_SORTED)
+    {
+        return in->small[n];
+    }
+
+    if (queue == BVH_PERF_QUEUE_UNSORTED_SCALAR)
+    {
+        u32 best = 0;
+        for (u32 i = 1; i <= n; ++i)
+        {
+            if (in->small[i].f < in->small[best].f)
+            {
+                best = i;
+            }
+        }
+
+        const u32f32 top = in->small[best];
+        in->small[best] = in->small[n];
+        return top;
+    }
+
+    /* n + 1 entries before the pop; the lanes past them hold +inf */
+    u32 blocks = in->small_capacity / 4;
+    if (queue == BVH_PERF_QUEUE_UNSORTED_SIMD_USED)
+    {
+        blocks = n / 4 + 1;
+    }
+
+    f32w128 low = F32W128Load(in->small_t);
+    for (u32 b = 1; b < blocks; ++b)
+    {
+        low = F32W128Min(low, F32W128Load(in->small_t + 4*b));
+    }
+
+    const f32 t = F32W128ScalarMin(low);
+    const f32w128 t_wide = F32W128Broadcast(t);
+    u32 mask = 0;
+    for (u32 b = 0; b < blocks; ++b)
+    {
+        mask |= F32W128SignBitMask(F32W128LessEqual(F32W128Load(in->small_t + 4*b), t_wide)) << (4*b);
+    }
+
+    const u32 best = Ctz32(mask);
+    const u32f32 top = u32f32_inline(in->small_id[best], t);
+    in->small_t[best] = in->small_t[n];
+    in->small_id[best] = in->small_id[n];
+    in->small_t[n] = F32_INFINITY;
+    return top;
+}
+
+/* BVHPerfCastPartsRunQueueMQ on queue; the checksum is over the popped priorities */
+static ds_ForceInline void BVHPerfCastPartsQueueReplay(struct BVHPerfCastPartsInput *in, const u32 queue)
+{
+    u64 checksum = 0;
+    u64 sink = 0;
+    u32 push = 0;
+    for (u32 k = 0; k < DBVH_PERF_COUNT; ++k)
+    {
+        u32 count;
+        BVHPerfQueueFlush(in, &count, queue);
+        for (u32 j = 0; j < in->root_pushes[k]; ++j)
+        {
+            BVHPerfQueuePush(in, &count, queue, in->push[push]);
+            push += 1;
+        }
+
+        for (u32 pop = in->pop_first[k]; pop < in->pop_first[k + 1]; ++pop)
+        {
+            const u32f32 tuple = BVHPerfQueuePop(in, &count, queue);
+            const union { f32 f; u32 u; } t = { .f = tuple.f };
+            checksum += t.u ^ pop;
+            sink += tuple.u;
+            for (u32 j = 0; j < in->pop_pushes[pop]; ++j)
+            {
+                BVHPerfQueuePush(in, &count, queue, in->push[push]);
+                push += 1;
+            }
+        }
+    }
+    in->checksum = checksum;
+    in->sink = sink;
+}
+
+/* DBVHPerfRayCastRun with the node test inlined, on queue; the checksum is the casts' */
+static ds_ForceInline void BVHPerfCastPartsWhole(struct BVHPerfCastPartsInput *in, const u32 queue)
+{
+    struct DBVHPerfQueryInput *q = in->q;
+    u64 checksum = 0;
+    for (u32 k = 0; k < DBVH_PERF_COUNT; ++k)
+    {
+        const struct ray ray = DBVHPerfCastRay(q, k);
+        ArenaPushRecord(&q->mem);
+        struct BVHCastInfo info = BVHRayCastInit(&q->mem, &q->wide, &ray);
+        u32 count;
+        BVHPerfQueueFlush(in, &count, queue);
+        if (info.hit_queue.count)
+        {
+            BVHPerfQueuePush(in, &count, queue, info.hit_queue.element[0]);
+        }
+
+        while (count)
+        {
+            const u32f32 tuple = BVHPerfQueuePop(in, &count, queue);
+            if (info.hit.f < tuple.f)
+            {
+                break;
+            }
+
+            if (tuple.u & BVH_LEAF)
+            {
+                const struct BVHLeaf *leaf = q->wide.leaf.buf + (tuple.u & ~BVH_LEAF);
+                const f32 t = BVHTestBoxEntry(&info.ray, &leaf->bbox);
+                if (t < info.hit.f)
+                {
+                    info.hit = u32f32_inline(leaf->shape, t);
+                }
+                continue;
+            }
+
+            const struct BVHNode *node = q->wide.node.buf + tuple.u;
+            f32 low[4];
+            f32 high[4];
+            AABBWideRayCastInterval(low, high, &info.ray, &node->box);
+
+            f32 distance[4];
+            const f32w128 t_entry = F32W128Max(F32W128Load(low), F32W128Broadcast(0.0f));
+            F32W128Store(distance, t_entry);
+            const u32 entered = F32W128SignBitMask(F32W128LessEqual(t_entry, F32W128Load(high)));
+            u32 hit = entered & node->flags & BVH_SLOTS_ALLOCATED_MASK;
+            while (hit)
+            {
+                const u32 slot = Ctz32(hit);
+                hit &= hit - 1;
+
+                if (distance[slot] < F32_INFINITY)
+                {
+                    BVHPerfQueuePush(in, &count, queue, u32f32_inline(node->child[slot], distance[slot]));
+                }
+            }
+        }
+        ArenaPopRecord(&q->mem);
+
+        const union { f32 f; u32 u; } t = { .f = info.hit.f };
+        checksum += ((((u64) k) << 32) | t.u) * 0x9e3779b97f4a7c15;
+    }
+    in->checksum = checksum;
+}
+
+static void BVHPerfCastPartsRunQueueUnsortedScalar(void *args)      { BVHPerfCastPartsQueueReplay(args, BVH_PERF_QUEUE_UNSORTED_SCALAR); }
+static void BVHPerfCastPartsRunQueueUnsortedSimdUsed(void *args)    { BVHPerfCastPartsQueueReplay(args, BVH_PERF_QUEUE_UNSORTED_SIMD_USED); }
+static void BVHPerfCastPartsRunQueueUnsortedSimdAll(void *args)     { BVHPerfCastPartsQueueReplay(args, BVH_PERF_QUEUE_UNSORTED_SIMD_ALL); }
+static void BVHPerfCastPartsRunQueueSorted(void *args)              { BVHPerfCastPartsQueueReplay(args, BVH_PERF_QUEUE_SORTED); }
+
+static void BVHPerfCastPartsRunWholeMQ(void *args)                  { BVHPerfCastPartsWhole(args, BVH_PERF_QUEUE_MQ); }
+static void BVHPerfCastPartsRunWholeHeap(void *args)                { BVHPerfCastPartsWhole(args, BVH_PERF_QUEUE_HEAP); }
+static void BVHPerfCastPartsRunWholeUnsortedScalar(void *args)      { BVHPerfCastPartsWhole(args, BVH_PERF_QUEUE_UNSORTED_SCALAR); }
+static void BVHPerfCastPartsRunWholeUnsortedSimdUsed(void *args)    { BVHPerfCastPartsWhole(args, BVH_PERF_QUEUE_UNSORTED_SIMD_USED); }
+static void BVHPerfCastPartsRunWholeUnsortedSimdAll(void *args)     { BVHPerfCastPartsWhole(args, BVH_PERF_QUEUE_UNSORTED_SIMD_ALL); }
+static void BVHPerfCastPartsRunWholeSorted(void *args)              { BVHPerfCastPartsWhole(args, BVH_PERF_QUEUE_SORTED); }
 
 static ds_ForceInline void BVHPerfCastPartsNodeTests(struct BVHPerfCastPartsInput *in, const u32 chained)
 {
@@ -4153,8 +4627,30 @@ static u32 BVHPerfCastPartsCheck(struct BVHPerfCastPartsInput *in)
     ok &= (in->checksum == in->pop_checksum);
     BVHPerfCastPartsRunQueueLoopsInlined(in);
     ok &= (in->checksum == in->pop_checksum);
+    /* the SIMD queues' pop mask holds 32 lanes */
+    ok &= (in->small_capacity <= 32);
+    BVHPerfCastPartsRunQueueUnsortedScalar(in);
+    ok &= (in->checksum == in->pop_t_checksum);
+    BVHPerfCastPartsRunQueueUnsortedSimdUsed(in);
+    ok &= (in->checksum == in->pop_t_checksum);
+    BVHPerfCastPartsRunQueueUnsortedSimdAll(in);
+    ok &= (in->checksum == in->pop_t_checksum);
+    BVHPerfCastPartsRunQueueSorted(in);
+    ok &= (in->checksum == in->pop_t_checksum);
+    for (u32 queue = BVH_PERF_QUEUE_MQ; queue <= BVH_PERF_QUEUE_SORTED; ++queue)
+    {
+        BVHPerfCastPartsWhole(in, queue);
+        ok &= (in->checksum == in->cast_checksum);
+    }
     BVHPerfCastPartsRunLeafTests(in);
     ok &= (in->checksum == in->cast_checksum);
+    BVHPerfCastPartsRunSetup(in);
+    const u64 setup_checksum = in->checksum;
+    const u64 setup_root = in->sink;
+    BVHPerfCastPartsRunSetupAsIs(in);
+    ok &= (in->checksum == setup_checksum && in->sink == setup_root);
+    BVHPerfCastPartsRunSetupInPlace(in);
+    ok &= (in->checksum == setup_checksum && in->sink == setup_root);
 
     for (u32 chained = 0; chained < 2; ++chained)
     {
@@ -4215,6 +4711,9 @@ static void BVHPerfCastPartsFree(void *args)
 
     MQDealloc(&in->queue);
     ds_Free(in->heap.element);
+    ds_Free(in->small);
+    ds_Free(in->small_t);
+    ds_Free(in->small_id);
     ds_Free(in->ray);
     ds_Free(in->root_pushes);
     ds_Free(in->pop_first);
@@ -4588,6 +5087,34 @@ struct test_PerformanceSerial bvh_serial_test[] =
         .test_free = &BVHPerfCastPartsFree,
     },
     {
+        .id = "cast parts, queue, unsorted array, scalar scan",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunQueueUnsortedScalar,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "cast parts, queue, unsorted array, 4-lane scan of the used blocks",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunQueueUnsortedSimdUsed,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "cast parts, queue, unsorted array, 4-lane scan of every block",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunQueueUnsortedSimdAll,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "cast parts, queue, sorted array, insertion",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunQueueSorted,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
         .id = "cast parts, node tests, indices known ahead",
         .size = DBVH_PERF_COUNT,
         .test = &BVHPerfCastPartsRunNodeTests,
@@ -4617,6 +5144,62 @@ struct test_PerformanceSerial bvh_serial_test[] =
         .test_free = &DBVHPerfCastFree,
     },
     {
+        .id = "cast parts, whole cast inlined, MQ",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunWholeMQ,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "cast parts, whole cast inlined, the heap as loops",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunWholeHeap,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "cast parts, whole cast inlined, unsorted array, scalar scan",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunWholeUnsortedScalar,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "cast parts, whole cast inlined, unsorted array, 4-lane scan of the used blocks",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunWholeUnsortedSimdUsed,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "cast parts, whole cast inlined, unsorted array, 4-lane scan of every block",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunWholeUnsortedSimdAll,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "cast parts, whole cast inlined, sorted array, insertion",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunWholeSorted,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "cast parts, queue, unsorted array, scalar scan, again",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunQueueUnsortedScalar,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "cast parts, whole cast inlined, MQ, again",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunWholeMQ,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
         .id = "cast parts, queue, MQ, again",
         .size = DBVH_PERF_COUNT,
         .test = &BVHPerfCastPartsRunQueueMQ,
@@ -4629,6 +5212,76 @@ struct test_PerformanceSerial bvh_serial_test[] =
         .test = &BVHPerfCastPartsRunNodeTestsChained,
         .test_init = &BVHPerfCastPartsInit,
         .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "A6, setup, engine",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunSetup,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "A6, setup, copy as is",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunSetupAsIs,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "A6, setup, copy filled in place",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunSetupInPlace,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "A7, AABBWideRayCastInterval, engine, 256 boxes, one ray",
+        .size = 256,
+        .test = &BVHPerfIntervalRunWide,
+        .test_init = &BVHPerfIntervalInitL1,
+        .test_free = &BVHPerfIntervalFree,
+    },
+    {
+        .id = "A7, interval copy as is, 256 boxes, one ray",
+        .size = 256,
+        .test = &BVHPerfIntervalRunWideCall,
+        .test_init = &BVHPerfIntervalInitL1AsIs,
+        .test_free = &BVHPerfIntervalFree,
+    },
+    {
+        .id = "A7, interval copy, constants loaded, 256 boxes, one ray",
+        .size = 256,
+        .test = &BVHPerfIntervalRunWideCall,
+        .test_init = &BVHPerfIntervalInitL1ConstantsLoaded,
+        .test_free = &BVHPerfIntervalFree,
+    },
+    {
+        .id = "A7, interval copy as is, 256 boxes, 64 rays",
+        .size = 256,
+        .test = &BVHPerfIntervalRunWideCall,
+        .test_init = &BVHPerfIntervalInitManyRaysAsIs,
+        .test_free = &BVHPerfIntervalFree,
+    },
+    {
+        .id = "A7, interval copy, constants loaded, 256 boxes, 64 rays",
+        .size = 256,
+        .test = &BVHPerfIntervalRunWideCall,
+        .test_init = &BVHPerfIntervalInitManyRaysConstantsLoaded,
+        .test_free = &BVHPerfIntervalFree,
+    },
+    {
+        .id = "A6, setup, copy as is, again",
+        .size = DBVH_PERF_COUNT,
+        .test = &BVHPerfCastPartsRunSetupAsIs,
+        .test_init = &BVHPerfCastPartsInit,
+        .test_free = &BVHPerfCastPartsFree,
+    },
+    {
+        .id = "A7, interval copy as is, 256 boxes, one ray, again",
+        .size = 256,
+        .test = &BVHPerfIntervalRunWideCall,
+        .test_init = &BVHPerfIntervalInitL1AsIs,
+        .test_free = &BVHPerfIntervalFree,
     },
 };
 

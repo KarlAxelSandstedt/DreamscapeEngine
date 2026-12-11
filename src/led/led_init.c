@@ -74,6 +74,12 @@ struct led *led_Alloc(const utf8 simulation_path, const utf8 record_path, const 
 	ds_Assert(!(record_path.size && replay_path.size));
 	ds_Assert(!simulation_path.size);     /* TODO an initial simulation state, with record only */
 
+	if (g_config->headless)
+	{
+		LogString(T_SYSTEM, S_FATAL, "led_Alloc: the editor needs a window (headless: 1)");
+		FatalCleanupAndExit();
+	}
+
 	led_CoreInitCommands();
 	g_editor->mem_persistent = ArenaAlloc(NULL,64*1024*1024);
 
