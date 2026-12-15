@@ -29,6 +29,7 @@ extern "C" {
 #include "ds_list.h"
 #include "ds_platform.h"
 #include "ds_simulation.h"
+#include "ds_net.h"
 
 /*
 ds_server
@@ -41,6 +42,7 @@ DEFINE_POOL(ds_SimHost);
 struct ds_Server
 {
     struct arena        frame;      /* flushed every tick */
+    struct ds_Net       net;
 
     ds_Pool(ds_SimHost) sim_pool;   
     struct DLL          sim_list;   /* the hosted simulations */

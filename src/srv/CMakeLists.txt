@@ -12,4 +12,5 @@ target_link_libraries(DreamscapeServer
 		Dreamscape::Containers
 		Dreamscape::Platform
 		Dreamscape::Simulation
+		Dreamscape::Net
 	)

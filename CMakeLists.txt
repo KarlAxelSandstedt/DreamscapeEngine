@@ -204,6 +204,7 @@ add_subdirectory("${DS_SRC_PATH}/math")
 add_subdirectory("${DS_SRC_PATH}/game")
 add_subdirectory("${DS_SRC_PATH}/simulation")
 add_subdirectory("${DS_SRC_PATH}/srv")
+add_subdirectory("${DS_SRC_PATH}/cli")
 add_subdirectory("${DS_SRC_PATH}/sys")
 add_subdirectory("${DS_SRC_PATH}/net")
 add_subdirectory("${DS_SRC_PATH}/misc")
@@ -229,6 +230,7 @@ target_link_libraries(${PROJECT_NAME}
 		"${PROJECT_NAME}::Game"
 		"${PROJECT_NAME}::Simulation"
 		"${PROJECT_NAME}::Server"
+		"${PROJECT_NAME}::Client"
 		"${PROJECT_NAME}::Graphics"
 		"${PROJECT_NAME}::Renderer"
 		"${PROJECT_NAME}::Editor"

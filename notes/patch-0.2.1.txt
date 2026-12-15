@@ -148,14 +148,14 @@ Draft In Progress
     #define DS_NET_UDP      (1u << 1)
     #define DS_NET_STEAM    (1u << 2)
 
-    With this setup, we may run a generalized multi-client-multi-server loop: 
+    With this setup, we may run a generalized multi-client-single-server loop: 
 
     MainLoop:
     {
         for client in clients:
             client: build packets, send to connected server (local or external does not matter)
         
-        for server in servers:
+        if (server)
             server: receive packets, state-management and send packets to clients
 
         for clint in clients: 
@@ -167,7 +167,6 @@ Draft In Progress
     connections should not and will not leave the process; instead, every loopback connection
     would store a client and server packet queue, and the client and server would ping-pong
     responses between each other:
-
 
         client: send fills server_queue
 
