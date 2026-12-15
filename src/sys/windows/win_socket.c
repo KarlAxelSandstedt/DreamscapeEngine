@@ -18,7 +18,7 @@
 */
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#include <mstcpip.h>
+#include <mswsock.h>
 #include <string.h>
 
 #include "ds_base.h"
