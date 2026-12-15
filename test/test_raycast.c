@@ -632,12 +632,12 @@ struct test_Output RayCastWorldTest(struct test_Environment *env)
             .rotation = rotation,
             .position = V3Promote(position),
         };
-        const struct ray near = RcRandomRay(4.0f);
+        const struct ray local_ray = RcRandomRay(4.0f);
         /* the world ray: the local ray placed by the transform (f64 origin) */
         const struct rayWorld world =
         {
-            .origin = V3F64Add(transform.position, V3F64(QUnitRotate(transform.rotation, near.origin).x, QUnitRotate(transform.rotation, near.origin).y, QUnitRotate(transform.rotation, near.origin).z)),
-            .dir = QUnitRotate(transform.rotation, near.dir),
+            .origin = V3F64Add(transform.position, V3F64(QUnitRotate(transform.rotation, local_ray.origin).x, QUnitRotate(transform.rotation, local_ray.origin).y, QUnitRotate(transform.rotation, local_ray.origin).z)),
+            .dir = QUnitRotate(transform.rotation, local_ray.dir),
         };
         /* back to local, the way the world functions do it: the reference is the local functions on this ray */
         const struct ray local =

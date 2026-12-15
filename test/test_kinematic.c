@@ -245,25 +245,25 @@ static struct test_Output KinematicProxyTest(struct test_Environment *env)
     KinematicTestWorldInit(&world);
 
     /* two leaves: the root box spans both, so a small move of one is absorbed by enlarging its proxy in place */
-    const ds_BodyId near = KinematicTestBodyAdd(&world, world.cube, DS_MOTION_KINEMATIC, V3F64(0.0, 0.0, 0.0), 1);
-    const ds_BodyId far = KinematicTestBodyAdd(&world, world.cube, DS_MOTION_KINEMATIC, V3F64(100.0, 0.0, 0.0), 2);
+    const ds_BodyId near_body = KinematicTestBodyAdd(&world, world.cube, DS_MOTION_KINEMATIC, V3F64(0.0, 0.0, 0.0), 1);
+    const ds_BodyId far_body = KinematicTestBodyAdd(&world, world.cube, DS_MOTION_KINEMATIC, V3F64(100.0, 0.0, 0.0), 2);
     TEST_EQUAL(world.pipeline.bvh[DS_MOTION_KINEMATIC].leaf.count, 2);
     TEST_EQUAL(world.pipeline.bvh[DS_MOTION_DYNAMIC].leaf.count, 0);
-    TEST_TRUE(KinematicTestRayFindsCheck(&world, near));
-    TEST_TRUE(KinematicTestRayFindsCheck(&world, far));
+    TEST_TRUE(KinematicTestRayFindsCheck(&world, near_body));
+    TEST_TRUE(KinematicTestRayFindsCheck(&world, far_body));
 
     /* 0.1 m along x: past the proxy's margin (0.07 m), inside the root box */
-    ds_BodyVelocitySet(&world.pipeline, near, V3(6.0f, 0.0f, 0.0f), V3Zero());
+    ds_BodyVelocitySet(&world.pipeline, near_body, V3(6.0f, 0.0f, 0.0f), V3Zero());
     KinematicTestTick(&world, 1);
-    TEST_TRUE(KinematicTestRayFindsCheck(&world, near));
+    TEST_TRUE(KinematicTestRayFindsCheck(&world, near_body));
     TEST_EQUAL(KinematicTestRayDown(&world, -0.45, 0.0).u, U32_MAX);
 
     /* 10 m along z: outside the root box, so the proxy is reinserted */
-    ds_BodyVelocitySet(&world.pipeline, near, V3(0.0f, 0.0f, 600.0f), V3Zero());
+    ds_BodyVelocitySet(&world.pipeline, near_body, V3(0.0f, 0.0f, 600.0f), V3Zero());
     KinematicTestTick(&world, 1);
-    TEST_TRUE(KinematicTestRayFindsCheck(&world, near));
+    TEST_TRUE(KinematicTestRayFindsCheck(&world, near_body));
     TEST_EQUAL(KinematicTestRayDown(&world, 0.1, 0.0).u, U32_MAX);
-    TEST_TRUE(KinematicTestRayFindsCheck(&world, far));
+    TEST_TRUE(KinematicTestRayFindsCheck(&world, far_body));
     TEST_EQUAL(world.pipeline.bvh[DS_MOTION_KINEMATIC].leaf.count, 2);
 
     KinematicTestWorldFree(&world);

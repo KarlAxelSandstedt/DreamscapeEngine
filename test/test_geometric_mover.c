@@ -431,35 +431,35 @@ static struct test_Output MoverHitOrderTest(struct test_Environment *env)
     struct mover_TestWorld world;
 
     const v3 hw = V3(0.25f, 2.0f, 2.0f);
-    const v3 near = V3(3.25f, 0.0f, 0.0f);
-    const v3 far = V3(4.25f, 0.0f, 0.0f);
+    const v3 near_center = V3(3.25f, 0.0f, 0.0f);
+    const v3 far_center = V3(4.25f, 0.0f, 0.0f);
 
     MoverTestWorldAlloc(&world, V3F64(0.0, 0.0, 0.0));
-    MoverTestBox(&world, hw, near, QIdentity(), 0);
-    MoverTestBox(&world, hw, far, QIdentity(), 1);
+    MoverTestBox(&world, hw, near_center, QIdentity(), 0);
+    MoverTestBox(&world, hw, far_center, QIdentity(), 1);
     MoverTestHit(out, &world, "static near, dynamic far");
     MoverTestWorldDealloc(&world);
 
     MoverTestWorldAlloc(&world, V3F64(0.0, 0.0, 0.0));
-    MoverTestBox(&world, hw, near, QIdentity(), 1);
-    MoverTestBox(&world, hw, far, QIdentity(), 0);
+    MoverTestBox(&world, hw, near_center, QIdentity(), 1);
+    MoverTestBox(&world, hw, far_center, QIdentity(), 0);
     MoverTestHit(out, &world, "dynamic near, static far");
     MoverTestWorldDealloc(&world);
 
     MoverTestWorldAlloc(&world, V3F64(0.0, 0.0, 0.0));
-    MoverTestBox(&world, hw, far, QIdentity(), 0);
-    MoverTestBox(&world, hw, near, QIdentity(), 0);
+    MoverTestBox(&world, hw, far_center, QIdentity(), 0);
+    MoverTestBox(&world, hw, near_center, QIdentity(), 0);
     MoverTestHit(out, &world, "far added first");
     MoverTestWorldDealloc(&world);
 
     MoverTestWorldAlloc(&world, V3F64(0.0, 0.0, 0.0));
     MoverTestGrid(&world, 10, 1.0f, V3(3.0f, -5.0f, -5.0f), MoverTestFacingMinusX());
-    MoverTestBox(&world, hw, far, QIdentity(), 0);
+    MoverTestBox(&world, hw, far_center, QIdentity(), 0);
     MoverTestHit(out, &world, "mesh near, box far");
     MoverTestWorldDealloc(&world);
 
     MoverTestWorldAlloc(&world, V3F64(0.0, 0.0, 0.0));
-    MoverTestBox(&world, hw, near, QIdentity(), 0);
+    MoverTestBox(&world, hw, near_center, QIdentity(), 0);
     MoverTestGrid(&world, 10, 1.0f, V3(4.0f, -5.0f, -5.0f), MoverTestFacingMinusX());
     MoverTestHit(out, &world, "box near, mesh far");
     MoverTestWorldDealloc(&world);

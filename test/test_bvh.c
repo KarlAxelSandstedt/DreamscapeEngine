@@ -1058,8 +1058,8 @@ struct test_Output DBVHSubtreesOnWalkTest(struct test_Environment *env)
         shape += 1;
         for (u32 k = 0; i == 0 && k < 3; ++k)
         {
-            const struct aabb small = { .min = V3Sub(far_center[k], V3(0.1f, 0.1f, 0.1f)), .max = V3Add(far_center[k], V3(0.1f, 0.1f, 0.1f)) };
-            BVHInsert(&deep, shape, shape, &small, 0, 0, 0);
+            const struct aabb small_box = { .min = V3Sub(far_center[k], V3(0.1f, 0.1f, 0.1f)), .max = V3Add(far_center[k], V3(0.1f, 0.1f, 0.1f)) };
+            BVHInsert(&deep, shape, shape, &small_box, 0, 0, 0);
             shape += 1;
         }
     }
@@ -2437,13 +2437,13 @@ struct test_Output MeshTest(struct test_Environment *env)
         const u32 tri_count = 500;
         struct aabb *box = ArenaPush(env->mem_1, tri_count*sizeof(struct aabb));
         struct mesh mesh = BVHTestMesh(env->mem_1, box, tri_count);
-        struct arena small = ArenaAlloc(env->mem_1, 1024);
-        TEST_NOT_ZERO(small.mem_size);
-        const u64 mem_left = small.mem_left;
-        MeshConstruct(&small, &mesh);
-        TEST_TRUE(mesh.bvh.leaf.buf == NULL && mesh.bvh.node.buf == NULL && small.mem_left == mem_left);
-        MeshConstruct(&small, &none);
-        TEST_TRUE(none.bvh.leaf.buf == NULL && none.bvh.node.buf == NULL && small.mem_left == mem_left);
+        struct arena small_arena = ArenaAlloc(env->mem_1, 1024);
+        TEST_NOT_ZERO(small_arena.mem_size);
+        const u64 mem_left = small_arena.mem_left;
+        MeshConstruct(&small_arena, &mesh);
+        TEST_TRUE(mesh.bvh.leaf.buf == NULL && mesh.bvh.node.buf == NULL && small_arena.mem_left == mem_left);
+        MeshConstruct(&small_arena, &none);
+        TEST_TRUE(none.bvh.leaf.buf == NULL && none.bvh.node.buf == NULL && small_arena.mem_left == mem_left);
         ArenaPopRecord(env->mem_1);
     }
 
@@ -3293,7 +3293,7 @@ struct BVHPerfSizesCount
     u64 tables;             /* split bins with more than 4 sub-bins holding leaves */
     u64 forced;             /* split bins with every leaf in one sub-bin */
     u64 binned;             /* leaves binned, summed over the split bins */
-    u64 small;              /* nodes of 2 to 4 leaves */
+    u64 small_nodes;        /* nodes of 2 to 4 leaves */
     u64 split_by_size[4];   /* split bins of 5-8, 9-16, 17-64, 65+ leaves */
 };
 
@@ -3424,7 +3424,7 @@ static void BVHPerfSizesCountTree(struct BVHPerfSizesCount *count, struct arena 
 
         if (node->count <= 4)
         {
-            count->small += 1;
+            count->small_nodes += 1;
             continue;
         }
 
@@ -3521,7 +3521,7 @@ static void BVHPerfSizesFree(void *args)
         in->tree_count, in->leaf_count, in->rounds, in->period, repeated ? "yes" : "no");
     fprintf(stdout, "\t\tper tree: %.3f split bins (%.3f run the tables, %.3f forced), %.3f leaves binned, %.3f small nodes\n",
         (f64) count.split / trees, (f64) count.tables / trees, (f64) count.forced / trees, (f64) count.binned / trees,
-        (f64) count.small / trees);
+        (f64) count.small_nodes / trees);
     fprintf(stdout, "\t\tsplit bins per tree by leaves 5-8 / 9-16 / 17-64 / 65+: %.3f / %.3f / %.3f / %.3f\n",
         (f64) count.split_by_size[0] / trees, (f64) count.split_by_size[1] / trees,
         (f64) count.split_by_size[2] / trees, (f64) count.split_by_size[3] / trees);
@@ -3560,7 +3560,7 @@ struct test_Output BVHPerfSizesTest(struct test_Environment *env)
         }
         u32 same = count[0].split == count[1].split && count[0].tables == count[1].tables;
         same = same && count[0].forced == count[1].forced && count[0].binned == count[1].binned;
-        same = same && count[0].small == count[1].small;
+        same = same && count[0].small_nodes == count[1].small_nodes;
         for (u32 size = 0; size < 4; ++size)
         {
             same = same && count[0].split_by_size[size] == count[1].split_by_size[size];
@@ -5344,7 +5344,7 @@ struct BVHPerfCastPartsInput
     struct BVHPerfHeap          heap;
     BVHPerfHeapPush *           heap_push;
     BVHPerfHeapPop *            heap_pop;
-    u32f32 *                    small;          /* the unsorted and the sorted array */
+    u32f32 *                    small_tuples;   /* the unsorted and the sorted array */
     f32 *                       small_t;        /* SIMD queues: t, +inf past count */
     u32 *                       small_id;
     u32                         small_capacity; /* queue_max rounded up to 4 */
@@ -5668,7 +5668,7 @@ static void *BVHPerfCastPartsInit(void)
     {
         in->small_capacity = 4;
     }
-    in->small = ds_Alloc((in->queue_max + 1)*sizeof(u32f32), DS_CACHE_LINE);
+    in->small_tuples = ds_Alloc((in->queue_max + 1)*sizeof(u32f32), DS_CACHE_LINE);
     in->small_t = ds_Alloc(in->small_capacity*sizeof(f32), DS_CACHE_LINE);
     in->small_id = ds_Alloc(in->small_capacity*sizeof(u32), DS_CACHE_LINE);
     for (u32 i = 0; i < in->small_capacity; ++i)
@@ -5821,10 +5821,10 @@ enum BVHPerfQueue
 {
     BVH_PERF_QUEUE_MQ,                  /* in->queue */
     BVH_PERF_QUEUE_HEAP,                /* in->heap, the walks as loops, inlined */
-    BVH_PERF_QUEUE_UNSORTED_SCALAR,     /* small[]: pop scans for the minimum */
+    BVH_PERF_QUEUE_UNSORTED_SCALAR,     /* small_tuples[]: pop scans for the minimum */
     BVH_PERF_QUEUE_UNSORTED_SIMD_USED,  /* small_t[], small_id[]: 4 lanes, used blocks */
     BVH_PERF_QUEUE_UNSORTED_SIMD_ALL,   /* small_t[], small_id[]: 4 lanes, all blocks */
-    BVH_PERF_QUEUE_SORTED,              /* small[]: descending, pop takes the last */
+    BVH_PERF_QUEUE_SORTED,              /* small_tuples[]: descending, pop takes the last */
 };
 
 static ds_ForceInline void BVHPerfQueueFlush(struct BVHPerfCastPartsInput *in, u32 *count, const u32 queue)
@@ -5862,17 +5862,17 @@ static ds_ForceInline void BVHPerfQueuePush(struct BVHPerfCastPartsInput *in, u3
     }
     else if (queue == BVH_PERF_QUEUE_UNSORTED_SCALAR)
     {
-        in->small[n] = tuple;
+        in->small_tuples[n] = tuple;
     }
     else if (queue == BVH_PERF_QUEUE_SORTED)
     {
         u32 i = n;
-        while (i && in->small[i - 1].f < tuple.f)
+        while (i && in->small_tuples[i - 1].f < tuple.f)
         {
-            in->small[i] = in->small[i - 1];
+            in->small_tuples[i] = in->small_tuples[i - 1];
             i -= 1;
         }
-        in->small[i] = tuple;
+        in->small_tuples[i] = tuple;
     }
     else
     {
@@ -5897,7 +5897,7 @@ static ds_ForceInline u32f32 BVHPerfQueuePop(struct BVHPerfCastPartsInput *in, u
 
     if (queue == BVH_PERF_QUEUE_SORTED)
     {
-        return in->small[n];
+        return in->small_tuples[n];
     }
 
     if (queue == BVH_PERF_QUEUE_UNSORTED_SCALAR)
@@ -5905,14 +5905,14 @@ static ds_ForceInline u32f32 BVHPerfQueuePop(struct BVHPerfCastPartsInput *in, u
         u32 best = 0;
         for (u32 i = 1; i <= n; ++i)
         {
-            if (in->small[i].f < in->small[best].f)
+            if (in->small_tuples[i].f < in->small_tuples[best].f)
             {
                 best = i;
             }
         }
 
-        const u32f32 top = in->small[best];
-        in->small[best] = in->small[n];
+        const u32f32 top = in->small_tuples[best];
+        in->small_tuples[best] = in->small_tuples[n];
         return top;
     }
 
@@ -6223,7 +6223,7 @@ static void BVHPerfCastPartsFree(void *args)
 
     MQDealloc(&in->queue);
     ds_Free(in->heap.element);
-    ds_Free(in->small);
+    ds_Free(in->small_tuples);
     ds_Free(in->small_t);
     ds_Free(in->small_id);
     ds_Free(in->ray);

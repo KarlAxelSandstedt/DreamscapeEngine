@@ -1288,24 +1288,24 @@ struct test_Output ToiMeshAnchorTest(struct test_Environment *env)
     ToiTestArgInit(&convex, &box, transform, box.center_of_mass);
     const f32 toi_plain = ds_TimeOfImpactConcave(env->mem_2, &mesh, &convex, 1.0f);
 
-    const v3f64 far = V3F64(10000.0, 0.0, -10000.0);
-    const ds_TransformWorld mesh_world = { .rotation = QIdentity(), .position = far };
+    const v3f64 far_position = V3F64(10000.0, 0.0, -10000.0);
+    const ds_TransformWorld mesh_world = { .rotation = QIdentity(), .position = far_position };
     const ds_TransformWorld box_world[2] =
     {
-        { .rotation = QIdentity(), .position = V3F64Add(far, V3Promote(transform[0].position)) },
-        { .rotation = QIdentity(), .position = V3F64Add(far, V3Promote(transform[1].position)) },
+        { .rotation = QIdentity(), .position = V3F64Add(far_position, V3Promote(transform[0].position)) },
+        { .rotation = QIdentity(), .position = V3F64Add(far_position, V3Promote(transform[1].position)) },
     };
 
     struct ds_TimeOfImpactArg mesh_far;
-    ds_TimeOfImpactArgMesh(&mesh_far, &room, &t_identity, &mesh_world, far);
+    ds_TimeOfImpactArgMesh(&mesh_far, &room, &t_identity, &mesh_world, far_position);
     struct ds_TimeOfImpactArg convex_far;
-    ToiTestArgInitWorld(&convex_far, &box, &t_identity, box_world, box.center_of_mass, far);
+    ToiTestArgInitWorld(&convex_far, &box, &t_identity, box_world, box.center_of_mass, far_position);
     const f32 toi = ds_TimeOfImpactConcave(env->mem_2, &mesh_far, &convex_far, 1.0f);
     TEST_EQUAL(toi_plain, toi);
 
-    const v3f64 near = V3F64Add(far, V3F64(0.25, 0.5, -0.75));
-    ds_TimeOfImpactArgMesh(&mesh_far, &room, &t_identity, &mesh_world, near);
-    ToiTestArgInitWorld(&convex_far, &box, &t_identity, box_world, box.center_of_mass, near);
+    const v3f64 near_origin = V3F64Add(far_position, V3F64(0.25, 0.5, -0.75));
+    ds_TimeOfImpactArgMesh(&mesh_far, &room, &t_identity, &mesh_world, near_origin);
+    ToiTestArgInitWorld(&convex_far, &box, &t_identity, box_world, box.center_of_mass, near_origin);
     u32 count = 0;
     const u32 *candidate = ToiTestMeshCandidates(env->mem_2, &count, &mesh_far, &convex_far, F32_INFINITY, 0);
     const f32 toi_near = ds_TimeOfImpactConcave(env->mem_2, &mesh_far, &convex_far, 1.0f);
@@ -1420,13 +1420,13 @@ static void ToiTestMeshScenarioRun(struct toi_TestMeshCount *count, struct arena
         u32 candidate_all_count = 0;
         const u32 *candidate_all = ToiTestMeshCandidates(mem, &candidate_all_count, &mesh_arg, &convex, reach, 0);
         const f32 target = F32Max(slop, convex.margin - slop);
-        f32 far = 0.0f;
+        f32 far_offset = 0.0f;
         if (!scenario->anchored)
         {
-            far = (f32) scenario->offset;
+            far_offset = (f32) scenario->offset;
         }
 
-        const f32 noise = 64.0f*F32_EPSILON*(far + 2.0f*cells + 4.0f*reach);
+        const f32 noise = 64.0f*F32_EPSILON*(far_offset + 2.0f*cells + 4.0f*reach);
 
         count->sweeps += 1;
         if (ToiTestMeshDistance(&mesh_arg, &convex, candidate, candidate_count, 0.0f) <= target + tol)

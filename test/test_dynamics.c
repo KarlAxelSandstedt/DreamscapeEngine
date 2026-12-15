@@ -3428,12 +3428,12 @@ static u32 SensorFilterTestRun(void)
     /* the small sensor at x 4, then the big one around everything */
     prefab.pool_flags = DS_SHAPE_SENSOR;
     const ds_BodyId small_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(4.0f, 1.0f, 0.0f), 30);
-    const ds_ShapeId small = ds_ShapeAdd(&pipeline, &prefab, &t_identity, small_body, 0, 0, 0, 31);
+    const ds_ShapeId small_id = ds_ShapeAdd(&pipeline, &prefab, &t_identity, small_body, 0, 0, 0, 31);
     prefab.cshape = zone_cshape;
     const ds_BodyId big_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, 1.0f, 0.0f), 40);
     const ds_ShapeId big = ds_ShapeAdd(&pipeline, &prefab, &t_identity, big_body, 0, 0, 0, 41);
 
-    const struct ds_Shape *small_shape = ds_ShapeLookup(&pipeline, small).address;
+    const struct ds_Shape *small_shape = ds_ShapeLookup(&pipeline, small_id).address;
     const struct ds_Shape *big_shape = ds_ShapeLookup(&pipeline, big).address;
     /* both sensors are leaves of the static sensor tree, with the search's filter */
     const struct BVH *sensor_bvh = &pipeline.static_sensor_bvh;
@@ -3529,7 +3529,7 @@ static u32 SensorFilterTestRun(void)
 
     SnapshotTestTick(&pipeline);
     const u32 big_sensor = ds_SensorLookup(&pipeline, big).index;
-    const struct ds_Sensor *small_sensor = ds_SensorLookup(&pipeline, small).address;
+    const struct ds_Sensor *small_sensor = ds_SensorLookup(&pipeline, small_id).address;
     u32 pairs = pipeline.sensor_shape_pair_pool.count == 3 && small_sensor->shape_pair_list.count == 0;
     for (u32 i = 0; pairs && i < 3; ++i)
     {
@@ -6522,8 +6522,8 @@ static struct test_Output DynamicsBodyExtentTest(struct test_Environment *env)
         for (u32 i = 0; i < 3; ++i)
         {
             const struct aabb bbox = c_ShapeBbox(slot[i].address, t + i);
-            const v3 far = V3Max(V3Abs(V3Sub(bbox.min, sim->local_center_of_mass)), V3Abs(V3Sub(bbox.max, sim->local_center_of_mass)));
-            extent = V3Max(extent, far);
+            const v3 far_corner = V3Max(V3Abs(V3Sub(bbox.min, sim->local_center_of_mass)), V3Abs(V3Sub(bbox.max, sim->local_center_of_mass)));
+            extent = V3Max(extent, far_corner);
         }
         TEST_NOT_ZERO(DynamicsTestNear(sim->min_extent, 0.2f, 1.0f));
         TEST_NOT_ZERO(DynamicsTestNear(sim->max_extent.x, extent.x, 1.0f) && DynamicsTestNear(sim->max_extent.y, extent.y, 1.0f) && DynamicsTestNear(sim->max_extent.z, extent.z, 1.0f));
@@ -9381,9 +9381,9 @@ static struct test_Output DynamicsSpeculativeSphereTest(struct test_Environment 
     ds_DynamicsConfigUpdatePending(&pipeline);
 
     const struct c_Shape big = { .type = C_SHAPE_SPHERE, .sphere.radius = 10.0f };
-    const struct c_Shape small = { .type = C_SHAPE_SPHERE, .sphere.radius = 0.5f };
+    const struct c_Shape small_sphere = { .type = C_SHAPE_SPHERE, .sphere.radius = 0.5f };
     const struct slot big_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("spec_big"), &big);
-    const struct slot small_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("spec_small"), &small);
+    const struct slot small_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("spec_small"), &small_sphere);
     const struct ds_BodyPrefab static_prefab = { .motion = DS_MOTION_STATIC };
     const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
     const ds_Transform t_local = ds_TransformIdentity();
