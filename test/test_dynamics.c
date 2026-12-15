@@ -3428,12 +3428,12 @@ static u32 SensorFilterTestRun(void)
     /* the small sensor at x 4, then the big one around everything */
     prefab.pool_flags = DS_SHAPE_SENSOR;
     const ds_BodyId small_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(4.0f, 1.0f, 0.0f), 30);
-    const ds_ShapeId small = ds_ShapeAdd(&pipeline, &prefab, &t_identity, small_body, 0, 0, 0, 31);
+    const ds_ShapeId small_id = ds_ShapeAdd(&pipeline, &prefab, &t_identity, small_body, 0, 0, 0, 31);
     prefab.cshape = zone_cshape;
     const ds_BodyId big_body = SensorFetchTestBody(&pipeline, DS_MOTION_STATIC, V3(0.0f, 1.0f, 0.0f), 40);
     const ds_ShapeId big = ds_ShapeAdd(&pipeline, &prefab, &t_identity, big_body, 0, 0, 0, 41);
 
-    const struct ds_Shape *small_shape = ds_ShapeLookup(&pipeline, small).address;
+    const struct ds_Shape *small_shape = ds_ShapeLookup(&pipeline, small_id).address;
     const struct ds_Shape *big_shape = ds_ShapeLookup(&pipeline, big).address;
     /* both sensors are leaves of the static sensor tree, with the search's filter */
     const struct BVH *sensor_bvh = &pipeline.static_sensor_bvh;
@@ -3529,7 +3529,7 @@ static u32 SensorFilterTestRun(void)
 
     SnapshotTestTick(&pipeline);
     const u32 big_sensor = ds_SensorLookup(&pipeline, big).index;
-    const struct ds_Sensor *small_sensor = ds_SensorLookup(&pipeline, small).address;
+    const struct ds_Sensor *small_sensor = ds_SensorLookup(&pipeline, small_id).address;
     u32 pairs = pipeline.sensor_shape_pair_pool.count == 3 && small_sensor->shape_pair_list.count == 0;
     for (u32 i = 0; pairs && i < 3; ++i)
     {
@@ -6522,8 +6522,8 @@ static struct test_Output DynamicsBodyExtentTest(struct test_Environment *env)
         for (u32 i = 0; i < 3; ++i)
         {
             const struct aabb bbox = c_ShapeBbox(slot[i].address, t + i);
-            const v3 far = V3Max(V3Abs(V3Sub(bbox.min, sim->local_center_of_mass)), V3Abs(V3Sub(bbox.max, sim->local_center_of_mass)));
-            extent = V3Max(extent, far);
+            const v3 far_corner = V3Max(V3Abs(V3Sub(bbox.min, sim->local_center_of_mass)), V3Abs(V3Sub(bbox.max, sim->local_center_of_mass)));
+            extent = V3Max(extent, far_corner);
         }
         TEST_NOT_ZERO(DynamicsTestNear(sim->min_extent, 0.2f, 1.0f));
         TEST_NOT_ZERO(DynamicsTestNear(sim->max_extent.x, extent.x, 1.0f) && DynamicsTestNear(sim->max_extent.y, extent.y, 1.0f) && DynamicsTestNear(sim->max_extent.z, extent.z, 1.0f));
@@ -9381,9 +9381,9 @@ static struct test_Output DynamicsSpeculativeSphereTest(struct test_Environment 
     ds_DynamicsConfigUpdatePending(&pipeline);
 
     const struct c_Shape big = { .type = C_SHAPE_SPHERE, .sphere.radius = 10.0f };
-    const struct c_Shape small = { .type = C_SHAPE_SPHERE, .sphere.radius = 0.5f };
+    const struct c_Shape small_sphere = { .type = C_SHAPE_SPHERE, .sphere.radius = 0.5f };
     const struct slot big_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("spec_big"), &big);
-    const struct slot small_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("spec_small"), &small);
+    const struct slot small_slot = c_ShapeDBAdd(&cshape_db, Utf8Inline("spec_small"), &small_sphere);
     const struct ds_BodyPrefab static_prefab = { .motion = DS_MOTION_STATIC };
     const struct ds_BodyPrefab dynamic_prefab = { .motion = DS_MOTION_DYNAMIC, .gravity_scale = 1.0f };
     const ds_Transform t_local = ds_TransformIdentity();
@@ -9853,16 +9853,15 @@ static u32 DynamicsWarmMetricsReport(const char *name, const struct ds_DynamicsM
 static struct test_Output DynamicsWarmStartMetricsTest(struct test_Environment *env)
 {
     struct test_Output output = { .success = 1, .id = __func__ };
-    (void) env;
 
     const struct c_Shape box = { .type = C_SHAPE_CONVEX_HULL };
     const struct c_Shape capsule = { .type = C_SHAPE_CAPSULE, .capsule = { .half_height = 0.5f, .radius = 0.25f } };
     const struct c_Shape sphere = { .type = C_SHAPE_SPHERE, .sphere = { .radius = 0.3f } };
     const q lying = QUnitAxisAngle(V3(0.0f, 0.0f, 1.0f), 0.5f * F32_PI);
 
-    /* resting pile: the ground first (shape 0 of every ground contact) */
-    struct dynamics_WarmScene pile = { 0 };
-    DynamicsWarmSceneAdd(&pile, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(10.0f, 0.5f, 10.0f), .position = V3(0.0f, -0.5f, 0.0f), .rotation = QIdentity(), .dynamic = 0, .friction = 0.6f });
+    /* resting pile: the ground first (shape 0 of every ground contact). A scene is 336 kB: arena, not stack. */
+    struct dynamics_WarmScene *pile = ArenaPushAlignedZero(env->mem_1, sizeof(struct dynamics_WarmScene), DS_CACHE_LINE);
+    DynamicsWarmSceneAdd(pile, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(10.0f, 0.5f, 10.0f), .position = V3(0.0f, -0.5f, 0.0f), .rotation = QIdentity(), .dynamic = 0, .friction = 0.6f });
     const u32 layers = 4;
     for (u32 k = 0; k < layers; ++k)
     {
@@ -9872,53 +9871,53 @@ static struct test_Output DynamicsWarmStartMetricsTest(struct test_Environment *
         {
             for (u32 j = 0; j < n; ++j)
             {
-                DynamicsWarmSceneAdd(&pile, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(0.5f, 0.5f, 0.5f), .position = V3(offset + (f32) i, (f32) k + 0.5f, offset + (f32) j), .rotation = QIdentity(), .dynamic = 1, .friction = 0.6f });
+                DynamicsWarmSceneAdd(pile, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(0.5f, 0.5f, 0.5f), .position = V3(offset + (f32) i, (f32) k + 0.5f, offset + (f32) j), .rotation = QIdentity(), .dynamic = 1, .friction = 0.6f });
             }
         }
     }
     for (u32 i = 0; i < 4; ++i)
     {
         const f32 x = 4.0f + 1.5f * (f32) i;
-        DynamicsWarmSceneAdd(&pile, &(struct dynamics_WarmShape) { .shape = capsule, .position = V3(x, 0.25f, 3.0f), .rotation = lying, .dynamic = 1, .friction = 0.6f });
-        DynamicsWarmSceneAdd(&pile, &(struct dynamics_WarmShape) { .shape = capsule, .position = V3(x, 0.75f, -3.0f), .rotation = QIdentity(), .dynamic = 1, .friction = 0.6f });
-        DynamicsWarmSceneAdd(&pile, &(struct dynamics_WarmShape) { .shape = sphere, .position = V3(-x, 0.3f, 3.0f), .rotation = QIdentity(), .dynamic = 1, .friction = 0.6f });
-        DynamicsWarmSceneAdd(&pile, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(0.5f, 0.5f, 0.5f), .position = V3(-x, 0.5f, -3.0f), .rotation = QIdentity(), .dynamic = 1, .friction = 0.6f });
+        DynamicsWarmSceneAdd(pile, &(struct dynamics_WarmShape) { .shape = capsule, .position = V3(x, 0.25f, 3.0f), .rotation = lying, .dynamic = 1, .friction = 0.6f });
+        DynamicsWarmSceneAdd(pile, &(struct dynamics_WarmShape) { .shape = capsule, .position = V3(x, 0.75f, -3.0f), .rotation = QIdentity(), .dynamic = 1, .friction = 0.6f });
+        DynamicsWarmSceneAdd(pile, &(struct dynamics_WarmShape) { .shape = sphere, .position = V3(-x, 0.3f, 3.0f), .rotation = QIdentity(), .dynamic = 1, .friction = 0.6f });
+        DynamicsWarmSceneAdd(pile, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(0.5f, 0.5f, 0.5f), .position = V3(-x, 0.5f, -3.0f), .rotation = QIdentity(), .dynamic = 1, .friction = 0.6f });
     }
     /* a box on a lying capsule and a sphere on a box: dynamic-dynamic pairs of mixed types */
-    DynamicsWarmSceneAdd(&pile, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(0.5f, 0.5f, 0.5f), .position = V3(4.0f, 1.0f, 3.0f), .rotation = QIdentity(), .dynamic = 1, .friction = 0.6f });
-    DynamicsWarmSceneAdd(&pile, &(struct dynamics_WarmShape) { .shape = sphere, .position = V3(-4.0f, 1.3f, -3.0f), .rotation = QIdentity(), .dynamic = 1, .friction = 0.6f });
+    DynamicsWarmSceneAdd(pile, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(0.5f, 0.5f, 0.5f), .position = V3(4.0f, 1.0f, 3.0f), .rotation = QIdentity(), .dynamic = 1, .friction = 0.6f });
+    DynamicsWarmSceneAdd(pile, &(struct dynamics_WarmShape) { .shape = sphere, .position = V3(-4.0f, 1.3f, -3.0f), .rotation = QIdentity(), .dynamic = 1, .friction = 0.6f });
 
     /* slope: 20 degrees, the ground first; low friction so the box keeps sliding; the capsule lies across the fall line */
     const f32 angle = 20.0f * F32_PI / 180.0f;
     const q slope = QUnitAxisAngle(V3(0.0f, 0.0f, 1.0f), angle);
     const v3 n = QUnitRotate(slope, V3(0.0f, 1.0f, 0.0f));
     const v3 up = QUnitRotate(slope, V3(1.0f, 0.0f, 0.0f));     /* uphill along the slope */
-    struct dynamics_WarmScene ramp = { 0 };
-    DynamicsWarmSceneAdd(&ramp, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(60.0f, 0.5f, 10.0f), .position = V3Scale(n, -0.5f), .rotation = slope, .dynamic = 0, .friction = 0.1f });
+    struct dynamics_WarmScene *ramp = ArenaPushAlignedZero(env->mem_1, sizeof(struct dynamics_WarmScene), DS_CACHE_LINE);
+    DynamicsWarmSceneAdd(ramp, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(60.0f, 0.5f, 10.0f), .position = V3Scale(n, -0.5f), .rotation = slope, .dynamic = 0, .friction = 0.1f });
     for (u32 i = 0; i < 4; ++i)
     {
         const v3 base = V3Scale(up, 40.0f - 3.0f * (f32) i);
-        DynamicsWarmSceneAdd(&ramp, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(0.5f, 0.5f, 0.5f), .position = V3Add(base, V3Add(V3Scale(n, 0.5f), V3(0.0f, 0.0f, -4.0f))), .rotation = slope, .dynamic = 1, .friction = 0.1f });
-        DynamicsWarmSceneAdd(&ramp, &(struct dynamics_WarmShape) { .shape = capsule, .position = V3Add(base, V3Add(V3Scale(n, 0.25f), V3(0.0f, 0.0f, 0.0f))), .rotation = QMul(slope, lying), .dynamic = 1, .friction = 0.1f });
-        DynamicsWarmSceneAdd(&ramp, &(struct dynamics_WarmShape) { .shape = sphere, .position = V3Add(base, V3Add(V3Scale(n, 0.3f), V3(0.0f, 0.0f, 4.0f))), .rotation = QIdentity(), .dynamic = 1, .friction = 0.1f });
+        DynamicsWarmSceneAdd(ramp, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(0.5f, 0.5f, 0.5f), .position = V3Add(base, V3Add(V3Scale(n, 0.5f), V3(0.0f, 0.0f, -4.0f))), .rotation = slope, .dynamic = 1, .friction = 0.1f });
+        DynamicsWarmSceneAdd(ramp, &(struct dynamics_WarmShape) { .shape = capsule, .position = V3Add(base, V3Add(V3Scale(n, 0.25f), V3(0.0f, 0.0f, 0.0f))), .rotation = QMul(slope, lying), .dynamic = 1, .friction = 0.1f });
+        DynamicsWarmSceneAdd(ramp, &(struct dynamics_WarmShape) { .shape = sphere, .position = V3Add(base, V3Add(V3Scale(n, 0.3f), V3(0.0f, 0.0f, 4.0f))), .rotation = QIdentity(), .dynamic = 1, .friction = 0.1f });
     }
 
     /* the aligned four-box stack of DynamicsRestingStackTest: coincident edges, degenerate clipping */
-    struct dynamics_WarmScene stack = { 0 };
-    DynamicsWarmSceneAdd(&stack, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(5.0f, 0.5f, 5.0f), .position = V3(0.0f, -0.5f, 0.0f), .rotation = QIdentity(), .dynamic = 0, .friction = 0.8f });
+    struct dynamics_WarmScene *stack = ArenaPushAlignedZero(env->mem_1, sizeof(struct dynamics_WarmScene), DS_CACHE_LINE);
+    DynamicsWarmSceneAdd(stack, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(5.0f, 0.5f, 5.0f), .position = V3(0.0f, -0.5f, 0.0f), .rotation = QIdentity(), .dynamic = 0, .friction = 0.8f });
     for (u32 i = 1; i < 5; ++i)
     {
-        DynamicsWarmSceneAdd(&stack, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(0.5f, 0.5f, 0.5f), .position = V3(0.0f, (f32) i - 0.5f, 0.0f), .rotation = QIdentity(), .dynamic = 1, .friction = 1.0f });
+        DynamicsWarmSceneAdd(stack, &(struct dynamics_WarmShape) { .shape = box, .hw = V3(0.5f, 0.5f, 0.5f), .position = V3(0.0f, (f32) i - 0.5f, 0.0f), .rotation = QIdentity(), .dynamic = 1, .friction = 1.0f });
     }
 
     struct ds_DynamicsMetrics m;
-    DynamicsWarmSceneRun(&m, &stack, 0, DYNAMICS_TEST_SETTLE_TICKS);
+    DynamicsWarmSceneRun(&m, stack, 0, DYNAMICS_TEST_SETTLE_TICKS);
     TEST_NOT_ZERO(DynamicsWarmMetricsReport("aligned stack, settling", &m, DYNAMICS_TEST_SETTLE_TICKS));
-    DynamicsWarmSceneRun(&m, &stack, DYNAMICS_TEST_SETTLE_TICKS, DYNAMICS_TEST_MEASURE_TICKS);
+    DynamicsWarmSceneRun(&m, stack, DYNAMICS_TEST_SETTLE_TICKS, DYNAMICS_TEST_MEASURE_TICKS);
     TEST_NOT_ZERO(DynamicsWarmMetricsReport("aligned stack", &m, DYNAMICS_TEST_MEASURE_TICKS));
-    DynamicsWarmSceneRun(&m, &pile, DYNAMICS_TEST_SETTLE_TICKS, DYNAMICS_TEST_MEASURE_TICKS);
+    DynamicsWarmSceneRun(&m, pile, DYNAMICS_TEST_SETTLE_TICKS, DYNAMICS_TEST_MEASURE_TICKS);
     TEST_NOT_ZERO(DynamicsWarmMetricsReport("resting pile", &m, DYNAMICS_TEST_MEASURE_TICKS));
-    DynamicsWarmSceneRun(&m, &ramp, 30, 150);
+    DynamicsWarmSceneRun(&m, ramp, 30, 150);
     TEST_NOT_ZERO(DynamicsWarmMetricsReport("slope", &m, 150));
 
     return output;

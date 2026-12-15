@@ -1136,8 +1136,8 @@ static struct test_Output SlabAllocTest(struct test_Environment *env)
     TEST_EQUAL(mem_left_before_dealloc, env->mem_1->mem_left);
     TEST_EQUAL(NULL, slab.buf);
 
-    struct arena small = ArenaAlloc(env->mem_1, 4*1024);
-    TEST_EQUAL(0, ds_TSlabAlloc(&small, slab, 1024, 1));
+    struct arena small_arena = ArenaAlloc(env->mem_1, 4*1024);
+    TEST_EQUAL(0, ds_TSlabAlloc(&small_arena, slab, 1024, 1));
     TEST_EQUAL(NULL, slab.buf);
     TEST_EQUAL(NULL, slab.shared.magazine.thread);
     ArenaPopRecord(env->mem_1);
