@@ -919,6 +919,63 @@ static struct test_Output SocketPortHeldTest(struct test_Environment *env)
 }
 
 /*
+ * The other order: a port an OS socket of this machine holds first (either IP version, on the any address or
+ * on the loopback address, with or without asking the OS to share the port) cannot be opened by a ds_Socket.
+ * The open is DS_SOCKET_ADDRESS_IN_USE and leaves sock closed; otherwise we would share the port with a
+ * program that was there before us. Once the OS socket is closed the same open succeeds.
+ */
+static struct test_Output SocketPortTakenTest(struct test_Environment *env)
+{
+    struct test_Output output = { .success = 1, .id = __func__ };
+
+    const int family[2] = { AF_INET, AF_INET6 };
+    u32 opened = 0;
+    u32 failures = 0;
+    for (u32 variant = 0; variant < 8; ++variant)
+    {
+        const int variant_family = family[variant & 1];
+        const u32 wildcard = (variant >> 1) & 1;
+        const u32 reuse = (variant >> 2) & 1;
+        u16 raw_port;
+        int os_error;
+        const rawSocket raw = SocketTestRawOpen(&raw_port, &os_error, variant_family, 0, wildcard, reuse);
+        if (raw == RAW_SOCKET_INVALID)
+        {
+            failures += 1;
+            continue;
+        }
+
+        struct ds_Socket sock = { .platform_handle = 7, .port = 7 };
+        const enum ds_SocketError err = ds_SocketTryOpen(&sock, raw_port);
+        if (err == DS_SOCKET_SUCCESS)
+        {
+            fprintf(stderr, "SocketPortTakenTest: a held port was opened (%s, %s address, reuse %u)\n",
+                    (variant_family == AF_INET) ? "IPv4" : "IPv6", (wildcard) ? "any" : "loopback", reuse);
+            opened += 1;
+        }
+        else
+        {
+            failures += err != DS_SOCKET_ADDRESS_IN_USE;
+            failures += sock.platform_handle != U64_MAX;
+            failures += sock.port != 0;
+        }
+
+        ds_SocketClose(&sock);
+
+        /* once the OS socket is closed the same open succeeds: the refusal above was its doing */
+        SocketTestRawClose(raw);
+        failures += ds_SocketTryOpen(&sock, raw_port) != DS_SOCKET_SUCCESS;
+        failures += sock.port != raw_port;
+        ds_SocketClose(&sock);
+    }
+
+    TEST_EQUAL(0, opened);
+    TEST_EQUAL(0, failures);
+
+    return output;
+}
+
+/*
  * A stream of datagrams (fixed seed) into one ds_Socket: datagrams of random size and bytes from a second
  * ds_Socket over either IP version, mixed with empty and oversized ones from an OS socket. Each valid one
  * arrives whole with its sender, each of the others is skipped, and nothing is written past the buffer.
@@ -1015,6 +1072,7 @@ static struct test_Output (*socket_tests[])(struct test_Environment *) =
     SocketUnreachableTest,
     SocketReplyTest,
     SocketPortHeldTest,
+    SocketPortTakenTest,
     SocketDatagramStreamTest,
     SocketAddressTextTest,
     SocketAddressTextFuzzTest,
