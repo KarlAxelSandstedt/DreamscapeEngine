@@ -40,6 +40,11 @@ TODO(Limitations):
       socket, not even for IPv4 peers. IPv6 switched off by a setting is fine: IPv4 works.
     - Receive and send buffer sizes are the OS defaults, which differ per platform (Linux
       keeps about 92 waiting datagrams of 1200 bytes, the rest are dropped). Set with N3.
+    - Destinations are not checked: a send to port 0, to the all-zero address (:: or
+      0.0.0.0) or to 255.255.255.255 does what the OS chooses. Linux refuses port 0 and
+      255.255.255.255 and delivers the all-zero address to this machine; Windows refuses
+      the all-zero address, takes port 0 (nothing arrives) and broadcasts 255.255.255.255
+      on the LAN. To be checked once per peer where an address enters the transport (N3).
     Details: agent_notes/net_sockets_closing_check.txt
 */
 

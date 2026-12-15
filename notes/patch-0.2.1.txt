@@ -114,7 +114,82 @@ Draft In Progress
 1.2 Transport Layer
 -------------------
 
+    The ds_Net struct is responsible for abstracting away and managing a client or server's
+    connection state, receiving and sending UDP packets. Regardless if the process is running
+    singleplayer, through steam, or a self-hosted, there will always be a client-server
+    connection from the process' perspective.
 
+    It is worth to emphasize that the API works with UDP packets; it is up to the layer 
+    above, the packet layer, to manage packet state, including spliting larger buffers into
+    datagrams for the transport layer to handle, dropping packets, and so on.
+
+    Every Client <-> Server is represented using a ds_Connection. The process then handles each
+    connection differently depending on type.
+
+    struct ds_Connection
+    {
+        u32 type;
+        ...
+    }
+
+    Every ds_Client and ds_Server stores a struct ds_Net in order to manage all its connections.
+
+    struct ds_Net
+    {
+        u32 flags;
+        ...
+    }
+
+    /*
+     * Every ds_Connection has one and only one of the following flags set as its type.
+     * Every ds_Net at least one of the following flags set as its connection options.
+     */
+    #define DS_NET_LOOPBACK (1u << 0) 
+    #define DS_NET_UDP      (1u << 1)
+    #define DS_NET_STEAM    (1u << 2)
+
+    With this setup, we may run a generalized multi-client-multi-server loop: 
+
+    MainLoop:
+    {
+        for client in clients:
+            client: build packets, send to connected server (local or external does not matter)
+        
+        for server in servers:
+            server: receive packets, state-management and send packets to clients
+
+        for clint in clients: 
+            client: receive packets.
+    }
+
+    
+    Loopback connections deserve some special attention. Packets sent through loopback 
+    connections should not and will not leave the process; instead, every loopback connection
+    would store a client and server packet queue, and the client and server would ping-pong
+    responses between each other:
+
+
+        client: send fills server_queue
+
+        server: responds to server_queue packets by filling client_queue
+
+        client: responds to client_queue packets
+
+1.3 Handshaking, Key-exchange and Connection Table
+--------------------------------------------------
+
+1.4 Packet Layer
+---------------
+
+    - Responsible for packet state management. Splits up buffers into multiple datagrams 
+      (1 packet == one or more datagrams?), and keeps them until the sucessfully got to their
+      destination or we've rebuild a whole received a whole packet? Presumably, a dropped
+      packet are partial packets we received but dropped due to the packets lifetime running
+      out of time, and no longer being relevant even if we managed to construct it in the 
+      future. Presumably, a dropped packet can also refer to packets we try to send but only 
+      arrives partially, or not at all, to its destination. All of this would suggest we either
+      get verified signal by dst that packet reached (seems bad, as this signal is unreliable
+      as well), or we assume correctness and only signals when stuff isn't right. 
 
 Camera Client/Server State Management
 -------------------------------------
