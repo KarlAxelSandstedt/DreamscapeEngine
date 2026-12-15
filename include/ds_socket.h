@@ -31,6 +31,16 @@ extern "C" {
 ds_socket.h
 ===========
 Basic cross-platform sockets API for sending and receiving UDP datagrams.
+
+TODO(Limitations):
+    - IPv6 link-local peers (fe80::...): the scope id (network interface) is not kept.
+      On a machine with several interfaces a reply may leave by the wrong one and be lost.
+      LAN play over IPv4 is not affected.
+    - A machine without IPv6 in the OS (Linux booted with ipv6.disable=1) cannot open a
+      socket, not even for IPv4 peers. IPv6 switched off by a setting is fine: IPv4 works.
+    - Receive and send buffer sizes are the OS defaults, which differ per platform (Linux
+      keeps about 92 waiting datagrams of 1200 bytes, the rest are dropped). Set with N3.
+    Details: agent_notes/net_sockets_closing_check.txt
 */
 
 /* 
@@ -78,7 +88,7 @@ void                ds_SocketApiShutdown(void);
  * port != 0: Custom chosen port
  */
 enum ds_SocketError ds_SocketTryOpen(struct ds_Socket *sock, const u16 port);
-/* Close socket  */
+/* Close socket. Safe on a closed socket. */
 void                ds_SocketClose(struct ds_Socket *sock);
 /* 
  * Send datagram over network. Returns 1 on successful platform syscall; 0 otherwise. 
@@ -95,6 +105,8 @@ u32                 ds_SocketTrySend(const struct ds_Socket *sock, const struct 
  *                            size is set to 0 and the result should be skipped. 
  *          DS_SOCKET_EMPTY if no datagrams are waiting to be processed.
  *          DS_SOCKET_ERROR_UNSPECIFIED if unexpected error occurred.
+ *
+ * ASSUMPTIONS: sock is open
  */
 enum ds_SocketError ds_SocketTryReceive(struct ds_SocketAddress *src, u8 buf[DS_DATAGRAM_SIZE_MAX], u32 *size, const struct ds_Socket *sock);
 /* 
