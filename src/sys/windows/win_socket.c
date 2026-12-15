@@ -59,6 +59,9 @@ enum ds_SocketError ds_SocketTryOpen(struct ds_Socket *sock, const u16 port)
     /* SIO_UDP_CONNRESET off: a datagram sent to a closed port must not fail a later receive */
     BOOL reset = FALSE;
     DWORD ignored = 0;
+    /* SO_EXCLUSIVEADDRUSE: no other socket may bind this port, on any address */
+    const BOOL exclusive = TRUE;
+    const char *exclusive_value = (const char *) &exclusive;
     int addr_size = sizeof(struct sockaddr_in6);
     struct sockaddr_in6 addr = { 0 };
     addr.sin6_family = AF_INET6;
@@ -76,6 +79,11 @@ enum ds_SocketError ds_SocketTryOpen(struct ds_Socket *sock, const u16 port)
         err = DS_SOCKET_ERROR_UNSPECIFIED;
     }
     else if (WSAIoctl(handle, SIO_UDP_CONNRESET, &reset, sizeof(reset), NULL, 0, &ignored, NULL, NULL) != 0)
+    {
+        LogSystemErrorCode(S_ERROR, WSAGetLastError());
+        err = DS_SOCKET_ERROR_UNSPECIFIED;
+    }
+    else if (setsockopt(handle, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, exclusive_value, sizeof(exclusive)) != 0)
     {
         LogSystemErrorCode(S_ERROR, WSAGetLastError());
         err = DS_SOCKET_ERROR_UNSPECIFIED;
