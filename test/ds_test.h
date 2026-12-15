@@ -176,5 +176,6 @@ extern struct suite_Correctness *ui_correctness_suite;
 extern struct suite_Correctness *simulation_correctness_suite;
 extern struct suite_Correctness *cmd_correctness_suite;
 extern struct suite_Correctness *rng_correctness_suite;
+extern struct suite_Correctness *socket_correctness_suite;
 
 #endif

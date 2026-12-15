@@ -205,6 +205,7 @@ add_subdirectory("${DS_SRC_PATH}/game")
 add_subdirectory("${DS_SRC_PATH}/simulation")
 add_subdirectory("${DS_SRC_PATH}/srv")
 add_subdirectory("${DS_SRC_PATH}/sys")
+add_subdirectory("${DS_SRC_PATH}/net")
 add_subdirectory("${DS_SRC_PATH}/misc")
 add_subdirectory("${DS_SRC_PATH}/renderer")
 add_subdirectory("${DS_SRC_PATH}/led")
@@ -220,6 +221,7 @@ target_link_libraries(${PROJECT_NAME}
 		"${PROJECT_NAME}::Containers"
 		"${PROJECT_NAME}::Math"
 		"${PROJECT_NAME}::Platform"
+		"${PROJECT_NAME}::Net"
 		"${PROJECT_NAME}::Asset"
 		"${PROJECT_NAME}::Job"
 		"${PROJECT_NAME}::Collision"

@@ -23,6 +23,7 @@
 #include "ds_init.h"
 #include "ds_base.h"
 #include "ds_platform.h"
+#include "ds_socket.h"
 #include "ds_graphics.h"
 #include "ds_asset.h"
 #include "cmd.h"
@@ -565,6 +566,7 @@ void ds_Init(const int argc, char *argv[])
         config->headless, config->dynamics_worker_framesize, config->server_framesize);
 
     ds_PlatformApiInit(&g_init_persistent, config->thread_scratchsize, config->thread_scratch_count, config->thread_count);
+    ds_SocketApiInit();
     ds_CmdApiInit();
     ds_UiApiInit();
     if (!config->headless)
@@ -586,6 +588,7 @@ void ds_Shutdown(void)
     }
     ds_UiApiShutdown();
     ds_CmdApiShutdown();
+    ds_SocketApiShutdown();
     ds_PlatformApiShutdown();
     g_config = NULL;
     LogShutdown();

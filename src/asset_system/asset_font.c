@@ -134,7 +134,7 @@ void FontBuild(struct arena *mem, const u32 id)
 		error = FT_Load_Char(face, c, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL);
 		if (error)
 		{
-			Log(T_ASSET, S_ERROR, "%s: failed to load the glyph of U+%04X", asset->ttf->filepath, c);
+			Log(T_ASSET, S_ERROR, "%s: failed to load the glyph of U+%x", asset->ttf->filepath, c);
 			continue;
 		}
 
@@ -162,7 +162,7 @@ void FontBuild(struct arena *mem, const u32 id)
 		error = FT_Load_Char(face, c, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL);
 		if (error)
 		{
-			Log(T_ASSET, S_ERROR, "%s: failed to load the glyph of U+%04X", asset->ttf->filepath, c);
+			Log(T_ASSET, S_ERROR, "%s: failed to load the glyph of U+%x", asset->ttf->filepath, c);
 			continue;
 		}
 

@@ -25,6 +25,32 @@
 #define XXH_INLINE_ALL
 #include "xxhash.h"
 
+/* the value of a hex digit, U8_MAX for any other byte */
+#ifdef X
+#error
+#endif 
+#define X U8_MAX
+static const u8 hex_digit_value[256] =
+{
+	 X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0x00 */
+	 X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0x10 */
+	 X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0x20 */
+	 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  X,  X,  X,  X,  X,  X,	/* 0x30: '0'-'9' */
+	 X, 10, 11, 12, 13, 14, 15,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0x40: 'A'-'F' */
+	 X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0x50 */
+	 X, 10, 11, 12, 13, 14, 15,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0x60: 'a'-'f' */
+	 X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0x70 */
+	 X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0x80 */
+	 X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0x90 */
+	 X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0xa0 */
+	 X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0xb0 */
+	 X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0xc0 */
+	 X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0xd0 */
+	 X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0xe0 */
+	 X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,  X,	/* 0xf0 */
+};
+#undef X
+
 u32 WordbreakCheck(const u32 codepoint)
 {
 	u32 wordbreak = 0;
@@ -86,6 +112,58 @@ utf32 Utf32StreamConsumeNonWhitespace(utf32 *stream)
 	stream->max_len -= sub.len;
 	stream->buf += sub.len;
 	return sub;
+}
+
+/* a digit is one byte and one codepoint, so size and len shrink by the same count */
+utf8 Utf8StreamConsumeDigits(utf8 *stream)
+{
+	utf8 sub = { .len = 0, .buf = stream->buf };
+	for (; sub.len < stream->size; ++sub.len)
+	{
+		if (stream->buf[sub.len] < '0' || '9' < stream->buf[sub.len])
+		{
+			break;
+		}
+	}
+	sub.size = sub.len;
+
+	stream->len -= sub.len;
+	stream->size -= sub.len;
+	stream->buf += sub.len;
+	return sub;
+}
+
+utf8 Utf8StreamConsumeHexDigits(utf8 *stream)
+{
+	utf8 sub = { .len = 0, .buf = stream->buf };
+	for (; sub.len < stream->size; ++sub.len)
+	{
+		if (hex_digit_value[stream->buf[sub.len]] == U8_MAX)
+		{
+			break;
+		}
+	}
+	sub.size = sub.len;
+
+	stream->len -= sub.len;
+	stream->size -= sub.len;
+	stream->buf += sub.len;
+	return sub;
+}
+
+u32 Utf8StreamConsumeCodepoint(utf8 *stream)
+{
+	if (stream->size == 0)
+	{
+		return UTF8_BAD_CODEPOINT;
+	}
+
+	u32 size;
+	const u32 codepoint = Utf8ReadCodepoint(&size, stream, 0);
+	stream->len -= 1;
+	stream->size -= size;
+	stream->buf += size;
+	return codepoint;
 }
 
 u32 Utf8ReadCodepoint(u32 *new_offset, const utf8 *str, const u32 offset)
@@ -407,6 +485,29 @@ utf8 Utf8U64Buffered(u8 buf[], const u32 bufsize, const u64 val)
 	return ret;
 }
 
+/* lower case, no "0x", no leading zeros; empty if val does not fit */
+static utf8 internal_Utf8U64HexBuffered(u8 buf[], const u32 bufsize, const u64 val)
+{
+	u32 len = 1;
+	for (u64 v = val >> 4; v; v >>= 4)
+	{
+		len += 1;
+	}
+
+	if (len > bufsize)
+	{
+		return Utf8Empty();
+	}
+
+	const char *digits = "0123456789abcdef";
+	for (u32 i = 0; i < len; ++i)
+	{
+		buf[i] = (u8) digits[(val >> 4*(len-1-i)) & 0xf];
+	}
+
+	return (utf8) { .buf = buf, .len = len, .size = len };
+}
+
 utf8 Utf8I64Buffered(u8 buf[], const u32 bufsize, const i64 val)
 {
 	utf8 ret = Utf8Empty();
@@ -508,6 +609,33 @@ struct parseRetval I64Utf8(const utf8 str)
 struct parseRetval U64Utf8(const utf8 str)
 {
 	return internal_ParseU64(str.buf, NULL, str.size);
+}
+
+struct parseRetval U64Utf8Hex(const utf8 str)
+{
+	if (str.size == 0)
+	{
+		return (struct parseRetval) { .op_result = PARSE_STRING_INVALID, .u64 = 0 };
+	}
+
+	u64 overflow = 0;
+	u64 ret = 0;
+	for (u32 i = 0; i < str.size; ++i)
+	{
+		const u64 digit = hex_digit_value[str.buf[i]];
+		if (digit == U8_MAX)
+		{
+			return (struct parseRetval) { .op_result = PARSE_STRING_INVALID, .u64 = 0 };
+		}
+
+		/* the four bits the shift drops */
+		overflow |= ret >> 60;
+		ret = (ret << 4) | digit;
+	}
+
+	return (overflow)
+		? (struct parseRetval) { .op_result = PARSE_OVERFLOW, .u64 = 0   }
+		: (struct parseRetval) { .op_result = PARSE_SUCCESS,  .u64 = ret };
 }
 
 struct parseRetval I64Utf32(const utf32 str)
@@ -758,6 +886,8 @@ enum string_token
 	STRING_TOKEN_U64,
 	STRING_TOKEN_I32,
 	STRING_TOKEN_I64,
+	STRING_TOKEN_U32_HEX,
+	STRING_TOKEN_U64_HEX,
 	STRING_TOKEN_POINTER,
 	STRING_TOKEN_C_STRING,
 	STRING_TOKEN_KAS_STRING,
@@ -793,6 +923,11 @@ static enum string_token internal_determine_format_parameter(const char *format,
 							type = STRING_TOKEN_I64;
 						} break;
 
+						case 'x':
+						{
+							type = STRING_TOKEN_U64_HEX;
+						} break;
+
 						default:
 						{
 							type = STRING_TOKEN_INVALID;
@@ -808,6 +943,11 @@ static enum string_token internal_determine_format_parameter(const char *format,
 				case 'i':
 				{
 					type = STRING_TOKEN_I32;
+				} break;
+
+				case 'x':
+				{
+					type = STRING_TOKEN_U32_HEX;
 				} break;
 
 				/* decimal count into f32 (OR f64 in future) */
@@ -959,6 +1099,20 @@ utf8 Utf8FormatBufferedVariadic(u32 *reqsize, u8 *buf, const u32 bufsize, const 
 			{
 				const i64 val = va_arg(args, i64);
 				pstr = Utf8I64Buffered(buf + offset, bufsize - offset, val);	
+				cont = pstr.len;
+			} break;
+
+			case STRING_TOKEN_U32_HEX:
+			{
+				const u32 val = va_arg(args, u32);
+				pstr = internal_Utf8U64HexBuffered(buf + offset, bufsize - offset, val);
+				cont = pstr.len;
+			} break;
+
+			case STRING_TOKEN_U64_HEX:
+			{
+				const u64 val = va_arg(args, u64);
+				pstr = internal_Utf8U64HexBuffered(buf + offset, bufsize - offset, val);
 				cont = pstr.len;
 			} break;
 

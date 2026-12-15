@@ -33,6 +33,7 @@ add_library(DreamscapeTestAPI
 	test_toi.c
 	test_kinematic.c
 	test_simulation.c
+	test_socket.c
 )
 
 add_library(Dreamscape::Test ALIAS DreamscapeTestAPI)

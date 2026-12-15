@@ -4,7 +4,7 @@ add_subdirectory("sdl3_wrapper")
 
 add_library(DreamscapePlatform STATIC "${DS_INCLUDE_PATH}/ds_platform.h" sys_local.h ds_sys.c)
 if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
-    target_link_libraries(DreamscapePlatform PRIVATE Bcrypt)
+    target_link_libraries(DreamscapePlatform PRIVATE Bcrypt Ws2_32)
 endif ()
 add_library(Dreamscape::Platform ALIAS DreamscapePlatform)
 target_link_libraries(DreamscapePlatform 

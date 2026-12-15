@@ -1,0 +1,173 @@
+Patch 0.2.1
+===========
+
+Table Of Contents
+-----------------
+
+1. Networking
+... 1. Sockets API  
+... 2. Transport Layer
+... 3. Handshaking, Key-exchange and Connection Table
+....4. Packet Layer
+... 5. TODO
+2. Camera
+... 1. Camera Struct and Transformation
+... 2. TODO 
+3. Movement
+... 1. TODO 
+4. Environment
+... 1. TODO 
+
+2.1 Camera Struct and Transformation
+------------------------------------
+
+We use a right-handed frame, (Y-up, X-Right, -Z-forward)
+
+           A Y
+           |
+           |
+           .------> X
+          /
+         L Z
+
+We define a camera to be looking down +Z, with +X to the left, and +Y up.
+
+    struct ds_Camera
+    {
+        v3      tracking_point; /* world-space tracking point offset from position  */
+        f32     distance;       /* Distance from offset tracking point              */
+        f32     pitch;          /* CCW Rotation about local X-axis                  */
+        f32     yaw;            /* CCW Rotation about world Y-axis                  */
+        v2      framing;        /* [-1,1] x [-1,1], offset of tracking point in
+                                   camera's view window                             */
+        f32     fov;            /* Degrees of vision along local X-axis             */
+    }
+
+Now, we wish to derive the camera's position from the aspect ratio and a world-space
+tracking point, say, a character position.
+
+    ds_CameraWorldTransform(ds_WorldTransform *t,
+                            const struct ds_Camera *c,
+                            const f32 aspect_ratio,
+                            const v3f64 position):
+    {
+
+    // Step 1: Derive the offset tracking point:
+        v3f64 world_space_tracking_point = tracking_point + position;
+
+    // Step 2: Derive camera orientation in world-space using (distance, yaw, pitch);
+        axes[3] = { (1,0,0), (0,1,0), (0,0,1) }
+        t->position = (0,0,0)
+
+        // yaw-transformed camera orientation
+        Q_yaw = Q((0,1,0), c->yaw)
+        axes[;] = Q_yaw * axes[;]
+
+        // yaw-pitched-transformed camera orientation
+        Q_pitch = Q(axes[X], c->pitch)
+        axes[;] = Q_pitch * axes[;]
+
+        // Camera looks down +Z, so we back away from origin using our new forward direction
+        t->position = -c->distance * axes[Z]
+
+    // Step 3: Derive camera's view window size at the tracking point's distance
+    // (distance, fov, aspect_ratio).
+    //
+    //        half_width
+    //      |<---------->O tracking point = (0, 0, distance)
+    //      \            |            /
+    //       \           |           /
+    //        \          |          /
+    //         \         |         /
+    //          \        |        /
+    //           \       |       /
+    //            \      |      /
+    //             \     |     /
+    //              \   -|-   /
+    //               \/  |  \/ field of view  (X axis)
+    //                \  |  /
+    //                 \ | /
+    //                  \|/
+    //                  eye = (0, 0, 0)
+
+        const f32 fov_rad = 2*PI*fov / 360
+        const f32 half_width = tan(fov_rad/2) * distance;
+        const f32 half_height = half_width / aspect_ratio;
+
+    // Step 4: Now we have are camera looking straight ahead at the world-space tracking point,
+    // the next thing to do is offset it in its local XY-plane using (half_size, framing).
+
+        t->rotation = Q_pitch*Q_yaw
+        t->position += t->rotation * (-c->framing[0]*half_width, -c->framing[1]*half_height, 0)
+        t->position += world_space_tracking_point;
+    }
+
+Draft In Progress
+=================
+
+1.1 Sockets API 
+---------------
+    
+    See ds_socket.h
+
+Camera Client/Server State Management
+-------------------------------------
+
+//TODO How are cameras identified / stored in engine? ds_CameraId?
+
+//TODO How do we know clients own camera it is trying to update?
+
+//TODO Camera is local to client, and any updates are sent over to server, including aspect ratio and so on
+
+//TODO Server sends all relevant data in a small proximity to user, so fast turns by client already have relevant data for viewing (proximty based wall-hacking can be done here!)
+
+//TODO Server can re-create an recent view of client's camera, and can send reasonable data.
+
+//TODO Server stores frame canonical, used for future proofing 
+
+
+Future Drafts
+=============
+
+Introduction
+------------
+Flesh out a initilal design for a camera system, and the issues we will have to tackle.
+The camera should handle a fast pased environment, generally following a fast-pased
+character interacting with physics and world geometry. Since the game will most likely
+be heavily procedurally generated, we shall not rely on scripted camera handling, and
+must do with general solutions. This will presumably require a decent amount of
+interaction with the physics engine. Lastly, we should be able to zoom out extensively
+to the a far bird's eye view of the landscape, being able to view thousands of bodies
+interacting.
+
+Sources: Fundamentals of Real-Time Camera Design, Mark Haigh-Hutchinson
+         50 Game Camera Mistakes, John Nesky. (GDC)
+         How to build your own third person camera system, Jacob Grossman. (NZGDC)
+
+Camera Input handling
+---------------------
+
+//TODO right-click drag, left-click drag, scroll-wheel drag, mouse offsets, ...
+//TODO inverted mouse must be an option!
+
+
+Camera Problems
+---------------
+
+//TODO 1-by-1, write down and address the relevant issues from the sources
+
+Design
+------
+
+//TODO
+
+Iteration
+---------
+
+Iterate on Traversable Environments tailored to display the problems, and iterate on
+camera implementations/solutions using AI. Goal: quick iteration of ideas, may require
+us to begin with simple procedural generation system APIs?
+
+Addressed later
+---------------
+    () Camera collisions (using physics?)

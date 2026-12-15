@@ -297,3 +297,54 @@ all inputs per tick, fixed input delay) and rollback (lockstep without the wait:
 predict missing inputs, restore + resimulate when they arrive). The model can be
 chosen when the game's facts are known: how much world each client must simulate
 and how much input delay the game tolerates.
+
+
+Client input and the client's camera (agent discussion 2026-12-14)
+------------------------------------------------------------------
+
+The client owns its devices, its options (bindings, sensitivity, inverted mouse)
+and its camera. It applies its options itself and sends results; the server
+receives no raw input and no options, and never runs the camera. Reasons:
+
+    * Mouse movement means something only through the camera, and the camera runs
+      per frame on the client. A server given raw input would have to run the
+      camera as well, and the camera would become part of the replay.
+    * Options would be a second synchronized state, whose changes must be ordered
+      against the inputs they affect.
+    * No authority is gained: a raw mouse movement is no easier to check than a
+      view angle. Authority comes from the server running the game on commands.
+
+Two things travel from the client to the server:
+
+    * Commands, to the timeline, recorded. What the camera decides for gameplay
+      goes in the command (the direction movement is relative to, later the aim).
+    * The client's camera (camera parameters and aspect ratio), to replication,
+      not recorded. It is used to choose what to send and never changes the
+      timeline.
+
+What the server does with the client's camera:
+
+    * It verifies that the camera is structurally sound, and nothing more: finite
+      values, each within the range the game allows (pitch, distance, field of
+      view, framing, the tracking point's offset from the player). These ranges
+      bound what is sent, so a false camera gains the client nothing.
+    * Anti-cheat is a separate matter: context dependent, looking at changes as a
+      whole over a timeline. The aim in the commands is in the record for that.
+    * It keeps the last camera received as its view of what the client sees. The
+      view is old when used: latency on the way in, and again before the client
+      sees the data chosen with it.
+    * Near things are sent in every direction around the player, since the client
+      turns faster than new data can arrive. Proximity-based wall-hacking is
+      possible here; server-side occlusion would reduce it later.
+    * Far things are chosen with the camera. Occlusion later needs the eye's
+      position only, which moves little during the delay.
+    * It never sends the camera back; the client's camera never waits.
+
+Proposal, not decided: far things outside the client's view stay known to the
+client at a low rate, so a fast turn shows them old instead of missing. For equal
+error on screen,
+
+        error on screen  ~  speed * age / distance
+        update interval  ~  distance / speed
+
+so far and slow things are nearly free, and sleeping ones are free.

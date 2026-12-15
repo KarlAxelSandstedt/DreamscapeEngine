@@ -25,11 +25,12 @@ to and from numbers, a printf-like formatter and substring search.
 
 Contents (in this order):
     Types       utf8 (bytes, not null-terminated), utf32 (codepoints); Utf8Inline for ASCII literals.
-    Helpers     struct parseRetval (parser results), WordbreakCheck, Utf32Stream whitespace splitting.
+    Helpers     struct parseRetval (parser results), WordbreakCheck, Utf32Stream whitespace splitting,
+                Utf8Stream digit and codepoint splitting.
     C strings   CstrHash, CstrUtf8, F32Cstr/F64Cstr.
     UTF-8       Utf8ReadCodepoint/Utf8WriteCodepoint, constructors, copies and conversions, parsers.
     Substring   Utf8LookupSubstringInit/Utf8LookupSubstring (Knuth-Morris-Pratt).
-    Formatting  Utf8Format family (%s %k %i %u %li %lu %(d)f %p %%).
+    Formatting  Utf8Format family (%s %k %i %u %x %li %lu %lx %(d)f %p %%).
     UTF-32      the same constructors, conversions and parsers for utf32.
 
 Strings
@@ -143,6 +144,29 @@ utf32 	Utf32StreamConsumeWhitespace(utf32 *stream);
  * 	stream(Non-Whitespace | Whitespace | Rest)  => return(Non-Whitespace) | stream_adjusted(Whitespace | rest)
  */
 utf32 	Utf32StreamConsumeNonWhitespace(utf32 *stream);
+/* 
+ * Return utf8 (Possibly of length 0) with any initial decimal digits ('0'-'9'), and adjust stream (Possibly
+ * with new length 0) to point just after initial decimal digits: 
+ *
+ * 	stream(Digits | Non-Digits | Rest)  => return(Digits) | stream_adjusted(Non-Digits | Rest)
+ */
+utf8 	Utf8StreamConsumeDigits(utf8 *stream);
+/* 
+ * Return utf8 (Possibly of length 0) with any initial hex digits ('0'-'9', 'a'-'f', 'A'-'F'), and adjust
+ * stream (Possibly with new length 0) to point just after initial hex digits: 
+ *
+ * 	stream(Hex-Digits | Non-Hex-Digits | Rest)  => return(Hex-Digits) | stream_adjusted(Non-Hex-Digits | Rest)
+ */
+utf8 	Utf8StreamConsumeHexDigits(utf8 *stream);
+/* 
+ * Return the initial codepoint, and adjust stream (Possibly with new length 0) to point just after it: 
+ *
+ * 	stream(Codepoint | Rest)  => return(Codepoint) | stream_adjusted(Rest)
+ *
+ * Returns UTF8_BAD_CODEPOINT for an empty stream (stream not adjusted) and for bad UTF-8 (stream adjusted
+ * past one byte).
+ */
+u32 	Utf8StreamConsumeCodepoint(utf8 *stream);
 
 /************************************** C-Strings ***************************************/
 
@@ -208,6 +232,8 @@ f64		            F64Utf8(struct arena *tmp, const utf8 str);
 /* decimal digits ('-' first for I64); "" and "-" are PARSE_STRING_INVALID; on any failure the value is 0 */
 struct parseRetval 	U64Utf8(const utf8 str);
 struct parseRetval 	I64Utf8(const utf8 str);
+/* hex digits in either case, no "0x"; "" is PARSE_STRING_INVALID; on any failure the value is 0 */
+struct parseRetval 	U64Utf8Hex(const utf8 str);
 
 /******************************** UTF8 substring lookup *******************************/
 
@@ -233,9 +259,11 @@ u32			Utf8LookupSubstring(struct kmpSubstring *kmp_substring, const utf8 str);
  * 	%k 	- utf8 ptr
  * 	%i	- i32
  * 	%u	- u32
+ * 	%x	- u32 in hex: lower case, no "0x", no leading zeros
  * 	%(d)f  	- f64, rounded to (d) decimals, defaults to 7; %0f: shortest digits that read back exactly
  * 	%li 	- i64
  * 	%lu 	- u64
+ * 	%lx 	- u64 in hex, as %x
  * 	%p	- Pointer
  * 	%%	- '%'
  * Other characters of the format are copied as UTF-8 (a bad byte as one bad codepoint). Output stops at

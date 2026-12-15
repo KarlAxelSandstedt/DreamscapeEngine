@@ -515,6 +515,59 @@ static u32 FormatTestBytes(const utf8 str, const u32 len, const char *expected)
 }
 
 /*
+ * %x and %lx: lower case without "0x" or leading zeros, other hex tokens stop the output, a value that
+ * does not fit stops the output before it, and random values read back by U64Utf8Hex.
+ */
+static struct test_Output utf8_format_hex(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+	u8 buf[64];
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, sizeof(buf), "%x", 0u), 1, "0"));
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, sizeof(buf), "%x", 0xfu), 1, "f"));
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, sizeof(buf), "%x", 0x10u), 2, "10"));
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, sizeof(buf), "%x", 0xDB8u), 3, "db8"));
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, sizeof(buf), "%x", U32_MAX), 8, "ffffffff"));
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, sizeof(buf), "%lx", (u64) 0), 1, "0"));
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, sizeof(buf), "%lx", (u64) 0x100000000), 9, "100000000"));
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, sizeof(buf), "%lx", (u64) 0x0123456789abcdef), 15, "123456789abcdef"));
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, sizeof(buf), "%lx", U64_MAX), 16, "ffffffffffffffff"));
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, sizeof(buf), "U+%x|%lx|%u", 0x20acu, (u64) 0xabc, 7u), 12, "U+20ac|abc|7"));
+
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, sizeof(buf), "a%X", 1u), 1, "a"));
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, sizeof(buf), "a%lX", (u64) 1), 1, "a"));
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, sizeof(buf), "a%04x", 1u), 1, "a"));
+
+	memset(buf, 'x', sizeof(buf));
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, 4, "%x", 0xabcdu), 4, "abcd"));
+	TEST_EQUAL('x', buf[4]);
+	TEST_EQUAL(0, Utf8FormatBuffered(buf, 3, "%x", 0xabcdu).len);
+	TEST_TRUE(FormatTestBytes(Utf8FormatBuffered(buf, 5, "12%lx", (u64) 0xabcd), 2, "12"));
+	TEST_EQUAL('c', buf[2]);
+
+	for (u32 i = 0; i < 1000; ++i)
+	{
+		/* shifted down by a random count of bits, so every digit count comes up */
+		const u64 shift = RngU64Range(0, 63);
+		const u64 value = RngU64() >> shift;
+		const utf8 text = Utf8FormatBuffered(buf, sizeof(buf), "%lx", value);
+		const struct parseRetval parsed = U64Utf8Hex(text);
+		const u32 leading_zero = text.size > 1 && text.buf[0] == '0';
+		TEST_EQUAL(PARSE_SUCCESS, parsed.op_result);
+		TEST_EQUAL(value, parsed.u64);
+		TEST_EQUAL(0, leading_zero);
+
+		const u32 low = (u32) value;
+		const utf8 text_low = Utf8FormatBuffered(buf, sizeof(buf), "%x", low);
+		const struct parseRetval parsed_low = U64Utf8Hex(text_low);
+		TEST_EQUAL(PARSE_SUCCESS, parsed_low.op_result);
+		TEST_EQUAL(low, parsed_low.u64);
+	}
+
+	return output;
+}
+
+/*
  * Formatter regressions: decimals within the leading zeros (exact-size buffer, no overrun), multi-digit
  * decimal counts, an empty %s, "%%", and a '%' inside a %s argument (what LogString now relies on).
  */
@@ -819,10 +872,242 @@ static struct test_Output utf8_bytes_invariant(struct test_Environment *env)
 	return output;
 }
 
+struct streamDigitsCase
+{
+	utf8	text;
+	u32	digits;		/* leading decimal digits */
+	u32	hex_digits;	/* leading hex digits */
+};
+
+/*
+ * Utf8StreamConsumeDigits / Utf8StreamConsumeHexDigits return the leading digits and leave the stream at the
+ * first other byte; U64Utf8Hex reads what the hex version returns.
+ */
+static struct test_Output utf8_stream_consume_digits(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+	/* '/' ':' '@' 'G' '`' 'g' are the bytes next to the digit ranges */
+	const struct streamDigitsCase cases[] =
+	{
+		{ .text = Utf8Inline(""), .digits = 0, .hex_digits = 0 },
+		{ .text = Utf8Inline("2024"), .digits = 4, .hex_digits = 4 },
+		{ .text = Utf8Inline("123abc"), .digits = 3, .hex_digits = 6 },
+		{ .text = Utf8Inline("abc123"), .digits = 0, .hex_digits = 6 },
+		{ .text = Utf8Inline("c0A8:114"), .digits = 0, .hex_digits = 4 },
+		{ .text = Utf8Inline("09:8"), .digits = 2, .hex_digits = 2 },
+		{ .text = Utf8Inline("fFgG"), .digits = 0, .hex_digits = 2 },
+		{ .text = Utf8Inline("/1"), .digits = 0, .hex_digits = 0 },
+		{ .text = Utf8Inline(":1"), .digits = 0, .hex_digits = 0 },
+		{ .text = Utf8Inline("@1"), .digits = 0, .hex_digits = 0 },
+		{ .text = Utf8Inline("G1"), .digits = 0, .hex_digits = 0 },
+		{ .text = Utf8Inline("`1"), .digits = 0, .hex_digits = 0 },
+		{ .text = Utf8Inline("g1"), .digits = 0, .hex_digits = 0 },
+		{ .text = Utf8Inline(" 12"), .digits = 0, .hex_digits = 0 },
+		{ .text = Utf8Inline("-12"), .digits = 0, .hex_digits = 0 },
+	};
+
+	for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+	{
+		const utf8 text = cases[i].text;
+
+		utf8 stream = text;
+		const utf8 digits = Utf8StreamConsumeDigits(&stream);
+		TEST_EQUAL(cases[i].digits, digits.size);
+		TEST_EQUAL(cases[i].digits, digits.len);
+		TEST_TRUE(digits.buf == text.buf);
+		TEST_TRUE(stream.buf == text.buf + cases[i].digits);
+		TEST_EQUAL(text.size - cases[i].digits, stream.size);
+		TEST_EQUAL(text.len - cases[i].digits, stream.len);
+
+		stream = text;
+		const utf8 hex = Utf8StreamConsumeHexDigits(&stream);
+		TEST_EQUAL(cases[i].hex_digits, hex.size);
+		TEST_EQUAL(cases[i].hex_digits, hex.len);
+		TEST_TRUE(hex.buf == text.buf);
+		TEST_TRUE(stream.buf == text.buf + cases[i].hex_digits);
+		TEST_EQUAL(text.size - cases[i].hex_digits, stream.size);
+		TEST_EQUAL(text.len - cases[i].hex_digits, stream.len);
+	}
+
+	/* a non-ASCII rest: two bytes, one codepoint */
+	utf8 stream = Utf8Cstr(env->mem_1, "12\xC3\xA9");
+	TEST_EQUAL(2, Utf8StreamConsumeDigits(&stream).size);
+	TEST_EQUAL(2, stream.size);
+	TEST_EQUAL(1, stream.len);
+
+	/* a second call on the same stream returns nothing and leaves it */
+	TEST_EQUAL(0, Utf8StreamConsumeDigits(&stream).size);
+	TEST_EQUAL(0, Utf8StreamConsumeHexDigits(&stream).size);
+	TEST_EQUAL(2, stream.size);
+	TEST_EQUAL(1, stream.len);
+
+	TEST_EQUAL(PARSE_SUCCESS, U64Utf8Hex(Utf8Inline("0")).op_result);
+	TEST_EQUAL(0, U64Utf8Hex(Utf8Inline("0")).u64);
+	TEST_EQUAL(0xff, U64Utf8Hex(Utf8Inline("ff")).u64);
+	TEST_EQUAL(0xff, U64Utf8Hex(Utf8Inline("FF")).u64);
+	TEST_EQUAL(0xdeadbeef, U64Utf8Hex(Utf8Inline("DeadBeef")).u64);
+	TEST_EQUAL(U64_MAX, U64Utf8Hex(Utf8Inline("ffffffffffffffff")).u64);
+	TEST_EQUAL(PARSE_SUCCESS, U64Utf8Hex(Utf8Inline("00000000000000000001")).op_result);
+	TEST_EQUAL(1, U64Utf8Hex(Utf8Inline("00000000000000000001")).u64);
+
+	TEST_EQUAL(PARSE_OVERFLOW, U64Utf8Hex(Utf8Inline("10000000000000000")).op_result);
+	TEST_EQUAL(0, U64Utf8Hex(Utf8Inline("10000000000000000")).u64);
+	TEST_EQUAL(PARSE_OVERFLOW, U64Utf8Hex(Utf8Inline("fffffffffffffffff")).op_result);
+
+	const utf8 invalid[] =
+	{
+		Utf8Inline(""), Utf8Inline("0x1f"), Utf8Inline("1g"), Utf8Inline(" 1"), Utf8Inline("1 "), Utf8Inline("-1"),
+	};
+
+	for (u32 i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+	{
+		TEST_EQUAL(PARSE_STRING_INVALID, U64Utf8Hex(invalid[i]).op_result);
+		TEST_EQUAL(0, U64Utf8Hex(invalid[i]).u64);
+	}
+
+	/* every byte value: a hex digit is consumed and has its value, any other byte is left and refused */
+	for (u32 c = 0; c < 256; ++c)
+	{
+		u32 expected = U32_MAX;
+		if ('0' <= c && c <= '9')
+		{
+			expected = c - '0';
+		}
+
+		if ('a' <= c && c <= 'f')
+		{
+			expected = c - 'a' + 10;
+		}
+
+		if ('A' <= c && c <= 'F')
+		{
+			expected = c - 'A' + 10;
+		}
+
+		u8 byte = (u8) c;
+		const utf8 single = { .buf = &byte, .size = 1, .len = 1 };
+		utf8 single_stream = single;
+		const utf8 consumed = Utf8StreamConsumeHexDigits(&single_stream);
+		const struct parseRetval parsed = U64Utf8Hex(single);
+		if (expected == U32_MAX)
+		{
+			TEST_EQUAL(0, consumed.size);
+			TEST_EQUAL(1, single_stream.size);
+			TEST_EQUAL(PARSE_STRING_INVALID, parsed.op_result);
+			TEST_EQUAL(0, parsed.u64);
+		}
+		else
+		{
+			TEST_EQUAL(1, consumed.size);
+			TEST_EQUAL(0, single_stream.size);
+			TEST_EQUAL(PARSE_SUCCESS, parsed.op_result);
+			TEST_EQUAL(expected, parsed.u64);
+		}
+
+		single_stream = single;
+		const u32 decimal = '0' <= c && c <= '9';
+		TEST_EQUAL(decimal, Utf8StreamConsumeDigits(&single_stream).size);
+	}
+
+	/* random values written in hex by hand, mixed case, read back through the stream */
+	for (u32 n = 0; n < 1000; ++n)
+	{
+		const u64 shift = RngU64Range(0, 63);
+		const u64 value = RngU64() >> shift;
+		u32 count = 1;
+		while (count < 16 && (value >> 4*count) != 0)
+		{
+			count += 1;
+		}
+
+		u8 written[17];
+		for (u32 i = 0; i < count; ++i)
+		{
+			const char *table = (RngU64Range(0, 1)) ? "0123456789ABCDEF" : "0123456789abcdef";
+			written[i] = (u8) table[(value >> 4*(count - 1 - i)) & 0xf];
+		}
+		written[count] = ':';
+
+		utf8 rest = { .buf = written, .size = count + 1, .len = count + 1 };
+		const utf8 hex = Utf8StreamConsumeHexDigits(&rest);
+		const struct parseRetval parsed = U64Utf8Hex(hex);
+		TEST_EQUAL(count, hex.size);
+		TEST_EQUAL(1, rest.size);
+		TEST_EQUAL(PARSE_SUCCESS, parsed.op_result);
+		TEST_EQUAL(value, parsed.u64);
+	}
+
+	return output;
+}
+
+/*
+ * Utf8StreamConsumeCodepoint returns the first codepoint and leaves the stream after it; a bad byte is one
+ * codepoint of one byte, and an empty stream stays as it is.
+ */
+static struct test_Output utf8_stream_consume_codepoint(struct test_Environment *env)
+{
+	struct test_Output output = { .success = 1, .id = __func__ };
+
+	/* 1, 2, 3 and 4 byte codepoints */
+	const utf8 text = Utf8Cstr(env->mem_1, "a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80");
+	const u32 codepoint[] = { 'a', 0xE9, 0x20AC, 0x1F600 };
+	const u32 size_after[] = { 9, 7, 4, 0 };
+	utf8 stream = text;
+	TEST_EQUAL(10, stream.size);
+	TEST_EQUAL(4, stream.len);
+	for (u32 i = 0; i < 4; ++i)
+	{
+		TEST_EQUAL(codepoint[i], Utf8StreamConsumeCodepoint(&stream));
+		TEST_EQUAL(size_after[i], stream.size);
+		TEST_EQUAL(3 - i, stream.len);
+		TEST_TRUE(stream.buf == text.buf + (10 - size_after[i]));
+	}
+
+	TEST_EQUAL(UTF8_BAD_CODEPOINT, Utf8StreamConsumeCodepoint(&stream));
+	TEST_EQUAL(0, stream.size);
+	TEST_EQUAL(0, stream.len);
+	TEST_TRUE(stream.buf == text.buf + 10);
+
+	/* a lead byte without its continuation, then ASCII */
+	stream = Utf8Cstr(env->mem_1, "\xC3x");
+	TEST_EQUAL(2, stream.len);
+	TEST_EQUAL(UTF8_BAD_CODEPOINT, Utf8StreamConsumeCodepoint(&stream));
+	TEST_EQUAL(1, stream.size);
+	TEST_EQUAL(1, stream.len);
+	TEST_EQUAL('x', Utf8StreamConsumeCodepoint(&stream));
+	TEST_EQUAL(0, stream.size);
+	TEST_EQUAL(0, stream.len);
+
+	/* a sequence cut off by size: one bad codepoint per byte */
+	stream = Utf8Cstr(env->mem_1, "\xE2\x82");
+	TEST_EQUAL(2, stream.len);
+	TEST_EQUAL(UTF8_BAD_CODEPOINT, Utf8StreamConsumeCodepoint(&stream));
+	TEST_EQUAL(1, stream.size);
+	TEST_EQUAL(UTF8_BAD_CODEPOINT, Utf8StreamConsumeCodepoint(&stream));
+	TEST_EQUAL(0, stream.size);
+	TEST_EQUAL(0, stream.len);
+
+	/* with the digit functions: number, separator, number */
+	stream = Utf8Inline("192.168:c0a8");
+	TEST_EQUAL(192, U64Utf8(Utf8StreamConsumeDigits(&stream)).u64);
+	TEST_EQUAL('.', Utf8StreamConsumeCodepoint(&stream));
+	TEST_EQUAL(168, U64Utf8(Utf8StreamConsumeDigits(&stream)).u64);
+	TEST_EQUAL(':', Utf8StreamConsumeCodepoint(&stream));
+	TEST_EQUAL(0xc0a8, U64Utf8Hex(Utf8StreamConsumeHexDigits(&stream)).u64);
+	TEST_EQUAL(UTF8_BAD_CODEPOINT, Utf8StreamConsumeCodepoint(&stream));
+	TEST_EQUAL(0, stream.size);
+
+	return output;
+}
+
 static struct test_Output(*kas_string_tests[])(struct test_Environment *) =
 {
+	utf8_stream_consume_digits,
+	utf8_stream_consume_codepoint,
 	utf8_bytes_invariant,
 	utf8_format_regressions,
+	utf8_format_hex,
 	utf8_decode_and_parse_regressions,
 	DmgStrtod_utf32_f64_equivalence,
 	DmgStrtod_utf8_f64_equivalence,
