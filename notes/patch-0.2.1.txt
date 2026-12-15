@@ -18,6 +18,12 @@ Table Of Contents
 4. Environment
 ... 1. TODO 
 
+1.1 Sockets API 
+---------------
+    
+    See ds_socket.h
+
+
 2.1 Camera Struct and Transformation
 ------------------------------------
 
@@ -105,10 +111,10 @@ tracking point, say, a character position.
 Draft In Progress
 =================
 
-1.1 Sockets API 
----------------
-    
-    See ds_socket.h
+1.2 Transport Layer
+-------------------
+
+
 
 Camera Client/Server State Management
 -------------------------------------
